@@ -64,11 +64,17 @@ options = [@AUDIO_IDS@]
 
 @AUDIO_OPTIONS@
 [option."stereo.enabled"]
-type = "bool"
-stereo = { off = false, hsbs = true }
-label = "Half side-by-side 3D"
-help = "Turn off in-game frame generation first. Check Stereo output and Eye pair in Quiver to see what is being displayed."
-default = false
+type = "enum"
+# Keep true/false for saved boolean profiles. The game only packs half SBS.
+stereo = { off = "false", hsbs = "true" }
+label = "Stereo 3D"
+help = "Auto follows the display. Enable packs half side-by-side and Disable returns to mono without changing the stereo method."
+values = [
+  { value = "auto", label = "Auto" },
+  { value = "true", label = "Enable" },
+  { value = "false", label = "Disable" },
+]
+default = "auto"
 experimental = true
 apply = "live"
 
@@ -108,7 +114,7 @@ apply = "live"
 
 [option."stereo.max_crossed"]
 type = "float"
-when = { "stereo.enabled" = true, "stereo.method" = "depth" }
+when = { "stereo.enabled" = ["auto", "true"], "stereo.method" = "depth" }
 label = "Near depth limit"
 help = "Limit how far nearby objects can come out of the screen. 0.020 caps their separation at 2% of one eye’s width."
 min = 0.005
@@ -131,7 +137,7 @@ label = "Keep HUD at screen depth"
 help = "Keep interface elements flat when a matching scene without the HUD is available. Some pause menu text can still shift."
 default = true
 experimental = true
-when = { "stereo.enabled" = true, "stereo.method" = "depth" }
+when = { "stereo.enabled" = ["auto", "true"], "stereo.method" = "depth" }
 apply = "live"
 
 [option."comfort.camera_shake"]

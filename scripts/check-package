@@ -173,16 +173,21 @@ def verify_options(schema):
     if prepares_mfg:
         cap = opts["dlss.mfg_hz"]
         require((cap["min"], cap["max"], cap["default"]) == (60, 480, 0), "incorrect frame cap")
-    for key in ("stereo.enabled", "dlss.dlaa", "dlss.prepare_mfg", "dlss.neural"):
+    for key in ("dlss.dlaa", "dlss.prepare_mfg", "dlss.neural"):
         if key in opts:
             require(opts[key]["default"] is False, f"{key} must start disabled")
-    require(opts["stereo.enabled"]["stereo"] == {"off": False, "hsbs": True}, "incorrect stereo hint")
+    stereo = opts["stereo.enabled"]
+    require(stereo["type"] == "enum" and stereo["default"] == "auto" and
+            [(v["value"], v["label"]) for v in stereo["values"]] ==
+            [("auto", "Auto"), ("true", "Enable"), ("false", "Disable")],
+            "expected Stereo 3D with Auto and backward-compatible enable/disable choices")
+    require(stereo["stereo"] == {"off": "false", "hsbs": "true"}, "incorrect half-SBS hint")
     method = opts["stereo.method"]
     require(method["type"] == "enum" and method["default"] == "cameras" and
             [v["value"] for v in method["values"]] == ["cameras", "depth"],
             "expected independent cameras by default with explicit legacy depth")
     for key in ("stereo.max_crossed", "stereo.protect_hud"):
-        require(opts[key].get("when") == {"stereo.enabled": True, "stereo.method": "depth"},
+        require(opts[key].get("when") == {"stereo.enabled": ["auto", "true"], "stereo.method": "depth"},
                 f"{key} must be limited to legacy depth")
     require(opts["stereo.protect_hud"]["default"] is True, "HUD protection must start enabled")
     for key in ("comfort.camera_shake", "comfort.fov_scale", "audio.master", "audio.sfx",

@@ -1,6 +1,7 @@
 #include "settings.h"
 #include "audio.h"
 #include "comfort.h"
+#include "display.h"
 #include "dlss.h"
 #include "eyes.h"
 #include "fg.h"
@@ -112,6 +113,43 @@ SRWLOCK valueLock = SRWLOCK_INIT, pollLock = SRWLOCK_INIT;
 Settings active;
 std::atomic<bool> syncOverridden;
 
+// Quiver declares the launch layout before the game starts. An unhinted
+// desktop can move between monitors, so only cache the launch hint.
+int launchStereo() {
+    static const int hint = [] {
+        char layout[16]{}, mode[16]{};
+        auto read = [](const char* key, char (&buf)[16]) -> string_view {
+            const DWORD n = GetEnvironmentVariableA(key, buf, sizeof buf);
+            return n < sizeof buf ? string_view(buf, n) : string_view{};
+        };
+        const auto packing = read("QUIVER_DISPLAY_STEREO", layout);
+        if (packing == "mono") return 0;
+        if (packing == "hsbs" || packing == "sbs") return 1;
+        const auto selected = read("QUIVER_DISPLAY_MODE", mode);
+        if (selected == "2d") return 0;
+        if (selected == "3d" || selected == "xr") return 1;
+        return -1;
+    }();
+    return hint;
+}
+
+bool effectiveStereo(StereoMode mode) {
+    if (mode != StereoMode::Auto) return mode == StereoMode::Enable;
+    const int hint = launchStereo();
+    return (hint < 0 ? display::stereo() : hint) == 1;
+}
+
+void refreshAuto() {
+    auto s = get();
+    if (s.stereoMode != StereoMode::Auto) return;
+    const bool enabled = effectiveStereo(s.stereoMode);
+    if (enabled == s.enabled) return;
+    AcquireSRWLockExclusive(&valueLock);
+    active.enabled = enabled;
+    ReleaseSRWLockExclusive(&valueLock);
+    modLog("Stereo Auto: enabled=%d", enabled);
+}
+
 void publish(const Settings& s, const char* source) {
     AcquireSRWLockExclusive(&valueLock);
     bool changed = active.render != s.render || active.filmGrain != s.filmGrain ||
@@ -125,9 +163,10 @@ void publish(const Settings& s, const char* source) {
     active.graphicsRevision = revision;
     ReleaseSRWLockExclusive(&valueLock);
     audio::setGains(s.audioMaster, s.audioSfx, s.audioMusic, s.audioDialog, s.audioMovie);
-    modLog("%s: enabled=%d method=%s separation=%.4f convergence=%.2f max_crossed=%.4f swap_eyes=%d dlaa=%d model=%d mfg=%d scale=%d prepare_mfg=%d mfg_hz=%d",
+    modLog("%s: enabled=%d method=%s separation=%.4f convergence=%.2f max_crossed=%.4f swap_eyes=%d dlaa=%d model=%d mfg=%d scale=%d prepare_mfg=%d mfg_hz=%d stereo=%s",
            source, s.enabled, s.independent ? "cameras" : "depth", s.separation, s.convergence, s.maxCrossed,
-           s.swapEyes, s.dlaa, s.model, s.mfg, s.scale, s.prepareMfg, s.mfgHz);
+           s.swapEyes, s.dlaa, s.model, s.mfg, s.scale, s.prepareMfg, s.mfgHz,
+           s.stereoMode == StereoMode::Auto ? "auto" : s.enabled ? "enable" : "disable");
 #ifdef LOCAL_DLSSNR
     modLog("%s: neural=%d original=%d look=%d blend=%.2f style=%d tone=%.2f structure=%.2f skin=%.2f",
            source, s.neural, s.neuralOriginal, s.neuralLook, s.neuralBlend, s.neuralStyle,
@@ -164,7 +203,16 @@ constexpr int multiplierLimit = latest ? 6 : nativeLimit;
 
 bool set(Settings& s, string_view id, string_view value) {
     if (value.empty()) return false;
-    if (id == "stereo.enabled") return toggle(value, s.enabled);
+    if (id == "stereo.enabled") {
+        // Boolean profiles normalize to true/false. Older INIs and SDK
+        // clients still write the original 1/0 representation.
+        if (value == "auto") s.stereoMode = StereoMode::Auto;
+        else if (value == "true" || value == "1") s.stereoMode = StereoMode::Enable;
+        else if (value == "false" || value == "0") s.stereoMode = StereoMode::Disable;
+        else return false;
+        s.enabled = effectiveStereo(s.stereoMode);
+        return true;
+    }
     if (id == "stereo.method") {
         if (value != "cameras" && value != "depth") return false;
         s.independent = value == "cameras";
@@ -392,7 +440,7 @@ void readIni(bool startup) {
         // The SDK can apply a session-only override without rewriting the INI.
         // File edits should only replace values that actually changed on disk.
         next = get();
-        if (parsed.enabled != previous.enabled) next.enabled = parsed.enabled;
+        if (parsed.stereoMode != previous.stereoMode) next.stereoMode = parsed.stereoMode;
         if (parsed.independent != previous.independent) next.independent = parsed.independent;
         if (parsed.separation != previous.separation) next.separation = parsed.separation;
         if (parsed.convergence != previous.convergence) next.convergence = parsed.convergence;
@@ -431,6 +479,7 @@ void readIni(bool startup) {
     // Remember the raw value so an unsupported edit resets just the scale,
     // once. Later edits to other keys preserve session-only overrides.
     previous = parsed;
+    next.enabled = effectiveStereo(next.stereoMode);
     if (!jackson && !latest && (next.dlaa || next.scale == 6)) {
         modLog("Stock DLSS has no DLAA support, returning to the game setting");
         next.dlaa = false;
@@ -448,6 +497,7 @@ void init() {
     static std::once_flag once;
     std::call_once(once, [] {
         readIni(true);
+        refreshAuto();
         sdk = quiver_open(MOD_ID, nullptr, QUIVER_POLL | QUIVER_NO_SNAPSHOT);
         quiver_on_values_cb(sdk, onValues, nullptr);
         for (const char* id : options)
@@ -487,6 +537,7 @@ Settings get() {
 
 void poll() {
     if (!TryAcquireSRWLockExclusive(&pollLock)) return;
+    refreshAuto();
     static ULONGLONG nextRead;
     auto now = GetTickCount64();
     if (now >= nextRead) {

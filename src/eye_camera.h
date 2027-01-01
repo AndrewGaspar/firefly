@@ -4,6 +4,35 @@
 #include <cstddef>
 
 namespace eyes {
+// A mode change can occur while older cameras are still being recorded or
+// queued for Present. Keep their render identities intact (including the
+// eye used for DLSS history), but never reuse them in a later stereo session.
+struct Sequence {
+    uint64_t nextPair{}, retiredThrough{};
+    Frame last{};
+    void disable() {
+        retiredThrough = nextPair;
+        last = {};
+    }
+    Frame begin(uint64_t number, bool swap, float separation, float convergence) {
+        if (last.stereo && last.number == number)
+            return last;
+        const bool adjacent = last.stereo && last.number + 1 == number;
+        if (adjacent && !last.eye) {
+            last.eye = 1;
+            last.number = number;
+        } else {
+            const bool reset = !adjacent || last.separation != separation || last.convergence != convergence;
+            last = {number, ++nextPair, 0, true, reset, swap, separation, convergence};
+        }
+        return last;
+    }
+    Frame present(Frame frame) const {
+        frame.retired = frame.stereo && frame.pair <= retiredThrough;
+        return frame;
+    }
+};
+
 // Compare submitted input sizes using render identities, independently
 // of the order in which the two command lists were recorded. A dynamic
 // resolution controller can resize continuously. Only hide a transition

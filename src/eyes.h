@@ -11,6 +11,7 @@ struct Frame {
     bool swap{};       // presentation order, never camera order
     float separation{}, convergence{};
     bool suppress{}; // right Present only, input resolution changed between eyes
+    bool retired{};  // queued before disable, never combine with new views
 };
 void init();
 bool available();

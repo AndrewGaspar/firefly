@@ -22,27 +22,29 @@ quiver mods steam:2531310 install build/jackson/package
 
 The package contains both the mod files and instructions for Quiver. It appears in the game's Mods library. Installation leaves the Steam install directory and the selected profile intact.
 
-For an existing install, add the new package as a version. To upgrade only the stereo profile, use the commands below after checking that the profile contains just this mod. Setting `mods=` replaces the profile's mod list. The commands assume a 0.5.0 build with the [updated runtimes](build.md#optional-nvidia-runtime-overrides).
+The version labels below refer to local **0.8.0 builds from source**. Use the label that matches your installed package. For an existing install, add the new package as a version. To upgrade only the stereo profile, use the commands below after checking that the profile contains just this mod. Setting `mods=` replaces the profile's mod list. The commands assume a build with the [updated runtimes](build.md#optional-nvidia-runtime-overrides).
 
 ```sh
-quiver mods steam:1888930 version add firefly build-latest/firefly/package --label 0.5.0 --no-update
-quiver profiles steam:1888930 set "Firefly Stereo" mods=firefly@0.5.0
+quiver mods steam:1888930 version add firefly build-latest/firefly/package --label 0.8.0 --no-update
+quiver profiles steam:1888930 set "Firefly Stereo" mods=firefly@0.8.0
 
-quiver mods steam:2531310 version add jackson build-sl214/jackson/package --label 0.5.0 --no-update
-quiver profiles steam:2531310 set "Jackson Stereo" mods=jackson@0.5.0
+quiver mods steam:2531310 version add jackson build-sl214/jackson/package --label 0.8.0 --no-update
+quiver profiles steam:2531310 set "Jackson Stereo" mods=jackson@0.8.0
 ```
 
 Under **Options**, confirm **Independent cameras**, separation `0.006` and convergence `3`. Older profiles can carry a larger separation into the new version. See [rollback instructions](settings.md#return-to-version-030) for the original depth method.
 
 ## Create a profile
 
-In the desktop app, open the game's **Mods** page and choose **New profile**. Start from **Blank**, name it **Firefly Stereo** or **Jackson Stereo**, and tick just the corresponding mod. Leave **Its own game settings** unchecked to keep using the game's existing settings files. Choose **Create profile**. In Options for that profile, enable **Half side-by-side 3D**.
+In the desktop app, open the game's **Mods** page and choose **New profile**. Start from **Blank**, name it **Firefly Stereo** or **Jackson Stereo**, and tick just the corresponding mod. Leave **Its own game settings** unchecked to keep using the game's existing settings files. Choose **Create profile**. In **Options**, leave [Stereo 3D](settings.md#stereo-3d) on **Auto** to follow the display. Choose **Enable** for a viewer that needs a half side-by-side signal even when Quiver cannot detect it. Choose **Disable** for mono. All three choices work during play.
+
+On **0.7.0** use the live **Half side-by-side 3D** toggle. Replace `stereo.enabled=auto` in the commands below with `stereo.enabled=true` on that version. An explicit on or off choice carries over when upgrading to 0.8.0.
 
 The equivalent commands for Part I are
 
 ```sh
 quiver profiles steam:1888930 create "Firefly Stereo" --blank --shared-settings --mods firefly
-quiver mods steam:1888930 options set firefly stereo.enabled=true --profile "Firefly Stereo" --no-live
+quiver mods steam:1888930 options set firefly stereo.enabled=auto --profile "Firefly Stereo" --no-live
 quiver mods steam:1888930 plan "Firefly Stereo"
 ```
 
@@ -50,7 +52,7 @@ For Part II use
 
 ```sh
 quiver profiles steam:2531310 create "Jackson Stereo" --blank --shared-settings --mods jackson
-quiver mods steam:2531310 options set jackson stereo.enabled=true --profile "Jackson Stereo" --no-live
+quiver mods steam:2531310 options set jackson stereo.enabled=auto --profile "Jackson Stereo" --no-live
 quiver mods steam:2531310 plan "Jackson Stereo"
 ```
 
@@ -60,14 +62,16 @@ Check the plan for the expected mod and `dxgi=n,b` override. No launch is needed
 
 ## Choose the 3D monitor
 
-On a multi-monitor HypXRland desktop, choose the monitor's **3D** entry under **Play on** for the stereo profile. Automatic placement can open the game on a flat display. For example, if the 3D panel is on DP-1, run the corresponding command below.
+On a HypXRland desktop, choose the monitor's **3D** entry under **Play on** for the stereo profile. This gives **Auto** a 3D target even on an Odyssey 3D panel that reports `sr` on the desktop. Automatic placement can open the game on a flat display. For example, if the 3D panel is on DP-1, run the corresponding command below.
 
 ```sh
 quiver profiles steam:1888930 set "Firefly Stereo" play_on=3d:DP-1
 quiver profiles steam:2531310 set "Jackson Stereo" play_on=3d:DP-1
 ```
 
-This affects just that profile. Use `play_on=` to clear the choice. Keep the game at the panel's normal resolution. The mod packs two horizontally squeezed views into that frame. With `hypr-tags` enabled in `quiver desktop`, Quiver uses the mod's SDK report to tag the game window `stereo-hsbs`. HypXRland needs a matching half side-by-side window rule. If two squeezed images remain visible, check the game's actual monitor, the window tag, and `quiver sight status` for the reported layout.
+**Play on** chooses the monitor and can set a temporary stereo value for that launch. A 2D launch can start in mono even when the profile requests stereo. If a saved **Disable** blocks a 3D launch, choose **Auto** or **Enable** in that profile first. Use `play_on=` to clear the monitor choice.
+
+Keep the game at the panel's normal resolution. The mod packs two horizontally squeezed views into that frame. With `hypr-tags` enabled in `quiver desktop`, Quiver uses the mod's SDK report to tag the game window `stereo-hsbs`. HypXRland needs a matching half side-by-side window rule. If two squeezed images remain visible, check the game's actual monitor, the window tag, and `quiver sight status` for the reported layout.
 
 ## Optional DLSS overrides
 
@@ -93,15 +97,15 @@ quiver mods steam:1888930 options set firefly dlss.dlaa= dlss.model= --profile "
 
 ## Add a separate Stereo MFG profile
 
-Version 0.6.1 with the [updated NVIDIA runtimes](build.md#optional-nvidia-runtime-overrides) can generate extra frames between completed camera pairs. These examples target a 165 Hz display and an RTX 5090. Use DLSS in the game, with in-game frame generation and HDR off. The profile turns VSync off for this launch without changing the game's saved VSync setting. The examples set motion blur and film grain to zero in the mod. Choose **Game setting** for either control to restore your preference.
+Both mods support generation between completed camera pairs with the [updated NVIDIA runtimes](build.md#optional-nvidia-runtime-overrides) from 0.6.1 onward. These examples target a 165 Hz display and an RTX 5090. Use DLSS in the game, with in-game frame generation and HDR off. The profile turns VSync off for this launch without changing the game's saved VSync setting. The examples set motion blur and film grain to zero in the mod. Choose **Game setting** for either control to restore your preference.
 
 Start with a working Stereo profile containing only the corresponding mod. These commands copy its display selection, stereo controls and other profile settings. The copy shares in-game settings and saves. It has its own version pin and Quiver overrides. The original profile and Steam selection stay unchanged. Skip the first command if the specified version is already installed.
 
 **Part I**
 
 ```sh
-quiver mods steam:1888930 version add firefly build-latest/firefly/package --label 0.6.1 --no-update
-quiver profiles steam:1888930 create "Firefly Stereo MFG" --from "Firefly Stereo" --shared-settings --mods firefly@0.6.1
+quiver mods steam:1888930 version add firefly build-latest/firefly/package --label 0.8.0 --no-update
+quiver profiles steam:1888930 create "Firefly Stereo MFG" --from "Firefly Stereo" --shared-settings --mods firefly@0.8.0
 quiver mods steam:1888930 options set firefly dlss.prepare_mfg=true dlss.mfg_hz=165 graphics.film_grain=0 graphics.motion_blur=0 --profile "Firefly Stereo MFG" --no-live
 quiver tweaks set steam:1888930 sync.vsync=off dlss.sr.scale=dlaa dlss.sr.model=K dlss.fg.frames=4x --profile "Firefly Stereo MFG" --all-displays
 quiver tweaks plan steam:1888930 --profile "Firefly Stereo MFG"
@@ -110,20 +114,20 @@ quiver tweaks plan steam:1888930 --profile "Firefly Stereo MFG"
 **Part II**
 
 ```sh
-quiver mods steam:2531310 version add jackson build-sl214/jackson/package --label 0.6.1 --no-update
-quiver profiles steam:2531310 create "Jackson Stereo MFG" --from "Jackson Stereo" --shared-settings --mods jackson@0.6.1
+quiver mods steam:2531310 version add jackson build-sl214/jackson/package --label 0.8.0 --no-update
+quiver profiles steam:2531310 create "Jackson Stereo MFG" --from "Jackson Stereo" --shared-settings --mods jackson@0.8.0
 quiver mods steam:2531310 options set jackson dlss.prepare_mfg=true dlss.mfg_hz=165 graphics.film_grain=0 graphics.motion_blur=0 --profile "Jackson Stereo MFG" --no-live
 quiver tweaks set steam:2531310 sync.vsync=off dlss.sr.scale=dlaa dlss.sr.model=K dlss.fg.frames=3x --profile "Jackson Stereo MFG" --all-displays
 quiver tweaks plan steam:2531310 --profile "Jackson Stereo MFG"
 ```
 
-If your **Jackson Stereo MFG** profile already exists, add the 0.6.1 version above and update the pin instead of creating the profile again. This example assumes Jackson is the only mod in the profile.
+If your **Jackson Stereo MFG** profile already exists, add the local version above and update the pin. This example assumes Jackson is the only mod in the profile.
 
 ```sh
-quiver profiles steam:2531310 set "Jackson Stereo MFG" mods=jackson@0.6.1
+quiver profiles steam:2531310 set "Jackson Stereo MFG" mods=jackson@0.8.0
 ```
 
-Check the plan for the mod providing the DLSS scale, preset and multiplier. If a setting is blocked, check the copy for explicit [mod overrides](#optional-dlss-overrides). Confirm **Independent cameras** and **Half side-by-side 3D**, then [select the new profile](#select-the-profile) and launch. Preparation requires a restart. Check **Presents per frame/pair** for the measured multiplier during gameplay. A 165 Hz cap at 4× permits at most 41.25 new camera pairs per second. Try 3× if movement feels sluggish.
+Check the plan for the mod providing the DLSS scale, preset and multiplier. If a setting is blocked, check the copy for explicit [mod overrides](#optional-dlss-overrides). Confirm **Independent cameras** and [Stereo 3D](settings.md#stereo-3d) set to **Auto** or **Enable**, then [select the new profile](#select-the-profile) and launch. Preparation requires a restart. Check **Presents per frame/pair** for the measured multiplier during gameplay. A 165 Hz cap at 4× permits at most 41.25 new camera pairs per second. Try 3× if movement feels sluggish.
 
 To stop generation live, choose **Game's choice** for the frame multiplier in Tweaks with in-game generation off. For example, run
 
@@ -143,8 +147,8 @@ The copy keeps the original monitor selection, independent cameras, prepared gen
 **Part I**
 
 ```sh
-quiver mods steam:1888930 version add firefly build-neural/firefly/package --label 0.7.0-private --no-update
-quiver profiles steam:1888930 create "Firefly Stereo DLSS 5" --from "Firefly Stereo MFG" --shared-settings --mods firefly@0.7.0-private
+quiver mods steam:1888930 version add firefly build-neural/firefly/package --label 0.8.0-private --no-update
+quiver profiles steam:1888930 create "Firefly Stereo DLSS 5" --from "Firefly Stereo MFG" --shared-settings --mods firefly@0.8.0-private
 quiver mods steam:1888930 options set firefly dlss.neural=true --profile "Firefly Stereo DLSS 5" --no-live --all-displays
 quiver tweaks set steam:1888930 dlss.sr.scale=quality dlss.sr.model=K dlss.fg.frames=4x --profile "Firefly Stereo DLSS 5" --all-displays
 quiver tweaks plan steam:1888930 --profile "Firefly Stereo DLSS 5"
@@ -153,8 +157,8 @@ quiver tweaks plan steam:1888930 --profile "Firefly Stereo DLSS 5"
 **Part II**
 
 ```sh
-quiver mods steam:2531310 version add jackson build-sl214-neural/jackson/package --label 0.7.0-private --no-update
-quiver profiles steam:2531310 create "Jackson Stereo DLSS 5" --from "Jackson Stereo MFG" --shared-settings --mods jackson@0.7.0-private
+quiver mods steam:2531310 version add jackson build-sl214-neural/jackson/package --label 0.8.0-private --no-update
+quiver profiles steam:2531310 create "Jackson Stereo DLSS 5" --from "Jackson Stereo MFG" --shared-settings --mods jackson@0.8.0-private
 quiver mods steam:2531310 options set jackson dlss.neural=true --profile "Jackson Stereo DLSS 5" --no-live --all-displays
 quiver tweaks set steam:2531310 dlss.sr.scale=quality dlss.sr.model=K dlss.fg.frames=4x --profile "Jackson Stereo DLSS 5" --all-displays
 quiver tweaks plan steam:2531310 --profile "Jackson Stereo DLSS 5"

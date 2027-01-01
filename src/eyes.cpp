@@ -32,24 +32,16 @@ bool zeroPair, shiftOnly, pulse;
 #else
 constexpr bool zeroPair = false, shiftOnly = false, pulse = false;
 #endif
-struct Tags {
+struct Tags : Sequence {
     std::array<Frame, capacity> ring{}, pending{};
     InputExtents inputs;
-    uint64_t nextPair{};
-    Frame last{};
     size_t head{}, size{};
-    bool published{}, active{};
+    bool published{};
     uint64_t publishedNumber{};
-    void disable() {
-        active = false;
-        last = {};
-        ring = {};
-        inputs = {};
-        for (auto &pendingFrame : pending)
-            pendingFrame.stereo = false;
-    }
     void clear() {
         disable();
+        ring = {};
+        inputs = {};
         pending = {};
         size = head = 0;
         published = false;
@@ -443,26 +435,12 @@ const char *issue() { return problem.load(); }
 Frame begin(uint64_t number) {
     auto s = settings::get();
     std::lock_guard lock(mutex);
+    auto &record = tags.ring[number % capacity];
     if (!enabled(s)) {
-        if (tags.active)
-            tags.disable();
-        return {number};
+        tags.disable();
+        return record = Frame{number};
     }
-    if (tags.last.stereo && tags.last.number == number)
-        return tags.last;
-    auto f = tags.last;
-    bool adjacent = f.stereo && f.number + 1 == number;
-    if (adjacent && !f.eye)
-        f.eye = 1;
-    else {
-        float separation = zeroPair ? 0.f : s.separation;
-        bool reset = !adjacent || f.separation != separation || f.convergence != s.convergence;
-        f = {number, ++tags.nextPair, 0, true, reset, s.swapEyes, separation, s.convergence};
-    }
-    f.number = number;
-    tags.active = true;
-    tags.ring[number % capacity] = tags.last = f;
-    return f;
+    return record = tags.begin(number, s.swapEyes, zeroPair ? 0.f : s.separation, s.convergence);
 }
 void cancel(uint64_t number) { invalidate(number, "Simulation changed between views"); }
 Frame frame(uint64_t number) {
@@ -513,17 +491,17 @@ void inputExtent(const Frame &f, unsigned width, unsigned height) {
 Frame present() {
     auto s = settings::get();
     std::lock_guard lock(mutex);
-    if (!enabled(s) && tags.active)
+    if (!enabled(s))
         tags.disable();
     if (!tags.size)
         return {};
-    auto f = tags.pending[tags.head];
+    auto f = tags.present(tags.pending[tags.head]);
     tags.head = (tags.head + 1) % capacity;
     --tags.size;
     f.suppress = tags.inputs.suppress(f);
     if (f.suppress && trace)
         modLog("pair-size-change frame=%llu pair=%llu", f.number, f.pair);
-    if (f.stereo && f.eye)
+    if (f.stereo && !f.retired && f.eye)
         problem = nullptr;
     if (trace && f.stereo)
         modLog("pair-present frame=%llu pair=%llu eye=%u queued=%zu", f.number, f.pair, f.eye,

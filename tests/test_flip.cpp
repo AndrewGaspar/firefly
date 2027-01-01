@@ -1,5 +1,6 @@
 #include <initializer_list>
 #include "../src/flip_policy.h"
+#include "../src/eye_camera.h"
 #include "../src/pairing.h"
 #include <cassert>
 
@@ -15,6 +16,34 @@ int main() {
     constexpr flip::Policy partial{true, false, false, false};
     constexpr flip::Policy neuralMono{false, false, false, false};
     constexpr flip::Policy neuralCameras{false, false, true, true};
+
+    // Auto detection and explicit changes share the effective on/off
+    // path. A disable can race either eye and can be reversed while
+    // old camera frames are still in flight.
+    eyes::Sequence sequence;
+    Pairing queue;
+    auto a = sequence.begin(1, false, .006f, 3.f);
+    auto b = sequence.begin(2, true, .005f, 2.f);
+    assert(a.reset && b.reset && b.eye == 1 && !b.swap && a.pair == b.pair);
+    assert(queue.next(sequence.present(a)).action == Action::flat);
+    sequence.disable();
+    auto pending = sequence.present(b);
+    assert(pending.stereo && pending.retired && pending.pair == a.pair);
+    assert(!mono.allowGeneration(pending, false));
+    assert(queue.next(pending).action == Action::flat);
+    assert(!cameras.completed(pending, true, false));
+    assert(mono.allowGeneration(sequence.present({3}), false));
+    auto abandoned = sequence.begin(4, false, .006f, 3.f);
+    sequence.disable();
+    auto fresh = sequence.begin(5, true, .006f, 3.f);
+    assert(fresh.stereo && fresh.reset && fresh.eye == 0 && fresh.pair > abandoned.pair);
+    assert(sequence.present(abandoned).retired && !sequence.present(fresh).retired);
+    assert(queue.next(sequence.present(abandoned)).action == Action::flat);
+    assert(queue.next(sequence.present(fresh)).action == Action::flat);
+    auto restored = sequence.begin(6, false, .006f, 3.f);
+    assert(restored.eye == 1 && restored.swap && restored.reset);
+    assert(queue.next(sequence.present(restored)).action == Action::pair);
+    assert(!sequence.begin(7, false, .006f, 3.f).reset);
 
     Pairing history;
     const auto first = history.next(left);

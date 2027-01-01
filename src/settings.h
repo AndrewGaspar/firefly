@@ -5,8 +5,10 @@
 namespace eyes { struct Frame; }
 
 namespace settings {
+enum class StereoMode { Auto, Enable, Disable };
 struct Settings {
-    bool enabled = false;
+    StereoMode stereoMode = StereoMode::Auto;
+    bool enabled = false;  // effective for this display, consumed by all render paths
     bool independent = true;
     float separation = 0.006f;
     float convergence = 3.0f;

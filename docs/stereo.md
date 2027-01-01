@@ -1,7 +1,11 @@
 # Stereo 3D
 
-Disable frame generation in the game and turn on **Half side-by-side 3D** in
-Quiver. Choose **Independent cameras** under **Stereo method** for two game
+Disable frame generation in the game. In Quiver **Options**, use the live
+[Stereo 3D selector](settings.md#stereo-3d) in 0.8.0 builds. **Auto** follows
+the display, **Enable** requests half side-by-side and **Disable** returns to
+mono. On 0.7.0 use the live **Half side-by-side 3D** toggle.
+
+Choose **Independent cameras** under **Stereo method** for two game
 renders per pair. **Legacy depth reprojection** uses one render and its DLSS
 depth buffer. The stereo display or viewer must expand each half to the full
 width. The left eye comes first unless **Swap eyes** is on.

@@ -2,6 +2,7 @@
 #include "settings.h"
 #include "audio.h"
 #include "comfort.h"
+#include "display.h"
 #include "dlss.h"
 #include "graphics.h"
 #include "fg.h"
@@ -13,6 +14,11 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+
+namespace display {
+int monitor = -1;
+int stereo() { return monitor; }
+}
 
 namespace dlss {
 bool fgEnabled;
@@ -240,6 +246,8 @@ void checkPrepared() {
 }
 
 int main(int argc, char**) {
+    SetEnvironmentVariableA("QUIVER_DISPLAY_STEREO", nullptr);
+    SetEnvironmentVariableA("QUIVER_DISPLAY_MODE", nullptr);
     checkPresentationRates();
     if (argc > 1) {
         checkPrepared();
@@ -265,6 +273,8 @@ int main(int argc, char**) {
     settings::init();
     settings::init();
     auto initial = settings::get();
+    using settings::StereoMode;
+    assert(initial.stereoMode == StereoMode::Auto);
     assert(!initial.enabled && initial.independent && !initial.swapEyes && !initial.dlaa && !initial.mfg && !initial.model);
     assert(initial.separation == 0.006f && initial.convergence == 3.f);
     assert(initial.maxCrossed == 0.02f);
@@ -306,6 +316,38 @@ int main(int argc, char**) {
     assert(metrics.find(MOD_ID ".eyes") != std::string::npos);
     assert(metrics.find(MOD_ID ".graphics") != std::string::npos);
     assert((metrics.find(MOD_ID ".generation") != std::string::npos) == (jackson || latest));
+
+    display::monitor = 1;
+    settings::poll();
+    assert(settings::get().enabled && settings::get().stereoMode == StereoMode::Auto);
+    send(R"({"t":"set","seq":90,"values":{"stereo.enabled":{"text":"false"}}})");
+    assert(receive().find("rejected") == std::string::npos);
+    assert(!settings::get().enabled && settings::get().stereoMode == StereoMode::Disable);
+    display::monitor = 0;
+    settings::poll();
+    send(R"({"t":"set","seq":91,"values":{"stereo.enabled":{"text":"true"}}})");
+    assert(receive().find("rejected") == std::string::npos);
+    assert(settings::get().enabled && settings::get().stereoMode == StereoMode::Enable);
+    send(R"({"t":"set","seq":92,"values":{"stereo.enabled":{"text":"invalid"}}})");
+    assert(receive().find("rejected") != std::string::npos && settings::get().enabled);
+    send(R"({"t":"set","seq":93,"values":{"stereo.enabled":{"text":"auto"}}})");
+    assert(receive().find("rejected") == std::string::npos);
+    assert(!settings::get().enabled && settings::get().stereoMode == StereoMode::Auto);
+    // A changed preference must survive even if its effective bit has not
+    // changed. Returning to Auto resumes monitoring without a method switch.
+    rewrite("[stereo]\nenabled=0\n");
+    display::monitor = 1;
+    settings::poll();
+    assert(!settings::get().enabled && settings::get().stereoMode == StereoMode::Disable);
+    rewrite("[stereo]\nenabled=true\nmethod=depth\n");
+    assert(settings::get().enabled && !settings::get().independent);
+    rewrite("[stereo]\nenabled=auto\nmethod=depth\n");
+    assert(settings::get().enabled && !settings::get().independent);
+    display::monitor = -1;
+    settings::poll();
+    assert(!settings::get().enabled && !settings::get().independent);
+    rewrite("[stereo]\nenabled=auto\nmethod=cameras\n");
+    assert(!settings::get().enabled && settings::get().independent);
 
     send(R"({"t":"set","seq":1,"values":{"stereo.enabled":{"text":"1"},"stereo.swap_eyes":{"text":"1"},"stereo.convergence":{"text":"NaN"}}})");
     auto ack = receive();
@@ -463,7 +505,7 @@ int main(int argc, char**) {
     send(R"({"t":"set","seq":66,"values":{"stereo.enabled":{"text":"1"}}})");
     assert(receive().find("rejected") == std::string::npos);
     // Preserve the session-only stereo override on an unrelated file edit.
-    rewrite("[stereo]\r\nenabled = 0\r\nseparation=0.04 ; larger\r\n[dlss]\r\ndlaa=1\r\n");
+    rewrite("[stereo]\r\nenabled = auto\r\nseparation=0.04 ; larger\r\n[dlss]\r\ndlaa=1\r\n");
     auto s = settings::get();
     assert(s.enabled && s.swapEyes && s.separation == 0.04f && !s.dlaa);
     assert(!s.independent);

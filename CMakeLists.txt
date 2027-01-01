@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(firefly VERSION 0.7.1 LANGUAGES C CXX)
+project(firefly VERSION 0.8.0 LANGUAGES C CXX)
 
 option(LATEST_DLSS "Include the optional NVIDIA runtimes from scripts/fetch-dlss" OFF)
 option(STREAMLINE_214 "Package Jackson with the optional Streamline 2.14 runtime" OFF)
@@ -73,7 +73,7 @@ function(add_mod MOD_ID MOD_NAME STEAM_ID GAME_NAME)
     WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
   target_compile_options(${proxy} PRIVATE -Wall -fno-strict-aliasing)
   target_link_options(${proxy} PRIVATE -static -Wl,--no-insert-timestamp)
-  target_link_libraries(${proxy} PRIVATE minhook d3d12 dxguid uuid version)
+  target_link_libraries(${proxy} PRIVATE minhook d3d12 dxguid uuid version ws2_32)
 
   include(packaging/options.cmake)
   configure_file(packaging/quiver-options.toml.in ${out}/quiver-options.toml @ONLY)

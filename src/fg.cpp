@@ -81,6 +81,10 @@ struct Format {
     DXGI_FORMAT format{};
     bool paired{};
     bool operator==(const Format&) const = default;
+    bool sameImages(Format other) const {
+        other.paired = paired;
+        return other == *this;
+    }
 };
 
 void transition(List* list, ID3D12Resource* r, State from, State to) {
@@ -277,7 +281,8 @@ struct Generator {
         // Recreating an NGX feature can stall the presentation thread for
         // over a second. If a game changes its render extent under a live
         // handle, wait for a stable size before rebuilding.
-        if ((!handle && !nrHandles[0]) || format == previous) {
+        if (format.paired != previous.paired) reset = true;
+        if ((!handle && !nrHandles[0]) || format.sameImages(previous)) {
             stableFrames = 0;
             return true;
         }
@@ -314,10 +319,16 @@ struct Generator {
         auto& local = inference ? nrHandles[0] : handle;
         auto& right = inference ? nrHandles[1] : companion;
         auto& shape = inference ? nrFormat : fgFormat;
-        if (local && shape == format) return true;
+        // The features consume a single camera each. Keep the second one
+        // dormant in mono so live toggles only reset history. A profile
+        // launched in mono allocates its second handle on first use.
+        const bool reuse = local && shape.sameImages(format);
+        if (reuse && (!format.paired || right)) return true;
         if (!wait(serial)) return false;
-        if (right) api.release(std::exchange(right, nullptr));
-        if (local) api.release(std::exchange(local, nullptr));
+        if (!reuse) {
+            if (right) api.release(std::exchange(right, nullptr));
+            if (local) api.release(std::exchange(local, nullptr));
+        }
         auto& config = inference ? nrCreation : creation;
         auto& eval = inference ? nrParams : params;
         if ((!config.object && api.alloc(&config.object) != 1) ||
@@ -339,9 +350,12 @@ struct Generator {
         }
         const UINT feature = inference ? neural::feature : frameGeneration;
         const auto name = inference ? "DLSS-NR" : "DLSS-G";
-        UINT result = api.create(f.list.Get(), feature, config.object, &local);
-        modLog(MOD_NAME " %s create %ux%u -> %ux%u fmt=%u result=0x%x", name, format.rw, format.rh,
-               format.width, format.height, format.format, result);
+        UINT result = 1;
+        if (!reuse) {
+            result = api.create(f.list.Get(), feature, config.object, &local);
+            modLog(MOD_NAME " %s create %ux%u -> %ux%u fmt=%u result=0x%x", name, format.rw, format.rh,
+                   format.width, format.height, format.format, result);
+        }
         if (format.paired && result == 1 && local) {
             result = api.create(f.list.Get(), feature, config.object, &right);
             modLog(MOD_NAME " %s stereo features left=%p right=%p result=%#x", name, local, right, result);
@@ -771,8 +785,8 @@ Guides& guideSet(const eyes::Frame& frame) {
 // can be reordered or arrive ahead of a prior held left.
 enum class GuideUse { retain, discard, left, right };
 GuideUse classify(const eyes::Frame& guide, const eyes::Frame& current, bool enabled) {
-    if (!guide.stereo) return GuideUse::discard;
     if (guide.number > current.number) return GuideUse::retain;
+    if (!guide.stereo || current.retired) return GuideUse::discard;
     if (!enabled || guide.pair != current.pair || guide.swap != current.swap) return GuideUse::discard;
     if (current.eye == 0 && !guide.eye && guide.number == current.number) return GuideUse::retain;
     if (current.eye == 1) {

@@ -190,6 +190,11 @@ void check(const std::string_view scenario) {
         assert(classify(r, r, true) == GuideUse::right);
         assert(classify(l, r, false) == GuideUse::discard);
         assert(classify({}, r, true) == GuideUse::discard);
+        auto retired = r;
+        retired.retired = true;
+        assert(classify(r, retired, true) == GuideUse::discard);
+        assert(classify(l, retired, true) == GuideUse::discard);
+        assert(classify({125}, retired, true) == GuideUse::retain);
         const eyes::Frame mono{124};
         assert(classifyMono({123}, mono) == MonoUse::discard);
         assert(classifyMono({124}, mono) == MonoUse::exact);
@@ -266,6 +271,28 @@ void check(const std::string_view scenario) {
         for (auto& f : g.frames) f.id = 0;
         g.handle = &g; // only checked for presence in stable()
         g.previous = {3840, 2160, 2560, 1440, DXGI_FORMAT_R10G10B10A2_UNORM};
+        auto paired = g.previous;
+        paired.paired = true;
+        g.reset = false;
+        assert(g.stable(paired) && g.reset);
+        g.previous = paired;
+        auto single = paired;
+        single.paired = false;
+        g.reset = false;
+        assert(g.stable(single) && g.reset);
+        // Existing views survive a round trip without GPU work. A fake
+        // handle is sufficient as create must return before touching NGX.
+        g.fgFormat = g.nrFormat = paired;
+        g.nrHandles[0] = &g;
+        g.nrHandles[1] = g.companion = &g.frames[1];
+        for (const auto& fmt : {single, paired}) {
+            assert(g.create(g.frames[0], nullptr, fmt, false));
+            assert(g.create(g.frames[0], nullptr, fmt, true));
+            assert(g.handle == &g && g.nrHandles[0] == &g);
+            assert(g.companion == &g.frames[1] && g.nrHandles[1] == &g.frames[1]);
+        }
+        g.companion = g.nrHandles[0] = g.nrHandles[1] = nullptr;
+        g.previous = single;
         auto changed = g.previous;
         for (int i = 0; i < 60; ++i) {
             changed.rw = 2400 + (i % 2) * 16;

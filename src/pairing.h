@@ -21,7 +21,7 @@ public:
 
     Output next(const eyes::Frame& now) {
         Output result{};
-        if (!now.stereo || now.eye > 1) {
+        if (!now.stereo || now.retired || now.eye > 1) {
             clear();
             return result;
         }

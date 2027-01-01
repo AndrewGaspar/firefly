@@ -11,9 +11,37 @@ quiver mods steam:1888930 options set firefly graphics.film_grain=-1 graphics.mo
 
 For Part II, substitute `steam:2531310`, `jackson` and `"Jackson Stereo"`. Omit `--live-only` to save the change.
 
+## Stereo 3D
+
+With local **0.8.0** builds of Firefly or Jackson, open **Options → Stereo 3D**. Turn off frame generation in the game before switching to stereo. You can change this option during play while keeping your stereo method, separation and convergence.
+
+| Selection | `stereo.enabled` | Output |
+| --- | --- | --- |
+| **Auto** (default) | `auto` | Follow the display. Use half side-by-side for a 3D target and mono for a 2D target. |
+| **Enable** | `true` | Request half side-by-side, including on a viewer that Quiver cannot identify. |
+| **Disable** | `false` | Return to mono. |
+
+**On an Odyssey 3D**, choose the monitor's **3D** entry under [Play on](install.md#choose-the-3d-monitor) or choose **Enable**. HypXRland identifies this panel as `sr`. That alone leaves Auto in mono.
+
+Auto checks Quiver's launch hints first. `QUIVER_DISPLAY_STEREO` selects mono for `mono` and stereo for `hsbs` or `sbs`. Next, `QUIVER_DISPLAY_MODE` selects mono for `2d` and stereo for `3d` or `xr`. A recognized hint applies for the whole session. Both mods pack stereo at half width per eye.
+
+Without a recognized hint, Auto checks the game window's HypXRland monitor about once a second. A monitor reporting `stereo=sbs` enables stereo. Other values or an unavailable monitor report leave the game in mono. If Auto stays flat, check for a nonzero **Eye separation** and try **Enable**. Check **Stereo output** to see what the mod is actually sending.
+
+For a live comparison, run one line at a time in the active profile. The last line returns to Auto for this session.
+
+```sh
+quiver mods steam:1888930 options set firefly stereo.enabled=true --profile "Firefly Stereo" --live-only
+quiver mods steam:1888930 options set firefly stereo.enabled=false --profile "Firefly Stereo" --live-only
+quiver mods steam:1888930 options set firefly stereo.enabled=auto --profile "Firefly Stereo" --live-only
+```
+
+For Part II use `steam:2531310`, `jackson` and `"Jackson Stereo"`. To keep a selection, omit `--live-only`. Leave **Stereo 3D frames** in Quiver Tweaks on **Auto**. That separate setting lets Quiver follow the layout the mod reports.
+
+**Upgrading from 0.7.0.** The previous **Half side-by-side 3D** toggle still works live on that version. Use the first two commands above for on and off. In 0.8.0, saved on and off values select **Enable** and **Disable** respectively. A profile without a saved choice starts on **Auto**. Choose **Auto** explicitly to switch an existing profile to display detection.
+
 ## Stereo method
 
-In builds with a **Stereo method** selector, turn off in-game frame generation and enable **Half side-by-side 3D**. Stereo starts disabled in a new profile. **Independent cameras** is the default method, including when an older profile has no method saved. It renders each eye separately and needs two scene renders per pair. Check **Stereo output** and **Eye pair** in Quiver for a completed camera pair. An unavailable camera stays flat or mono and shows the reason. The mod never switches to depth reprojection automatically.
+**Independent cameras** is the default method, including when an older profile has no method saved. It renders each eye separately and needs two scene renders per pair. Check **Stereo output** and **Eye pair** in Quiver for a completed camera pair. An unavailable camera stays flat or mono and shows the reason. The mod never switches to depth reprojection automatically.
 
 Start with **Eye separation** at 0.006 and **Convergence distance** at 3. Objects three game units away then appear on the screen plane. Distant objects differ in horizontal position by 0.6% of one eye's width. This starting point suits close scenes such as the bedroom in Part I. Increase separation gradually in open spaces, lower it if nearby objects are uncomfortable, or set it to zero for mono. Both methods share this setting. Older profiles keep any explicitly saved value.
 
@@ -75,7 +103,7 @@ Use `quiver tweaks plan` to check which settings your profile and hardware suppo
 | Vertical sync, Max frames in flight and HDR output | Quiver configures the graphics and presentation settings before the game starts. |
 | Variable refresh | Quiver applies your display preference when the game starts and restores it when you exit. |
 
-**Max frame rate** can change live through Quiver Sight. Without Sight, it uses the launch-time limiter. Leave **Stereo 3D frames** on **Auto** so the mod can signal each switch between mono and stereo.
+**Max frame rate** can change live through Quiver Sight. Without Sight, it uses the launch-time limiter. Leave **Stereo 3D frames** on **Auto** to follow the [mod's stereo selection](#stereo-3d).
 
 Quiver’s texture filtering and LOD bias overrides target older Direct3D games. Neither game uses them. Use the game's own low-latency settings where available.
 
@@ -84,7 +112,7 @@ Quiver’s texture filtering and LOD bias overrides target older Direct3D games.
 The experimental controls in 0.6 require [updated NVIDIA runtimes](build.md). Use a [separate profile for generation](install.md#add-a-separate-stereo-mfg-profile) so you can return to ordinary stereo without changing its settings.
 
 1. In the game, turn off frame generation and HDR. Choose fixed-quality DLSS. In Part II, Dynamic 60 can stay on with [a named DLSS mode](dlss.md#live-model-and-resolution-changes) in Quiver from 0.7.0. On 0.6.1 use DLAA for that combination. Turn off VSync in the game or use the profile override below.
-2. In Quiver, enable **Half side-by-side 3D** and choose **Independent cameras**. Select **DLAA (native)** or another named DLSS mode.
+2. In Quiver, set [Stereo 3D](#stereo-3d) to **Auto** on a recognized 3D display or **Enable** to request stereo directly. On 0.6 and 0.7 turn on **Half side-by-side 3D**. Choose **Independent cameras** and select **DLAA (native)** or another named DLSS mode.
 3. Turn on **Prepare DLSS frame generation** and restart the game. This startup choice reserves extra buffers. Turn it off and restart to release them.
 4. Start at **2×**. Check **Eye pair** and **Presents per frame/pair** during gameplay. A steady reading near 2 means the mod is presenting about two frames per rendered stereo pair. A request alone does not confirm generation.
 

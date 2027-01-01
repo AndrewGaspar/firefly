@@ -6,6 +6,49 @@
 #include <cstdlib>
 #include <cstdio>
 
+static void checkStereoMode(const std::string& mod, decltype(&settings::reportPair) reportPair, bool stereoDisplay) {
+    // A missing camera always produces mono output. Only a stereo request
+    // should tell Quiver that the camera blocked it. Alternate active and
+    // inactive probes because the SDK coalesces identical layout reports.
+    auto probe = [&](bool requested) {
+        reportPair({}, false, "Camera hook unavailable");
+        auto layout = receive();
+        assert(layout.find("\"layout\":\"mono\"") != std::string::npos);
+        assert((layout.find("stereo-blocked") != std::string::npos) == requested);
+    };
+    int seq = 80;
+    auto setMode = [&](const char* value, bool invalid = false) {
+        char msg[160];
+        std::snprintf(msg, sizeof msg, R"({"t":"set","seq":%d,"values":{"stereo.enabled":{"text":"%s"}}})", seq, value);
+        send(msg);
+        auto ack = receive();
+        assert(ack.find("\"seq\":" + std::to_string(seq)) != std::string::npos);
+        assert((ack.find("\"rejected\":{\"stereo.enabled\"") != std::string::npos) == invalid);
+        ++seq;
+    };
+    probe(stereoDisplay);
+    setMode(stereoDisplay ? "false" : "true");
+    setMode("invalid", true);
+    probe(!stereoDisplay); // Rejection must preserve the explicit override.
+    setMode("auto");
+    probe(stereoDisplay);
+    if (!stereoDisplay) {
+        setMode("true");
+        probe(true);
+    }
+
+    // The harness runs on a disposable copy of the package INI.
+    for (int legacy : {0, 1}) {
+        FILE* file = std::fopen((mod + ".ini").c_str(), "wb");
+        assert(file);
+        assert(std::fprintf(file, "[stereo]\nenabled=%d\n", legacy) > 0);
+        assert(!std::fclose(file));
+        Sleep(300);
+        poll();
+        probe(legacy != 0);
+    }
+}
+
 int main(int argc, char** argv) {
     assert(argc > 6);
     const std::string mod = argv[1];
@@ -27,7 +70,9 @@ int main(int argc, char** argv) {
     assert(receive().find("\"mod\":\"" + mod + "\"") != std::string::npos);
     send(R"({"t":"welcome","proto":3,"caps":["options","metrics"],"values":{}})");
     auto options = receive();
-    for (int i = 6; i < argc; ++i) {
+    const std::string hint = argv[6];
+    const bool autoStereo = hint == "--auto-hsbs" || hint == "--auto-mono";
+    for (int i = autoStereo ? 7 : 6; i < argc; ++i) {
         if (options.find(std::string("\"") + argv[i] + "\"") == std::string::npos) {
             std::fprintf(stderr, "Missing live option %s in %s\n", argv[i], mod.c_str());
             return 1;
@@ -35,6 +80,10 @@ int main(int argc, char** argv) {
     }
     auto metrics = receive();
     assert(metrics.find(mod + ".output") != std::string::npos);
+    if (autoStereo) {
+        assert(reportPair);
+        checkStereoMode(mod, reportPair, hint == "--auto-hsbs");
+    }
     // The DLL must take a valid edit and reject invalid values independently.
     if (reportPair) {
         send(R"({"t":"set","seq":40,"values":{"stereo.method":{"text":"depth"}}})");

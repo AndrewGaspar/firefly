@@ -1,5 +1,5 @@
 [stereo]
-enabled=0
+enabled=auto
 method=cameras
 separation=0.006
 convergence=3

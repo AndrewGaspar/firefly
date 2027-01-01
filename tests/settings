@@ -23,7 +23,6 @@ def test_package(package, tmp, env):
     dll = Path(tmp, "packaged.dll")
     dll.write_bytes((files / "dxgi.dll").read_bytes())
     ini = f"{mod}.ini"
-    Path(tmp, ini).write_bytes((files / ini).read_bytes())
     pe = subprocess.check_output(["x86_64-w64-mingw32-objdump", "-p", dll], text=True)
     base = int(re.search(r"^ImageBase\s+(\w+)", pe, re.M)[1], 16)
     symbols = subprocess.check_output(["x86_64-w64-mingw32-nm", "-C", dll], text=True)
@@ -36,7 +35,22 @@ def test_package(package, tmp, env):
         if not match:
             raise RuntimeError(f"Missing {function} symbols in {files}/dxgi.dll. Use the unstripped build.")
         addresses.append(hex(int(match[1], 16) - base))
-    subprocess.run(["wine", "peer.exe", mod, *addresses, *live], env=env, cwd=tmp, check=True, timeout=30)
+    # Auto should follow the session's layout even with a contrary display
+    # mode. Older boolean-only packages still get the original peer test.
+    auto = schema["option"]["stereo.enabled"]["type"] == "enum"
+    displays = [("hsbs", "2d"), ("mono", "3d"), ("", "3d"), ("", "2d")] if auto else [(None, None)]
+    for layout, mode in displays:
+        Path(tmp, ini).write_bytes((files / ini).read_bytes())
+        args = ["wine", "peer.exe", mod, *addresses]
+        child = env
+        if auto:
+            expected = layout or ("hsbs" if mode == "3d" else "mono")
+            args.append(f"--auto-{expected}")
+            child = dict(env, QUIVER_DISPLAY_MODE=mode)
+            if layout:
+                child["QUIVER_DISPLAY_STEREO"] = layout
+            print(f"  Auto on {mode}, layout {layout or 'unset'} -> {expected}", flush=True)
+        subprocess.run([*args, *live], env=child, cwd=tmp, check=True, timeout=30)
 
 
 def test_components(tmp, env):
@@ -108,7 +122,8 @@ parser.add_argument("--package", action="append", type=Path, help="Test only thi
 args = parser.parse_args()
 with tempfile.TemporaryDirectory(prefix="firefly-test-") as tmp:
     env = dict(os.environ, WINEPREFIX=f"{tmp}/wine", WINEDEBUG="-all", WINEDLLOVERRIDES="mscoree,mshtml=")
-    env.pop("QUIVER_LAB_RUN_DIR", None)
+    for key in ("QUIVER_LAB_RUN_DIR", "QUIVER_DISPLAY_STEREO", "QUIVER_DISPLAY_MODE"):
+        env.pop(key, None)
     if not args.package:
         test_components(tmp, env)
     subprocess.run([

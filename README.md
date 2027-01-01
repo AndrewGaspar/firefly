@@ -9,13 +9,15 @@ Two experimental [Quiver](https://github.com/AndrewGaspar/quiver) mods for the S
 
 ## Trying the mods
 
+In **0.8.0 builds from source**, both mods have a live [Stereo 3D](docs/settings.md#stereo-3d) selector in Quiver **Options**. Leave **Auto** on to follow the display, choose **Enable** to request half side-by-side output, or choose **Disable** for mono. You can switch during play without changing eye separation. On **0.7.0** use the live **Half side-by-side 3D** toggle.
+
 **Stereo uses two independently rendered cameras.** The game draws a left and a right view of the same simulation step. The mod packs those views into one half side-by-side frame. Select **Independent cameras** under [Stereo method](docs/settings.md#stereo-method). The older 0.3 and 0.4 releases use depth reprojection only.
 
-**For DLSS 5**, use a [separate private profile](docs/install.md#add-a-private-dlss-5-profile) with 0.7.0 and your own compatible neural rendering library. The ordinary packages omit the library and its controls. Use SDR and turn off the game’s frame generation. Both mods apply neural rendering to each camera before generating intermediate frames.
+**For DLSS 5**, use a [separate private profile](docs/install.md#add-a-private-dlss-5-profile) with 0.7.0 or later and your own compatible neural rendering library. The ordinary packages omit the library and its controls. Use SDR and turn off the game’s frame generation. Both mods apply neural rendering to each camera before generating intermediate frames.
 
 For the [closest match to the original character shading](docs/dlss.md#choosing-a-look-for-faces), start with **Subtle**, neural model **B** and the default blend. In Quiver, switch on **DLSS 5 → Show original** for a live comparison. The [4K stereo profiles](docs/dlss.md#4k-stereo-gameplay-with-dlss-5) use 4× generation and DLSS Quality preset K for upscaling. This preset is independent of the neural model.
 
-**For 4K half-SBS with DLAA and Multi Frame Generation**, follow the [Stereo MFG profile instructions](docs/install.md#add-a-separate-stereo-mfg-profile) for [0.6.1](https://github.com/AndrewGaspar/firefly/tree/v0.6.1). Use the updated NVIDIA libraries, select DLSS in the game and turn off the game's own frame generation. In Quiver, enable independent cameras and frame generation preparation, then relaunch. Check **Eye pair** for split DLSS history and **Presents per frame/pair** for the measured multiplier.
+**For 4K half-SBS with DLAA and Multi Frame Generation**, follow the [Stereo MFG profile instructions](docs/install.md#add-a-separate-stereo-mfg-profile) for [0.6.1](https://github.com/AndrewGaspar/firefly/tree/v0.6.1) or later. Use the updated NVIDIA libraries, select DLSS in the game and turn off the game's own frame generation. In Quiver, enable independent cameras and frame generation preparation, then relaunch. Check **Eye pair** for split DLSS history and **Presents per frame/pair** for the measured multiplier.
 
 Jackson 0.6.1 corrects the [previous animation time for materials](docs/native-stereo.md#part-ii-material-animation) such as flowing water. Firefly users on 0.6.0 can keep their existing build.
 
@@ -35,7 +37,7 @@ For stereo without generation, [version 0.5.0](https://github.com/AndrewGaspar/f
 
 For the tested runtime combinations, build Firefly with `scripts/build --latest-dlss firefly` or Jackson with `scripts/build --latest-dlss --streamline jackson`. The [custom DLSS resolution](docs/settings.md#quiver-tweaks-and-dlss) control supports one third or 50–100% of each output dimension. Turn off dynamic resolution and the game's own frame generation to use a custom percentage.
 
-For the first stereo test, select DLSS Quality in the game and turn off frame generation. In Quiver, enable **Half side-by-side 3D**, start with separation `0.006` and convergence `3`, and check **Eye pair** for split DLSS history. Set the display or viewer to expand each eye to full width. Use **Swap eyes** if the viewer expects the right eye first. Set separation to zero for mono.
+For the first stereo test, select DLSS Quality in the game and turn off frame generation. In Quiver, choose **Stereo 3D → Enable**, start with separation `0.006` and convergence `3`, and check **Eye pair** for split DLSS history. Set the display or viewer to expand each eye to full width. Use **Swap eyes** if the viewer expects the right eye first.
 
 If Part II exits with `DXGI_ERROR_DEVICE_REMOVED` on an RTX 5090 under Proton, see the [startup workaround and test configuration](docs/jackson.md#part-ii-startup-on-rtx-5090).
 

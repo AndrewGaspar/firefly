@@ -25,6 +25,7 @@
 #include "sync_policy.h"
 #include "log.h"
 #include "settings.h"
+#include "display.h"
 #include "stereo.h"
 #include "eyes.h"
 #ifdef QUIVER_DEPTH_PROBE
@@ -83,6 +84,7 @@ constexpr UINT dlssFeature = 0, depthTag = 0;
 constexpr GUID tagType{0x4c6a5aad,0xb445,0x496c,{0x87,0xff,0x1a,0xf3,0x84,0x5b,0xe6,0x53}};
 constexpr GUID viewType{0x171b6435,0x9b3c,0x4fc8,{0x99,0x94,0xfb,0xe5,0x25,0x69,0xaa,0xa4}};
 constexpr GUID queueKey{0x6ac1eb0a,0x99e4,0x41c0,{0x88,0xc1,0x59,0x26,0x28,0x2e,0xaf,0x9d}};
+constexpr GUID windowKey{0x626624de,0x6238,0x45a4,{0x81,0xf6,0xab,0x92,0xb2,0x8d,0x43,0x3a}};
 constexpr GUID evalKey{0x0625adb2,0x4511,0x4b45,{0x9d,0x84,0x69,0x34,0x82,0x12,0xb2,0x2f}};
 
 struct Depth {
@@ -576,6 +578,9 @@ Display beforePresent(IDXGISwapChain* chain, UINT& interval, UINT flags, fg::Pre
     if (first) modLog("First present on %p, interval=%u flags=%#x", chain, interval, flags);
     auto queue = presentingQueue(chain);
     if (!queue) return {};
+    HWND hwnd{};
+    UINT size = sizeof(hwnd);
+    if (SUCCEEDED(chain->GetPrivateData(windowKey, &size, &hwnd))) display::window(hwnd);
     settings::poll();
     dlss::beforePresent();
     auto s = settings::get();
@@ -719,7 +724,7 @@ HRESULT STDMETHODCALLTYPE resize1(IDXGISwapChain3* chain, UINT count, UINT w, UI
     return originalResize1(chain, count, w, h, fmt, flags, masks, queues);
 }
 
-void track(IUnknown* device, IDXGISwapChain* chain) {
+void track(IUnknown* device, IDXGISwapChain* chain, HWND hwnd) {
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<IDXGISwapChain3> sc;
     if (!device || !chain || FAILED(device->QueryInterface(IID_PPV_ARGS(&queue))) ||
@@ -727,6 +732,7 @@ void track(IUnknown* device, IDXGISwapChain* chain) {
     // DXGI retains the queue and releases it with the chain. No global map
     // or Release interception is needed when the game recreates a window.
     if (FAILED(sc->SetPrivateDataInterface(queueKey, queue.Get()))) return;
+    if (hwnd) sc->SetPrivateData(windowKey, sizeof(hwnd), &hwnd);
     fg::meter.track(sc.Get());
     modLog("Tracking swap chain %p on queue %p", sc.Get(), queue.Get());
     stereo::initialize(queue.Get());
@@ -753,14 +759,14 @@ HRESULT (STDMETHODCALLTYPE *originalHwnd)(IDXGIFactory2*, IUnknown*, HWND, const
 
 HRESULT STDMETHODCALLTYPE create(IDXGIFactory* factory, IUnknown* device, DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** out) {
     HRESULT hr = originalCreate(factory, device, desc, out);
-    if (SUCCEEDED(hr) && out) track(device, *out);
+    if (SUCCEEDED(hr) && out) track(device, *out, desc ? desc->OutputWindow : nullptr);
     return hr;
 }
 HRESULT STDMETHODCALLTYPE createHwnd(IDXGIFactory2* factory, IUnknown* device, HWND window,
                                      const DXGI_SWAP_CHAIN_DESC1* desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fs,
                                      IDXGIOutput* output, IDXGISwapChain1** out) {
     HRESULT hr = originalHwnd(factory, device, window, desc, fs, output, out);
-    if (SUCCEEDED(hr) && out) track(device, *out);
+    if (SUCCEEDED(hr) && out) track(device, *out, window);
     return hr;
 }
 }
