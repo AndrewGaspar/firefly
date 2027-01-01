@@ -64,6 +64,13 @@ A moving object or first-person camera animation can obscure the signal.
 research/pairs/pulse.py game.log burst/pair-*.raw
 ```
 
+The report counts the physical-to-game backbuffer indices for the original
+renders in the burst. Verify that `unobserved` is zero. Repeat the test on a
+Part I launch where `acquired` differs from `written` in the first gameplay
+trace. Use `--require-offset` to make the check fail if any sampled image
+has matching indices or lacks a game buffer marker. In both cases expect
+the pulse in phase 1. This image check also works without a DLSS marker.
+
 For the motion control use `env.QUIVER_PAIR_ZERO=1` instead, keeping
 separation positive in settings to leave both camera renders enabled.
 Record a burst during a slow camera pan. Use `tests/pair_trace.py --zero`
