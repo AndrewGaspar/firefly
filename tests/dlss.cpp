@@ -1,6 +1,10 @@
 // Native host test. Route calls through the same entry points the proxy wraps.
 #include "../src/dlss.cpp"
 #include <cassert>
+#ifdef _WIN32
+#include <map>
+#include <string>
+#endif
 
 namespace eyes {
 Frame current{};
@@ -86,9 +90,97 @@ bool oldFree(U feature, U viewport) {
     ++releases;
     return feature == 0 && viewport == 0;
 }
+
+#ifdef _WIN32
+// Simulate the proprietary parameter ABI using only the four scalar methods
+// the history hooks call. No GPU, NVIDIA DLL or game process is needed.
+struct FakeParameters {
+    void** table;
+    std::map<std::string, int> values;
+    static void put(void* p, const char* key, int value) {
+        static_cast<FakeParameters*>(p)->values[key] = value;
+    }
+    static U query(void* p, const char* key, int* value) {
+        auto& map = static_cast<FakeParameters*>(p)->values;
+        if (!map.count(key)) return 0;
+        *value = map.at(key);
+        return 1;
+    }
+    static void putUnsigned(void* p, const char* key, U value) { put(p, key, int(value)); }
+    static U queryUnsigned(void* p, const char* key, U* value) {
+        int data{};
+        U result = query(p, key, &data);
+        *value = U(data);
+        return result;
+    }
+    FakeParameters() {
+        static void* entries[]{nullptr, nullptr, nullptr, reinterpret_cast<void*>(put),
+            reinterpret_cast<void*>(putUnsigned), nullptr, nullptr, nullptr, nullptr, nullptr,
+            nullptr, reinterpret_cast<void*>(query), reinterpret_cast<void*>(queryUnsigned)};
+        table = entries;
+    }
+};
+
+void eyeFeatures() {
+    static FakeParameters params;
+    params.values = {{"Width", 1280}, {"Height", 720}, {"OutWidth", 1920}, {"OutHeight", 1080},
+                     {"CreationNodeMask", 1}, {"VisibilityNodeMask", 1}, {"PerfQualityValue", 2},
+                     {"DLSS.Feature.Create.Flags", 5}, {presetKeys[1], 11}};
+    static const auto original = params.values;
+    static int game, right, creates, destroys;
+    static void* selected;
+    static bool reset;
+    hookedHistory = true;
+    driver.alloc = [](void** out) -> U { *out = new FakeParameters; return 1; };
+    driver.destroy = [](void* p) -> U { delete static_cast<FakeParameters*>(p); return 1; };
+    createOriginal = [](void*, U feature, void* p, void** handle) -> U {
+        assert(feature == 1);
+        if (p != &params) assert(static_cast<FakeParameters*>(p)->values == original);
+        ++creates;
+        *handle = p == &params ? &game : &right;
+        return 1;
+    };
+    evaluateOriginal = [](void*, void* handle, void* p, void*) -> U {
+        selected = handle;
+        reset = ngx::Params{p}.available("Reset") != 0;
+        return 1;
+    };
+    releaseOriginal = [](void* handle) -> U {
+        assert(handle == (destroys ? &game : &right));
+        ++destroys;
+        return 1;
+    };
+    void* handle{};
+    assert(create(&game, 1, &params, &handle) == 1 && handle == &game);
+    params.values.clear(); // Streamline reuses the map after feature creation.
+    auto run = [&](eyes::Frame frame, void* expected, bool shouldReset) {
+        beforeEvaluate(frame);
+        eyes::current = {}; // renderer already advanced during evaluation
+        assert(evaluate(&game, handle, &params, nullptr) == 1);
+        assert(selected == expected && reset == shouldReset && !params.values["Reset"]);
+    };
+    run({}, &game, false);
+    assert(creates == 1 && !independentHistory());
+    for (unsigned i = 0; i < 6; ++i)
+        run({i, i / 2, i % 2, true, i == 4}, i % 2 ? &right : &game, i < 2 || i >= 4);
+    assert(creates == 2 && independentHistory());
+    run({}, &game, true);
+    run({}, &game, false);
+    assert(release(handle) == 1 && destroys == 2);
+
+    // Missing creation keys must never manufacture a second context.
+    assert(create(&game, 1, &params, &handle) == 1);
+    for (unsigned i = 0; i < 6; ++i) run({i, i / 2, i % 2, true}, &game, true);
+    assert(!independentHistory() && creates == 3);
+    assert(release(handle) == 1 && destroys == 3);
+}
+#endif
 }
 
 int main(int argc, char**) {
+#ifdef _WIN32
+    eyeFeatures();
+#endif
     // A shared history must reset every eye. Independent histories
     // survive a normal pair advance, but neither eye can cross a cut.
     auto& scene = eyes::current;

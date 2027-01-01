@@ -13,6 +13,16 @@ Choose a fixed DLSS quality mode in the game. The overrides modify an existing D
 
 **Use a mono profile for frame generation.** Both mods suspend NVIDIA generation while stereo has nonzero separation. Jackson restores the requested multiplier on returning to mono. Interpolating a packed stereo image with mono guides can produce alternating flat and stereo frames. If the game uses FSR frame generation, turn it off before using stereo.
 
+## Independent cameras and temporal history
+
+For [independent cameras](stereo.md#independent-cameras), choose DLSS or DLAA and check **Eye pair** in Quiver during gameplay. **Split DLSS history** means that NGX is using a separate Super Resolution feature for each eye. Each feature accumulates samples from the same eye across consecutive pairs. The two renders share the pair's jitter and simulation time.
+
+The game owns the left-eye feature. The mod creates the right-eye feature on the first stereo evaluation, using the same resolution, quality, flags and preset hints. Camera cuts, missing pairs and switches between mono and stereo invalidate affected histories. Returning to mono keeps the second feature allocated until the game releases its own feature. Live model or resolution changes can recreate both features and cause a brief hitch.
+
+**Reset requested** means the mod asked Streamline to discard history each render because separate histories were unavailable. Fine detail may shimmer in this mode. **No DLSS history** can appear in menus or when a different upscaler is active. The game's built-in TAA has no verified per-eye history or reset path. It can mix the previous eye into the current image.
+
+To verify a gameplay capture in the lab, set `QUIVER_PAIR_TRACE=1` and run `python3 tests/pair_trace.py LOG --first N --last M --gpu` for a continuous range of completed pairs. The checker compares camera origins, projection, jitter, NGX handle identity and GPU markers. A deliberate one-eye pulse diagnostic uses asymmetric camera offsets and falls outside this check.
+
 ## Choosing a runtime
 
 The inspected Steam builds contain Streamline 1.4.7 and DLSS 3.1.2 in Part I, Streamline 2.7.2 and DLSS/G 310.1.0 in Part II. The default build preserves those files. For both games, [build with the optional 310.9.16 runtimes](build.md) to request presets J, K, L or M. Jackson also exposes J and K with the original runtime.
