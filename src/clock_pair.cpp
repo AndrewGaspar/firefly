@@ -38,41 +38,67 @@ PairClock state;
 constexpr bool partOne = std::string_view(MOD_ID) == "firefly";
 RendererPause rendererPause;
 
-// The sole caller in the layer mixer relies on a private calling convention.
+// Part I's layer mixer relies on a private calling convention.
 // Replacing it with a C++ function would clobber live RCX, RDX, R8 and XMM
 // registers. The original test only changes AL, XMM0 and condition flags.
 // MinHook's trampoline includes the original CALL and resumes after it.
 extern "C" {
-alignas(8) uintptr_t fireflyResumeClock{};
-void* fireflyPauseTrampoline{};
-void* fireflyAfterPause{};
+alignas(8) uintptr_t rendererResumeClock{};
+void* pauseTrampoline{};
 }
 __attribute__((naked, noinline)) void previousPause() {
+    if constexpr (partOne)
+        __asm__ volatile (
+            "cmpq %rcx, rendererResumeClock(%rip)\n\t"
+            "jne 1f\n\t"
+            "cmpl $0, 0x20(%rcx)\n\t"
+            "jle 1f\n\t"
+            "cmpl $0, 0x24(%rcx)\n\t"
+            "jne 1f\n\t"
+            "vmovss 0x24(%rcx), %xmm0\n\t"
+            "xor %al, %al\n\t"
+            "jmp *fireflyAfterPause(%rip)\n\t"
+            "1: jmp *pauseTrampoline(%rip)");
+}
+
+// Part II inlines the previous-delta test. Its two branches join with
+// R8B set to the pause flag and RAX pointing to the clock context.
+// The trampoline executes xor r14d,r14d and movabs r9,script_hash,
+// overwriting the scratch register and flags on both paths.
+__attribute__((naked, noinline)) void previousPauseJackson() {
     __asm__ volatile (
-        "cmpq %rcx, fireflyResumeClock(%rip)\n\t"
+        "lea 0xd8(%rax), %r14\n\t"
+        "cmpq %r14, rendererResumeClock(%rip)\n\t"
         "jne 1f\n\t"
-        "cmpl $0, 0x20(%rcx)\n\t"
+        "cmpl $0, 0x20(%r14)\n\t"
         "jle 1f\n\t"
-        "cmpl $0, 0x24(%rcx)\n\t"
+        "cmpl $0, 0x24(%r14)\n\t"
         "jne 1f\n\t"
-        "vmovss 0x24(%rcx), %xmm0\n\t"
-        "xor %al, %al\n\t"
-        "jmp *fireflyAfterPause(%rip)\n\t"
-        "1: jmp *fireflyPauseTrampoline(%rip)");
+        "xor %r8b, %r8b\n\t"
+        "1: jmp *pauseTrampoline(%rip)");
 }
 
 bool installRendererPause() {
-    constexpr unsigned call = 0x1f0387b;
-    if (layout.imageTime != 0x685bebe1 || layout.imageSize != 0x8451000 ||
-        layout.ctxPointerRva != 0x6433108 ||
-        !matches(0x1f03780, 0x171f, 0xf9ae4539) ||
-        !matches(0x1f090fc, 0x17, 0x02bf472c))
-        return false;
-    fireflyAfterPause = image + call + 5;
-    auto status = MH_CreateHook(image + call, reinterpret_cast<void*>(&previousPause),
-                                &fireflyPauseTrampoline);
+    constexpr unsigned site = partOne ? 0x1f0387b : 0x1478cbe;
+    if constexpr (partOne) {
+        if (layout.imageTime != 0x685bebe1 || layout.imageSize != 0x8451000 ||
+            layout.ctxPointerRva != 0x6433108 ||
+            !matches(0x1f03780, 0x171f, 0xf9ae4539) ||
+            !matches(0x1f090fc, 0x17, 0x02bf472c))
+            return false;
+        [[maybe_unused]] static void *volatile fireflyAfterPause asm("fireflyAfterPause");
+        fireflyAfterPause = image + site + 5;
+    } else {
+        if (layout.imageTime != 0x687df976 || layout.imageSize != 0x9a68000 ||
+            layout.ctxPointerRva != 0x4250bb8 ||
+            !matches(0x1478bb0, 0x210b, 0xf7891198) ||
+            !matches(0x1270a80, 0x0e, 0x9fee4a9c))
+            return false;
+    }
+    auto detour = partOne ? &previousPause : &previousPauseJackson;
+    auto status = MH_CreateHook(image + site, reinterpret_cast<void*>(detour), &pauseTrampoline);
     if (status == MH_OK)
-        status = MH_EnableHook(image + call);
+        status = MH_EnableHook(image + site);
     return status == MH_OK;
 }
 
@@ -91,23 +117,19 @@ void onAdvance(Byte* clock, float delta) {
     const auto number = read<Tick>(ctx, 0x40);
     std::lock_guard lock(mutex);
     if (i == 0) {
-        if constexpr (partOne) {
-            __atomic_store_n(&fireflyResumeClock, 0, __ATOMIC_RELEASE);
-            if (!state.valid)
-                rendererPause = {};
-        }
+        __atomic_store_n(&rendererResumeClock, 0, __ATOMIC_RELEASE);
+        if (!state.valid)
+            rendererPause = {};
         state.begin(number, eyes::begin(number));
     }
     advance(clock, state.step(number, i, delta));
     if (state.valid)
         state.advanced(i, read<Tick>(clock, 0x10), read<float>(clock, 0x20));
-    if constexpr (partOne) {
-        if (i + 1 == PairClock::slots) {
-            const auto* game = ctx + first + stride;
-            if (rendererPause.update(state, uintptr_t(game), read<Tick>(game, 0x10),
-                                     read<float>(game, 0x20), read<float>(game, 0x24)))
-                __atomic_store_n(&fireflyResumeClock, uintptr_t(game), __ATOMIC_RELEASE);
-        }
+    if (i + 1 == PairClock::slots) {
+        const auto* game = ctx + first + stride;
+        if (rendererPause.update(state, uintptr_t(game), read<Tick>(game, 0x10),
+                                 read<float>(game, 0x20), read<float>(game, 0x24)))
+            __atomic_store_n(&rendererResumeClock, uintptr_t(game), __ATOMIC_RELEASE);
     }
 }
 }
@@ -151,12 +173,10 @@ bool install(const Layout& profile) {
         image = nullptr;
         return false;
     }
-    if constexpr (partOne) {
-        if (!installRendererPause()) {
-            modLog("Renderer pause check unavailable, disabling independent views");
-            image = nullptr;
-            return false;
-        }
+    if (!installRendererPause()) {
+        modLog("Renderer pause check unavailable, disabling independent views");
+        image = nullptr;
+        return false;
     }
     char value[2]{};
     trace = GetEnvironmentVariableA("QUIVER_LAB", nullptr, 0) &&

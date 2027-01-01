@@ -96,6 +96,18 @@ test keep their original behavior. The mod leaves all clock fields,
 the layer weights and the clipping distances under engine control.
 See the [office cut test](stereo-test-plan.md#office-to-car-cut).
 
+Part II inlines the same previous-delta test. At `1478cbe` Jackson clears
+the result in `R8B` only when the same clock and frame checks pass.
+The current-delta test at `1478ccf` still handles actual pauses.
+
+In the Prologue comparison, both runs went from 10 to 1500 at the city
+cut. The difference appeared on horseback. Without the guard, seven
+expired layers remained active for 233 advancing frames, then ten for
+236 more. The far plane stayed at 4800. With the guard, the mixer
+retired seven layers on one update and three on a later update. The
+next pair used 24000 at the same camera position. The mod sets no
+scene-specific distances.
+
 ### Holding the camera-speed blend
 
 Both games use the auxiliary clock at index 3 to divide camera displacement
