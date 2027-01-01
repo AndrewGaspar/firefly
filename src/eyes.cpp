@@ -3,6 +3,7 @@
 // frame tags because their callbacks may move between workers.
 #include "eyes.h"
 #include "eye_camera.h"
+#include "ambient_clock.h"
 #include "settings.h"
 #include "graphics.h"
 #include "dlss.h"
@@ -35,6 +36,7 @@ constexpr bool zeroPair = false, shiftOnly = false, pulse = false;
 struct Tags : Sequence {
     std::array<Frame, capacity> ring{}, pending{};
     InputExtents inputs;
+    std::array<AmbientClock, capacity> ambient{};
     size_t head{}, size{};
     bool published{};
     uint64_t publishedNumber{};
@@ -42,6 +44,7 @@ struct Tags : Sequence {
         disable();
         ring = {};
         inputs = {};
+        ambient = {};
         pending = {};
         size = head = 0;
         published = false;
@@ -55,8 +58,10 @@ bool enabled(const settings::Settings &s) {
     return s.enabled && s.independent && s.separation > 0 && installed.load() &&
            !graphics::fsrFrameGeneration() && dlss::stereoCompatible();
 }
-void invalidate(uint64_t number, const char *reason) {
+void invalidate(uint64_t number, const char *reason, bool invalidClock = false) {
     std::lock_guard lock(mutex);
+    if (invalidClock && tags.ambient[number % capacity].number == number)
+        tags.ambient[number % capacity] = {};
     auto f = tags.lookup(number);
     if (!f.stereo)
         return;
@@ -263,6 +268,48 @@ void restoreUnjittered(Camera &camera, float target) {
         shear(camera.otherRelativeToClip, delta, 0);
     }
 }
+// Part I computes a camera-speed blend using reciprocal auxiliary time.
+// A held right frame has zero elapsed ticks, so its target can become NaN
+// and persist in both shader parameters. Return the last finite value at
+// this one call site without changing time or stepping the filter twice.
+using Smooth = float (*)(float *, float *, const float *, float, float);
+Smooth smooth;
+constexpr Site ambientUpdate{0x205ead2, 0x10a, 0x5417656b};
+constexpr Site speedToBlend{0x205e340, 0x77, 0x0bf369d6};
+constexpr Site smoothingStep{0x1207a30, 0xa2, 0x1ede6c25};
+constexpr DWORD ambientReturn = 0x205ebd4;
+
+float smoothAmbient(float *velocity, float *value, const float *target, float dt, float strength) {
+    if (__builtin_return_address(0) == image + ambientReturn && installed &&
+        velocity == reinterpret_cast<float *>(image + 0x6660f24) &&
+        value == reinterpret_cast<float *>(image + 0x6660f20) && target &&
+        invalidAmbientStep(dt, *target, *value, *velocity, strength)) {
+        const auto job = render();
+        std::lock_guard lock(mutex);
+        const auto &left = tags.ambient[(job.number - 1) % capacity];
+        if (tags.ambient[job.number % capacity].heldAfter(left, job))
+            return *value;
+    }
+    return smooth(velocity, value, target, dt, strength);
+}
+
+Frame preparedView(const RenderFrame *record) {
+    std::lock_guard lock(mutex);
+    const auto f = tags.lookup(record->number);
+    if constexpr (partOne) {
+        auto &clock = tags.ambient[f.number % capacity];
+        if (clock.matches(f)) {
+            const auto *data = reinterpret_cast<const BYTE *>(record);
+            std::memcpy(&clock.time, data + 0x6988, sizeof clock.time);
+            std::memcpy(&clock.dt, data + 0x6998, sizeof clock.dt);
+            std::memcpy(&clock.ticks, data + 0x69a0, sizeof clock.ticks);
+            std::memcpy(&clock.gameDt, data + 0x6920, sizeof clock.gameDt);
+            clock.prepared = true;
+        }
+    }
+    return f;
+}
+
 void prepareFrame(RenderFrame *record) {
     prepare(record);
     if (!installed || !record)
@@ -271,7 +318,7 @@ void prepareFrame(RenderFrame *record) {
         gameclock::prepared(record);
     else
         jackson::prepared(record);
-    auto f = frame(record->number);
+    auto f = preparedView(record);
     if (!f.stereo)
         return;
     std::lock_guard lock(cameraMutex);
@@ -394,7 +441,13 @@ bool installCameras() {
     };
     if (!calls(layout.currentCall, layout.current) || !calls(layout.priorCall, layout.prior))
         return false;
-    if constexpr (!partOne) {
+    if constexpr (partOne) {
+        if (!ambientUpdate.matches() || !speedToBlend.matches() || !smoothingStep.matches() ||
+            !calls(ambientReturn, smoothingStep) || !hook(smoothingStep, smoothAmbient, smooth)) {
+            modLog("Ambient smoothing hook unavailable, disabling independent views");
+            return false;
+        }
+    } else {
         if (!materialBuilder.matches() || !calls(materialReturn, materialBuilder) ||
             !hook(materialBuilder, setupMaterial, material))
             modLog("Jackson material clock unavailable, using native shader times");
@@ -440,9 +493,14 @@ Frame begin(uint64_t number) {
         tags.disable();
         return record = Frame{number};
     }
-    return record = tags.begin(number, s.swapEyes, zeroPair ? 0.f : s.separation, s.convergence);
+    record = tags.begin(number, s.swapEyes, zeroPair ? 0.f : s.separation, s.convergence);
+    if constexpr (partOne)
+        tags.ambient[number % capacity] = {number, record.pair, record.eye};
+    return record;
 }
-void cancel(uint64_t number) { invalidate(number, "Simulation changed between views"); }
+void cancel(uint64_t number) {
+    invalidate(number, "Simulation changed between views", true);
+}
 Frame frame(uint64_t number) {
     std::lock_guard lock(mutex);
     return tags.lookup(number);

@@ -96,6 +96,22 @@ test keep their original behavior. The mod leaves all clock fields,
 the layer weights and the clipping distances under engine control.
 See the [office cut test](stereo-test-plan.md#office-to-car-cut).
 
+### Holding the camera-speed blend
+
+Part I uses the auxiliary clock at index 3 to divide camera displacement
+by elapsed seconds. On a held right eye its tick count at `69a0` is zero.
+The reciprocal at `205eb2e` can produce a nonfinite speed, which reaches
+a smoothing step at `205ebcf`. The filter then feeds nonfinite values to
+both shader parameter blocks, even on subsequent moving frames.
+
+[AmbientClock](../src/ambient_clock.h) matches prepared records by frame,
+pair, eye and auxiliary time. A held right eye with a nonfinite target
+and finite filter state reuses the current blend at this call only.
+A stationary left camera or paused game can still have a moving auxiliary
+clock. If the auxiliary clock itself was also stopped on the left, as at
+startup, Firefly lets the native routine handle both frames. No clock or
+blend value is synthesized.
+
 ### Where character animation gets its delta
 
 The Part I initializer at `1fa8288` assigns `context + d8` to the
