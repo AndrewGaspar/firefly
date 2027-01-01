@@ -14,7 +14,7 @@ The synthetic fixtures include two textured surfaces at different depths, duplic
 
 Use a disposable Lab instance with the candidate DLL. Record the source revision, DLL hash, game executable, resolution, DLSS preset and any overrides. Select **Independent cameras**, enable stereo and leave eye swap off. Start at 0.020 separation and 3.0 convergence. Disable frame generation, dynamic resolution and motion blur. Use a fixed-quality DLSS mode for the history test.
 
-Pass `env.QUIVER_PAIR_TRACE=1` at Lab launch. Record a moving gameplay interval with a foreground edge against a textured background. Keep the mod log and note the first and last completed pair IDs. Repeat at the gameplay resolution you intend to ship. Include a cutscene, camera pan, pause/resume, swap, reset and resize. Inspect loading screens and flat menus separately.
+Pass `env.QUIVER_PAIR_TRACE=1` at Lab launch. Record a moving gameplay interval with a foreground edge against a textured background. Keep the mod log and note the first and last completed pair IDs. Repeat at the gameplay resolution and default separation you intend to ship. Include a cutscene, camera pan, pause/resume, swap, reset and resize. Inspect loading screens and flat menus separately.
 
 ## Time and history
 
@@ -38,7 +38,8 @@ python3 tests/disparity.py stereo.png --swapped swapped.png --edges --gaps
 
 Use a locked, textured scene without animated foregrounds or UI. Take `stereo.png` at 0.020, `wider.png` at 0.040 with unchanged convergence, and `mono.png` with stereo off at the same viewpoint. If the scene moves between captures, repeat it. For a specific edge, add `--roi X Y WIDTH HEIGHT` in pixels of one packed eye.
 
-* A textured pair needs at least 20 reliable, mutually consistent matches and 12% of sampled textured patches. The central 90% of horizontal offsets must span at least two packed pixels and 0.2% of the eye width. The 95th percentile vertical mismatch must be at most one pixel. Inspect depth order and check that swapping eyes reverses the disparities.
+* A textured pair needs at least 20 reliable, mutually consistent matches and 12% of sampled textured patches. The central 90% of horizontal offsets must span at least two packed pixels and 0.2% of the eye width. Inspect depth order and check that swapping eyes reverses the disparities.
+* Long vertical edges can match at multiple heights. The report keeps the raw vertical error and separately counts patches where the best vertical match has less than half the mean squared error of any offset more than one row away. At least 20 patches and one third of the horizontal matches must meet that condition. Their 95th percentile absolute vertical mismatch must be at most one pixel. The fixtures check both directions of an injected two-pixel error and reject a scene made of vertical stripes.
 * The wider capture check looks for texture absent from the opposite eye and, when supplied, from the center image. It must match in the wider same-side eye and move like a nearby background patch. Inspect the reported coordinates on at least three distinct rows in one eye. Look for a continuous surface uncovered behind a foreground edge. Reject moving shadows, reflection changes, stretched columns and HUD transitions. A match is a candidate for review, never proof of an independent render.
 * A single warped image can pass the disparity check. Run the comparison on a known depth-reprojection control too. The legacy 0.3.0 package remains testable with `tests/disparity.py` and the image checks. It has no independent camera trace.
 

@@ -37,9 +37,9 @@ def patches(image, points):
 
 
 def match(src, dest, pts, radius):
-    """Return dx, dy, residual divided by texture contrast, reliable match flags."""
+    """Return dx, dy, relative residual and separate X and Y confidence flags."""
     n = len(pts)
-    result = np.empty((n, 4))
+    result = np.empty((n, 5))
     offsets = np.arange(-radius, radius + 1)
     for start in range(0, n, 128):
         p = pts[start:start + 128]
@@ -58,8 +58,13 @@ def match(src, dest, pts, radius):
         shifts = np.arange(-4, 5)
         loc = p[:, None, :] + np.stack(np.broadcast_arrays(dx[:, None], shifts), axis=-1)
         candidates = patches(dest, loc.reshape(-1, 2)).reshape(len(p), len(shifts), -1)
-        dy = shifts[np.mean((candidates - ref.reshape(len(p), 1, -1)) ** 2, axis=-1).argmin(1)]
-        result[start:start + len(p)] = np.column_stack([dx, dy, best / texture, reliable])
+        # A strong vertical edge can locate X accurately but says little
+        # about Y. Require a distinct minimum outside a one-row tolerance.
+        v_error = np.mean((candidates - ref.reshape(len(p), 1, -1)) ** 2, axis=-1)
+        dy = shifts[v_error.argmin(1)]
+        runner_up = np.where(abs(shifts - dy[:, None]) > 1, v_error, np.inf).min(axis=1)
+        reliable_y = 2 * v_error.min(axis=1) < runner_up
+        result[start:start + len(p)] = np.column_stack([dx, dy, best / texture, reliable, reliable_y])
     return result.T
 
 
@@ -72,20 +77,24 @@ def textured(image, points, threshold):
 def disparity(pair, radius, roi=None):
     left, right = pair
     pts = textured(right, grid(right.shape, radius, roi), 5)
-    dx, dy, _, good = match(right, left, pts, radius)
+    dx, dy, _, good, good_y = match(right, left, pts, radius)
     mask = good.astype(bool)
     # Reciprocal matching rejects a high-contrast occluder matching a similar
     # edge in the other view. Leave a full search margin for the reverse pass.
     back = pts + np.column_stack([dx, np.zeros_like(dx)]).astype(int)
     mask &= (back[:, 0] > radius + 3) & (back[:, 0] < right.shape[1] - radius - 4)
     idx = np.flatnonzero(mask)
-    reverse, _, _, reliable = match(left, right, back[mask], radius)
+    reverse, _, _, reliable, _ = match(left, right, back[mask], radius)
     mask[idx] &= (abs(reverse + dx[idx]) <= 1) & reliable.astype(bool)
     info = {"textured": len(pts), "matches": int(mask.sum())}
+    vertical = mask & good_y.astype(bool)
+    info["vertical_matches"] = int(vertical.sum())
     if mask.any():
         info["dx_p05_50_95"] = np.percentile(dx[mask], [5, 50, 95]).tolist()
         info["abs_dx_p95"] = float(np.percentile(abs(dx[mask]), 95))
         info["abs_dy_p95"] = float(np.percentile(abs(dy[mask]), 95))
+    if vertical.any():
+        info["reliable_abs_dy_p95"] = float(np.percentile(abs(dy[vertical]), 95))
     return info
 
 
@@ -101,8 +110,8 @@ def exposed(pair, wider, radius, roi=None, center=None):
     for side, image in enumerate(pair):
         points = grid(image.shape, radius, roi, dense=True)
         pts = textured(image, points, 9)
-        delta, dy, _, wide = match(image, wider[side], pts, radius)
-        _, _, mismatch, common = match(image, pair[1 - side], pts, radius)
+        delta, dy, _, wide, _ = match(image, wider[side], pts, radius)
+        _, _, mismatch, common, _ = match(image, pair[1 - side], pts, radius)
         visible = wide.astype(bool) & (abs(delta) >= 1) & (dy == 0)
         candidate = visible & (mismatch > 0.95)
         if center is not None:
@@ -164,7 +173,9 @@ def analyze(pairs, zero=False, radius=None, roi=None, wide=None, center=None):
             errors.append(f"frame {i}: insufficient reliable texture")
             continue
         lo, _, hi = row["dx_p05_50_95"]
-        if row["abs_dy_p95"] > 1:
+        if row["vertical_matches"] < max(20, row["matches"] / 3):
+            errors.append(f"frame {i}: insufficient vertical texture")
+        elif row["reliable_abs_dy_p95"] > 1:
             errors.append(f"frame {i}: vertical mismatch")
         if zero and row["abs_dx_p95"] > 1:
             errors.append(f"frame {i}: nonzero disparity at zero baseline")

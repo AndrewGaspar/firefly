@@ -90,6 +90,22 @@ class Views(unittest.TestCase):
             pair = (self.back, np.roll(self.back, dx, axis=1))
             self.assertFalse(pair_views.analyze([pair])["ok"])
 
+    def test_vertical_shift_and_ambiguity(self):
+        # Smooth texture still matches horizontally after shifting by two rows.
+        # Vertical stripes alone offer no evidence for vertical alignment.
+        eyes = (self.view(1), self.view(-1))
+        smoothed = eyes
+        for _ in range(10):
+            smoothed = [(np.roll(im, 1, axis=0) + im + np.roll(im, -1, axis=0)) / 3 for im in smoothed]
+        self.assertTrue(pair_views.analyze([smoothed], radius=32)["ok"])
+        for shift in (-2, 2):
+            pair = (np.roll(smoothed[0], shift, axis=0), smoothed[1])
+            errors = pair_views.analyze([pair], radius=32)["errors"]
+            self.assertIn("frame 0: vertical mismatch", errors)
+        stripes = [np.repeat(im[:1], im.shape[0], axis=0) for im in eyes]
+        self.assertIn("frame 0: insufficient vertical texture",
+                      pair_views.analyze([stripes], radius=32)["errors"])
+
     def test_zero_baseline_motion(self):
         frames = [np.roll(self.back, i * 4, axis=1) for i in range(6)]
         good = pair_views.analyze(list(zip(frames, frames)), zero=True)
