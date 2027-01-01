@@ -88,6 +88,28 @@ NGX creation log entries during the same process.
 
 ## Live DLAA and sound checks
 
+The release build at `119e7fe` passed a separate Patrol check with
+`--latest-dlss --streamline`, the descriptor buffer workaround, 4K at
+165 Hz, dynamic DLSS targeting 60 fps, VSync on and frame generation
+off. The lab's installed `dxgi.dll` matched the clean build. Only
+`enabled=1`, `dlaa=1` and `model=13` differed from the packaged INI.
+
+The table follows one continuous ride. Jackson logged the optimal DLSS
+input size and NGX confirmed the selected mode. Dynamic scaling can
+vary the actual input size. The compositor recorded fresh depth for
+all 600 frames in each of the two intervals containing a live change.
+
+| State | NGX mode | Optimal input | Matches | Median horizontal disparity |
+| --- | --- | --- | ---: | ---: |
+| On launch | DLAA | 3840×2160 | 424 | −1.195% |
+| Live `dlaa=0` | Balanced | 2227×1253 | 420 | −1.193% |
+| Live `dlaa=1` | DLAA | 3840×2160 | 421 | −1.201% |
+
+All four eye edges had zero repeated rows in these three captures.
+The title menu text aligned at zero horizontal offset against the
+stereo boat scene. The [HUD notes](stereo.md#hud-and-menu-depth)
+describe the separate pause menu limitation.
+
 During Patrol, the experimental live display hook switched from DLAA to
 the game's fixed DLSS Quality setting and back without leaving the scene.
 NGX recorded the input width changing from 3840 to 2560 to 3840 pixels

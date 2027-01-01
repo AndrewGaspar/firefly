@@ -150,3 +150,73 @@ was one pixel. The GPU depth flag was set in all 600 frames of a sample
 that included 67 overlapping CPU recordings. That measurement applies
 to this interval of 3D rendering. A loading screen or video may have no
 depth at all.
+
+## 0.2.0 release check
+
+The clean `a9e6793` latest-runtime build used `dxgi.dll` with SHA-256
+`02d998a81eee82afe380baf4bb72d340e8e1862d8ab53f0b98fc83fbc8e1c237`.
+The test changed three INI entries from the package defaults.
+
+```ini
+[stereo]
+enabled=1
+
+[dlss]
+dlaa=1
+model=13
+```
+
+HUD protection stayed on, separation and near limit were 0.020,
+convergence was 3, frame generation and preparation were off, and
+`DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE=off` remained in effect. The lab's
+`screeninfo.cfg` matched the original Steam configuration byte for byte.
+The game used 3840×2160 SDR, the DLSS Quality setting, VSync on and
+native frame generation off. The mod requested DLAA and preset M.
+NGX returned success for preset 13 and the depth buffer was 3840×2160.
+
+With shaders already built, three Return presses from the title reached
+**Continue** and loaded the Hometown prologue. The opening cinematic had
+600 valid depth flags in a 600-frame interval. **Escape → Skip Cinematic
+→ Yes** advanced to the bedroom sequence. Turning stereo off produced
+a full-width image. Restoring it returned to depth stereo. The playable
+bedroom then had 600 valid depth flags and 600 HUD copies in 600 frames,
+including 68 overlapping CPU recordings.
+
+| Capture | Matching patches | 5th / median / 95th horizontal offsets | 95th absolute vertical offset |
+| --- | ---: | ---: | ---: |
+| Cinematic close-up | 182 | +20.22 / +29.62 / +31.73 px | 1 px |
+| Bedroom facing the mirror | 292 | −7.13 / +0.35 / +27.03 px | 1 px |
+
+Each eye was 1920 pixels wide. The interaction marker near the dresser
+aligned to within 0.1 pixel on both axes. The cinematic pause menu
+showed a separate issue. The **Skip Cinematic** label had roughly
+20 pixels of horizontal disparity with HUD protection on. Its confirmation
+dialog looked aligned. Some cutscenes lack an independent HUD copy.
+This run had subtitles off. Foreground silhouettes can show stretched
+pixels where the other eye needs detail hidden from the original camera.
+
+Quiver Sight saw Firefly connect via SDK protocol 3 (`quiver_mod.h` 3.8).
+The run's `sdk.json` listed exactly the 28 live option IDs declared in
+`quiver-options.toml`, with zero refusals. The remaining setting,
+`dlss.prepare_mfg`, requires a restart.
+The reported output changed from **Half SBS, flat** during load to
+**Half SBS, depth** during the cinematic, then **Mono** and back to
+**Half SBS, depth** during the live toggle. The DLSS metric remained
+**DLAA, preset M** during that toggle. Check with `lab sight firefly`
+and the run's `sdk-metrics.json`. The lab SDK endpoint is read-only.
+These changes used `lab set` to reload the INI. They exercise SDK
+reporting independently of desktop profile writes.
+
+To repeat the SDK check, collect `lab logs firefly` while the game is
+running in a stable 3D scene. The first line of the output gives the
+local run directory. Use the exact build's `mod` or `package` directory.
+
+```bash
+tests/lab-sdk build-latest/firefly/mod /path/to/run/sdk.json --depth --no-right-first
+```
+
+The script reads only those files. It compares live option IDs, version,
+refusals, metric kinds and reported values. Replace `--depth` with
+`--layout mono` after disabling stereo, or use `--layout hsbs` on a flat
+video. Pass `--right-first` when checking a swap. The version string
+alone cannot verify the DLL digest.

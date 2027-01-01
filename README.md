@@ -11,7 +11,7 @@ Two experimental [Quiver](https://github.com/AndrewGaspar/quiver) mods for the S
 
 [Build and check the packages](docs/build.md) with `scripts/build` and `scripts/check-package`. The optional `--latest-dlss` build uses pinned NVIDIA runtimes. [Create a Quiver stereo profile](docs/install.md) to switch between the mod and vanilla. Use a licensed installation of each game. Keep game binaries, screenshots, private save fixtures and crash logs outside source control.
 
-The [original 4K lab checkpoint](https://github.com/AndrewGaspar/firefly/tree/5c67e2e) used the optional runtime build, DLAA and preset M. The table below covers the newer controls on main.
+To reproduce the **0.2.0** stereo checks with DLAA and preset M, build [Firefly at a9e6793](https://github.com/AndrewGaspar/firefly/tree/a9e6793) with `scripts/build --latest-dlss firefly` or [Jackson at 119e7fe](https://github.com/AndrewGaspar/firefly/tree/119e7fe) with `scripts/build --latest-dlss --streamline jackson`. Main includes subsequent changes under test.
 
 For the first stereo test, enable DLSS Quality in the game and leave frame generation off. In Quiver, enable **Half side-by-side 3D** and set the display or viewer to expand each eye to full width. Start with low separation and use **Swap eyes** if depth looks reversed. Set separation to zero for mono.
 
@@ -36,3 +36,5 @@ Stereo currently reconstructs both views from a single rendered frame. Details b
 ## Tests
 
 Run `scripts/test` for package checks and native stereo and DLSS tests. Add `--wine` for Quiver SDK and configuration tests. For actual gameplay, use private Quiver lab instances and copies of your own saves. Chapter select can replace an autosave.
+
+On main, use `tests/settings --package build-latest/firefly/package --package build-sl214/jackson/package` to exercise the packaged DLLs with a test Quiver connection under Wine. Use your own unstripped builds. This checks option registration, accepted and rejected changes, stereo layout and metrics without launching either game.
