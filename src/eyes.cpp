@@ -293,19 +293,74 @@ float smoothAmbient(float *velocity, float *value, const float *target, float dt
     return smooth(velocity, value, target, dt, strength);
 }
 
+// Part II inlines the smoothing step. The speed remap is called with a
+// prepared frame in R14, the filter owner in RSI, and dt in XMM9.
+// Keep the original call and its surrounding stack layout. Only an
+// unordered result needs validation. XMM7 is callee-preserved and the
+// native step assigns it the target before its next use.
+constexpr Site jacksonUpdate{0x14311e0, 0x10c3, 0x277a44e1};
+constexpr Site jacksonRemap{0x1430c40, 0x93, 0x75c8bca7};
+constexpr DWORD jacksonReturn = 0x143158b;
+
+bool holdJackson(const RenderFrame *record, const BYTE *owner, float target, float dt) {
+    if (!installed || !record || owner != image + 0x83385b0 || dt != 0 || std::isfinite(target))
+        return false;
+    float value, velocity;
+    std::memcpy(&value, owner + 0x3c0, sizeof value);
+    std::memcpy(&velocity, owner + 0x3c4, sizeof velocity);
+    if (!std::isfinite(value) || !std::isfinite(velocity))
+        return false;
+    std::lock_guard lock(mutex);
+    const auto job = tags.lookup(record->number);
+    const auto &left = tags.ambient[(job.number - 1) % capacity];
+    return tags.ambient[job.number % capacity].heldAfter(left, job);
+}
+
+__attribute__((naked, noinline)) void jacksonAmbient() {
+    __asm__ volatile (
+        "call *jacksonMap(%rip)\n\t"
+        "vucomiss %xmm0, %xmm0\n\t"
+        "jnp 1f\n\t"
+        "vmovaps %xmm0, %xmm7\n\t"
+        "movq %r14, %rcx\n\t"
+        "movq %rsi, %rdx\n\t"
+        "vmovaps %xmm0, %xmm2\n\t"
+        "vmovaps %xmm9, %xmm3\n\t"
+        "call *jacksonCheck(%rip)\n\t"
+        "vmovaps %xmm7, %xmm0\n\t"
+        "test %al, %al\n\t"
+        "jnz 2f\n\t"
+        "1: jmp *jacksonContinue(%rip)\n\t"
+        "2: jmp *jacksonHold(%rip)");
+}
+
+bool installJacksonAmbient() {
+    // Only the assembly reads these addresses. Function-local storage keeps
+    // the adapter and its entry points out of optimized Part I builds.
+    [[maybe_unused]] static decltype(&holdJackson) volatile jacksonCheck asm("jacksonCheck");
+    [[maybe_unused]] static void *volatile jacksonMap asm("jacksonMap");
+    [[maybe_unused]] static void *volatile jacksonContinue asm("jacksonContinue");
+    [[maybe_unused]] static void *volatile jacksonHold asm("jacksonHold");
+    jacksonCheck = holdJackson;
+    jacksonMap = image + jacksonRemap.rva;
+    jacksonContinue = image + jacksonReturn;
+    jacksonHold = image + 0x143164a;
+    auto *site = image + jacksonReturn - 5;
+    return MH_CreateHook(site, reinterpret_cast<void *>(&jacksonAmbient), nullptr) == MH_OK &&
+           MH_EnableHook(site) == MH_OK;
+}
+
 Frame preparedView(const RenderFrame *record) {
     std::lock_guard lock(mutex);
     const auto f = tags.lookup(record->number);
-    if constexpr (partOne) {
-        auto &clock = tags.ambient[f.number % capacity];
-        if (clock.matches(f)) {
-            const auto *data = reinterpret_cast<const BYTE *>(record);
-            std::memcpy(&clock.time, data + 0x6988, sizeof clock.time);
-            std::memcpy(&clock.dt, data + 0x6998, sizeof clock.dt);
-            std::memcpy(&clock.ticks, data + 0x69a0, sizeof clock.ticks);
-            std::memcpy(&clock.gameDt, data + 0x6920, sizeof clock.gameDt);
-            clock.prepared = true;
-        }
+    auto &clock = tags.ambient[f.number % capacity];
+    if (clock.matches(f)) {
+        const auto *data = reinterpret_cast<const BYTE *>(record);
+        std::memcpy(&clock.time, data + 0x6988, sizeof clock.time);
+        std::memcpy(&clock.dt, data + 0x6998, sizeof clock.dt);
+        std::memcpy(&clock.ticks, data + 0x69a0, sizeof clock.ticks);
+        std::memcpy(&clock.gameDt, data + 0x6920, sizeof clock.gameDt);
+        clock.prepared = true;
     }
     return f;
 }
@@ -448,6 +503,11 @@ bool installCameras() {
             return false;
         }
     } else {
+        if (!jacksonUpdate.matches() || !jacksonRemap.matches() ||
+            !calls(jacksonReturn, jacksonRemap) || !installJacksonAmbient()) {
+            modLog("Ambient smoothing hook unavailable, disabling independent views");
+            return false;
+        }
         if (!materialBuilder.matches() || !calls(materialReturn, materialBuilder) ||
             !hook(materialBuilder, setupMaterial, material))
             modLog("Jackson material clock unavailable, using native shader times");
@@ -494,8 +554,7 @@ Frame begin(uint64_t number) {
         return record = Frame{number};
     }
     record = tags.begin(number, s.swapEyes, zeroPair ? 0.f : s.separation, s.convergence);
-    if constexpr (partOne)
-        tags.ambient[number % capacity] = {number, record.pair, record.eye};
+    tags.ambient[number % capacity] = {number, record.pair, record.eye};
     return record;
 }
 void cancel(uint64_t number) {

@@ -98,18 +98,25 @@ See the [office cut test](stereo-test-plan.md#office-to-car-cut).
 
 ### Holding the camera-speed blend
 
-Part I uses the auxiliary clock at index 3 to divide camera displacement
+Both games use the auxiliary clock at index 3 to divide camera displacement
 by elapsed seconds. On a held right eye its tick count at `69a0` is zero.
-The reciprocal at `205eb2e` can produce a nonfinite speed, which reaches
+In Part I the reciprocal at `205eb2e` can produce a nonfinite speed, which reaches
 a smoothing step at `205ebcf`. The filter then feeds nonfinite values to
 both shader parameter blocks, even on subsequent moving frames.
+
+Part II computes the reciprocal at `143154b` and remaps the speed at
+`1431586`. Its smoothing step is inlined. Jackson keeps the native remap
+and checks its result. When a verified held frame would feed NaN into
+a finite filter, it resumes at `143164a`, preserving the blend, velocity
+and direction from the preceding left eye. Two shader parameter builders
+read this blend at `1408daf` and `1421158`.
 
 [AmbientClock](../src/ambient_clock.h) matches prepared records by frame,
 pair, eye and auxiliary time. A held right eye with a nonfinite target
 and finite filter state reuses the current blend at this call only.
 A stationary left camera or paused game can still have a moving auxiliary
 clock. If the auxiliary clock itself was also stopped on the left, as at
-startup, Firefly lets the native routine handle both frames. No clock or
+startup, both mods let the native routine handle both frames. No clock or
 blend value is synthesized.
 
 ### Where character animation gets its delta
