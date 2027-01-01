@@ -93,15 +93,15 @@ quiver mods steam:1888930 options set firefly dlss.dlaa= dlss.model= --profile "
 
 ## Add a separate Stereo MFG profile
 
-Version 0.6.0 with the [updated NVIDIA runtimes](build.md#optional-nvidia-runtime-overrides) can generate extra frames between completed camera pairs. These examples target a 165 Hz display and an RTX 5090. Use DLSS in the game, with in-game frame generation and HDR off. The profile turns VSync off for this launch without changing the game's saved VSync setting. The examples set motion blur and film grain to zero in the mod. Choose **Game setting** for either control to restore your preference.
+Version 0.6.1 with the [updated NVIDIA runtimes](build.md#optional-nvidia-runtime-overrides) can generate extra frames between completed camera pairs. These examples target a 165 Hz display and an RTX 5090. Use DLSS in the game, with in-game frame generation and HDR off. The profile turns VSync off for this launch without changing the game's saved VSync setting. The examples set motion blur and film grain to zero in the mod. Choose **Game setting** for either control to restore your preference.
 
 Start with a working Stereo profile containing only the corresponding mod. These commands copy its display selection, stereo controls and other profile settings. The copy shares in-game settings and saves. It has its own version pin and Quiver overrides. The original profile and Steam selection stay unchanged. Skip the first command if the specified version is already installed.
 
 **Part I**
 
 ```sh
-quiver mods steam:1888930 version add firefly build-latest/firefly/package --label 0.6.0 --no-update
-quiver profiles steam:1888930 create "Firefly Stereo MFG" --from "Firefly Stereo" --shared-settings --mods firefly@0.6.0
+quiver mods steam:1888930 version add firefly build-latest/firefly/package --label 0.6.1 --no-update
+quiver profiles steam:1888930 create "Firefly Stereo MFG" --from "Firefly Stereo" --shared-settings --mods firefly@0.6.1
 quiver mods steam:1888930 options set firefly dlss.prepare_mfg=true dlss.mfg_hz=165 graphics.film_grain=0 graphics.motion_blur=0 --profile "Firefly Stereo MFG" --no-live
 quiver tweaks set steam:1888930 sync.vsync=off dlss.sr.scale=dlaa dlss.sr.model=K dlss.fg.frames=4x --profile "Firefly Stereo MFG" --all-displays
 quiver tweaks plan steam:1888930 --profile "Firefly Stereo MFG"
@@ -110,11 +110,17 @@ quiver tweaks plan steam:1888930 --profile "Firefly Stereo MFG"
 **Part II**
 
 ```sh
-quiver mods steam:2531310 version add jackson build-sl214/jackson/package --label 0.6.0 --no-update
-quiver profiles steam:2531310 create "Jackson Stereo MFG" --from "Jackson Stereo" --shared-settings --mods jackson@0.6.0
+quiver mods steam:2531310 version add jackson build-sl214/jackson/package --label 0.6.1 --no-update
+quiver profiles steam:2531310 create "Jackson Stereo MFG" --from "Jackson Stereo" --shared-settings --mods jackson@0.6.1
 quiver mods steam:2531310 options set jackson dlss.prepare_mfg=true dlss.mfg_hz=165 graphics.film_grain=0 graphics.motion_blur=0 --profile "Jackson Stereo MFG" --no-live
 quiver tweaks set steam:2531310 sync.vsync=off dlss.sr.scale=dlaa dlss.sr.model=K dlss.fg.frames=3x --profile "Jackson Stereo MFG" --all-displays
 quiver tweaks plan steam:2531310 --profile "Jackson Stereo MFG"
+```
+
+If your **Jackson Stereo MFG** profile already exists, add the 0.6.1 version above and update the pin instead of creating the profile again. This example assumes Jackson is the only mod in the profile.
+
+```sh
+quiver profiles steam:2531310 set "Jackson Stereo MFG" mods=jackson@0.6.1
 ```
 
 Check the plan for the mod providing the DLSS scale, preset and multiplier. If a setting is blocked, check the copy for explicit [mod overrides](#optional-dlss-overrides). Confirm **Independent cameras** and **Half side-by-side 3D**, then [select the new profile](#select-the-profile) and launch. Preparation requires a restart. Check **Presents per frame/pair** for the measured multiplier during gameplay. A 165 Hz cap at 4× permits at most 41.25 new camera pairs per second. Try 3× if movement feels sluggish.

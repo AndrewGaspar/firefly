@@ -149,6 +149,41 @@ reports the mean over the image and over horizontal edges with a mean
 luma step above eight levels on a 0–255 scale. Moving fabric, water,
 particles and film grain can affect both measurements.
 
+### Part II material animation
+
+In Part II, the material builder at `17a4da0` copies the elapsed game
+time at `+2e0` to `+2f0` on every render. During the held right render
+this leaves two identical times. An animated material such as the stream
+in Patrol can then report almost no right-eye motion even when its
+texture is moving.
+
+Jackson restores the previous time from the matching left render before
+the main scene consumes these constants. The hook checks the complete
+builder and the direct call returning to `132b277`. It requires consecutive
+frames in one pair, the same destination and game tick, a frozen right
+clock and a positive left time step under 300 ms that agrees with the
+game delta to within 3 ms. It skips cuts, pauses and clock wraparound.
+Only one float changes. The current time and all simulation clocks are
+untouched. The correction applies to independent cameras regardless of
+whether frame generation is enabled.
+
+In a 4K DLAA K, 2× Patrol test the median difference between the two
+motion guides over one stream patch fell from 12.17 to 0.20 input pixels
+with the correction. It returned to 11.89 pixels after disabling the
+correction. Each interval contained at least 176 pairs with no player
+input. A nearby tree stayed within 0.01 pixels at the median. These
+figures measure the guide supplied to DLSS. The visible improvement
+varied by patch in the corresponding generated frames.
+
+The [0.6.1 release build](https://github.com/AndrewGaspar/firefly/commit/888d131)
+also ran in Patrol with 4K DLAA K and 3× generation. All 1,301 consecutive
+pairs in the checked interval used matching previous material times.
+The median stream guide discrepancy was 0.21 input pixels across 14
+samples. Across startup, loading and gameplay, the trace recorded 4,395
+right-eye corrections and skipped 209 paused renders and five resets.
+The viewpoint differed from the 2× test, so these samples verify the
+correction without measuring a change in visible quality between runs.
+
 ### Animated object motion
 
 The camera and jitter correction does not restore all of the engine's
@@ -164,8 +199,20 @@ This check used a 64×8 region of each full-resolution guide and its
 32×8 counterpart in each half-SBS image. All distances are in input
 pixels. The mod passes the game's motion vectors through to DLSS.
 Animated surfaces can therefore have less accurate reconstruction or
-interpolation in the right eye. The test does not establish how often
-this is visible or how many materials are affected.
+interpolation in the right eye. Restoring the previous material time in
+a separate Part I trial did not correct the shirt's motion. The Part II
+material correction likewise leaves skeletal animation history alone.
+The test does not establish how often this is visible or how many
+materials are affected.
+
+The skinning routine (`1fe4ce0` in Part I, `14e41b0` in Part II) reads
+bone buffer references from the first two fields of its joint data.
+Part II uses the current binding when the second reference is absent.
+These are references to GPU resources. Saving a reference across
+renders does not keep the old matrix data alive. A correction would
+need to retain the actual previous pose for the same mesh and guarantee
+that its storage stays valid until the GPU finishes reading it. Neither
+mod overrides these bindings.
 
 ## Verifying a lab build
 
