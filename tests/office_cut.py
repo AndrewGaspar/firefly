@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check Part I's office-to-car far planes in an uninterrupted camera trace."""
+"""Check camera far planes through Part I's office cut or Part II's Prologue."""
 
 import argparse
 from collections import defaultdict
@@ -11,7 +11,16 @@ import sys
 from pair_trace import vec
 
 
-def check(lines, first=0):
+def check(lines, first=0, *, prologue=False):
+    if prologue:
+        sequence = (24000, 10, 1500, 20000, 4800, 24000)
+        # Allow the city pause and loading screen to vary independently.
+        bounds = {10: (18, 40), 1500: (1, 90), 20000: (0.5, 120), 4800: (8, 22)}
+        scene, final = "guitar", "horseback"
+    else:
+        sequence = (5000, 30, 100, 5000)
+        bounds = {30: (2, 12), 100: (12, 50)}
+        scene, final = "office", "car"
     # Use the proxy's millisecond clock. Ignore unrelated draws and join by
     # pair ID, since camera workers need not log the eyes on adjacent lines.
     pairs = defaultdict(list)
@@ -28,14 +37,13 @@ def check(lines, first=0):
     # A cut can invalidate a pair after the left camera was logged. Do not
     # combine that eye with the right eye of the replacement pair.
     ids = sorted(p for p, rows in pairs.items() if len(rows) >= 2)
-    start = next((i for i, p in enumerate(ids) if any(float(r["far"]) == 30 for r in pairs[p])), None)
+    start = next((i for i, p in enumerate(ids)
+                  if any(float(r["far"]) == sequence[1] for r in pairs[p])), None)
     if start is None:
-        raise ValueError("no matched office camera at far=30 (enable QUIVER_PAIR_TRACE=1)")
+        raise ValueError(f"no matched {scene} camera at far={sequence[1]} (enable QUIVER_PAIR_TRACE=1)")
     if start < 10:
-        raise ValueError("need ten stereo pairs at far=5000 before the office cut")
+        raise ValueError(f"need ten stereo pairs at far={sequence[0]} before the {scene} cut")
 
-    sequence = (5000, 30, 100, 5000)
-    bounds = {30: (2, 12), 100: (12, 50)}
     stages = []
     previous = None
     skipped = 0
@@ -64,7 +72,7 @@ def check(lines, first=0):
 
         if not stages or far != stages[-1]["far"]:
             if len(stages) == len(sequence):
-                raise ValueError(f"pair {pair}: car stereo did not sustain far=5000")
+                raise ValueError(f"pair {pair}: {final} stereo did not sustain far={sequence[-1]}")
             expected = sequence[len(stages)]
             if far != expected:
                 raise ValueError(f"pair {pair}: expected far={expected}, observed {far:g}")
@@ -82,18 +90,19 @@ def check(lines, first=0):
         if far in bounds and ms - stage["start_ms"] > bounds[far][1] * 1000:
             raise ValueError(f"pair {pair}: stuck at far={far:g} since pair {stage['first']}, "
                              f"expected far={sequence[len(stages)]} within {bounds[far][1]}s")
-        if len(stages) == 4 and stage["pairs"] >= 10 and ms - stage["start_ms"] >= 500:
+        if len(stages) == len(sequence) and stage["pairs"] >= 10 and ms - stage["start_ms"] >= 500:
             return dict(stages=stages, last=pair, skipped=skipped)
-    raise ValueError(f"trace ended before sustained car stereo, last far={stages[-1]['far']}")
+    raise ValueError(f"trace ended before sustained {final} stereo, last far={stages[-1]['far']}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log")
+    parser.add_argument("--prologue", action="store_true", help="check Part II's skipped city cinematic")
     parser.add_argument("--first", type=int, default=0, help="ignore pair IDs before this attempt")
     args = parser.parse_args()
     try:
         with open(args.log, errors="replace") as stream:
-            print(json.dumps(check(stream, args.first)))
+            print(json.dumps(check(stream, args.first, prologue=args.prologue)))
     except (ValueError, KeyError, OSError) as error:
-        sys.exit(f"Invalid office cut: {error}")
+        sys.exit(f"Invalid {'Prologue' if args.prologue else 'office cut'}: {error}")

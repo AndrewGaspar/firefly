@@ -1,4 +1,4 @@
-"""Synthetic camera traces for the Part I office regression."""
+"""Synthetic camera traces for both scripted camera regressions."""
 
 import unittest
 
@@ -19,6 +19,15 @@ def trace(phases=((5000, 10), (30, 50), (100, 250), (5000, 12)), cuts=False):
 
 
 class OfficeCut(unittest.TestCase):
+    def test_jackson_prologue(self):
+        before_ride = ((24000, 10), (10, 274), (1500, 138), (20000, 60))
+        result = check(trace((*before_ride, (4800, 152), (24000, 15))), prologue=True)
+        self.assertEqual(result["stages"][-2]["seconds"], 15.2)
+        with self.assertRaisesRegex(ValueError, "stuck at far=4800"):
+            check(trace((*before_ride, (4800, 231))), prologue=True)
+        with self.assertRaisesRegex(ValueError, "expected far=1500"):
+            check(trace(((24000, 10), (10, 275), (4800, 152))), prologue=True)
+
     def test_native_progression(self):
         result = check(trace())
         self.assertEqual([s.get("seconds") for s in result["stages"]], [None, 5, 25, None])

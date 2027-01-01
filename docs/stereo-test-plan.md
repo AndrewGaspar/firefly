@@ -109,6 +109,29 @@ A late jump directly from 30 to 5000 fails even if the scene becomes visible.
 This check verifies camera progression. Inspect both eyes for missing geometry,
 lighting and reflections separately.
 
+### Part II Prologue
+
+Use **Independent cameras** with positive separation and `QUIVER_PAIR_TRACE=1`.
+In **Story → Original → Chapters → Jackson → Prologue**, start on Moderate.
+Leave the controls alone through the guitar close-up. The camera trace starts
+at 24000 and spends about 27 seconds at 10. At the cut to the city (1500,
+about 44 seconds into the scene), press Esc immediately. After 10–12 seconds
+in the pause menu, select **Skip Cinematic** and confirm (Enter, Left, Enter
+in the tested menu). Let the game load and play through the transition to
+horseback without further input. Record at least 25 seconds from the first
+4800 sample.
+
+```sh
+python3 -B tests/office_cut.py --prologue jackson.log
+```
+
+Check for 24000 → 10 → 1500 → 20000 → 4800 → 24000 in both eyes.
+The short range at 10 is expected. The checker allows 8–22 seconds at
+4800 and requires at least ten pairs and half a second at the final 24000.
+In the paired trace before the fix, 4800 persisted for the remaining
+23.1 seconds. With the fix it lasted 15.16 seconds, matching the
+15.13 seconds measured from the native mono camera.
+
 ### Text on Joel's phone
 
 Inspect the phone with the left eye first. Its clock, battery and
