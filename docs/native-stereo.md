@@ -56,6 +56,9 @@ The first test on a 5090 at 1280×720, capped at 30 Hz, covered startup, the mai
 
 ## Checking the second view path
 
+See the [render scheduling trace](render-scheduling.md) for the frame
+counter dependencies and the optional read-only clock probe.
+
 The debug split-screen control lives among half-resolution upscale comparisons. The second camera slot alone does not request a second world view. Another mode at `38da770` selects a camera by frame parity in `1f0bf78`, which would alternate eyes. Prefer a second render of the same simulation snapshot. A second call to the entire frame preparation path would run into frame numbering, ring ownership and camera-history advancement.
 
 The retail render path has several independent limits.

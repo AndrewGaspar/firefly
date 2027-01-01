@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include "../replay/replay.h"
+#include "../scheduler/probe.h"
 
 namespace {
 bool gpu, writer, pairMode;
@@ -162,6 +163,7 @@ void onSet(unsigned slot, const Camera *src) {
 
 void onPrepare(Frame *f) {
     prepare(f);
+    scheduler::sample(image, f);
     for (unsigned i = 0; i < 2; ++i)
         sample("prepared", f->number, f->camera[i], i);
 }

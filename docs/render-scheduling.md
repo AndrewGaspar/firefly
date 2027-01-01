@@ -59,9 +59,34 @@ passes the root clock at context offset `60`. Its use on the game clock is
 unverified. A pause may still allow camera movement, input, effects, script
 updates or other changes. No clock manipulation is enabled by the mods.
 
-A useful next measurement is a trace at the return of `11c4ecc` across
-gameplay, opening the pause menu, and returning to play. Record both
-context counters, both clock deltas at frame offsets `6920` and `6998`,
-and the camera and transform history for each frame number. Check that the
-world pose and animation remain identical in a held tick before considering
-two-eye rendering. Independent temporal histories per eye remain necessary.
+## Capture the scheduler counters
+
+The [scheduler probe](../research/scheduler/probe.h) extends the standalone
+camera probe in the isolated lab. Follow the [camera setup](native-stereo.md)
+and add the scheduler flag before launch. Use camera mode 1 so the probe
+leaves camera poses alone.
+
+```sh
+quiver lab edit "$instance" env.FIREFLY_CAMERA_PROBE=1 env.FIREFLY_SCHEDULER=1
+```
+
+Play a short section, open the pause menu and return to play. The probe
+records frame numbers below 90,000 at the return from `11c4ecc`. It writes
+`firefly-scheduler.csv` beside `firefly-camera.csv` in the cloned install.
+The clock deltas come from frame offsets `6920` and `6998`. The context
+counter at `48` should reflect the previous record's game delta because
+the outer loop increments it after the job. Run the analysis on both files
+from the same launch. The second command checks the analyzer with synthetic
+data and requires no game.
+
+```sh
+python3 research/scheduler/summarize.py firefly-scheduler.csv firefly-camera.csv
+python3 -B research/scheduler/test.py
+```
+
+The analyzer counts mismatches across adjacent frames and checks whether
+the other clock continued while the game clock stopped. It compares the
+prepared main camera's position, right vector, zoom and aspect on those
+frames. These checks cannot establish that the entire scene stayed still.
+Verify world transforms, animation and temporal histories separately before
+attempting a pair of independent renders.
