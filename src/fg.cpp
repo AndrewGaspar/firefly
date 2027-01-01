@@ -1,0 +1,471 @@
+#include "fg.h"
+
+#include "log.h"
+#include "graphics.h"
+#include "ngx.h"
+#include "settings.h"
+
+#include <wrl/client.h>
+#include <algorithm>
+#include <chrono>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+#include <utility>
+
+namespace fg {
+namespace {
+using Microsoft::WRL::ComPtr;
+using Texture = ComPtr<ID3D12Resource>;
+using List = ID3D12GraphicsCommandList;
+using State = D3D12_RESOURCE_STATES;
+using Clock = std::chrono::steady_clock;
+constexpr State read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+constexpr State write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+constexpr State source = D3D12_RESOURCE_STATE_COPY_SOURCE;
+constexpr State dest = D3D12_RESOURCE_STATE_COPY_DEST;
+constexpr State display = D3D12_RESOURCE_STATE_PRESENT;
+constexpr UINT feature = 11;
+
+struct Camera {
+    float matrices[5][16], jitter[2], scale[2], pinhole[2], basis[4][3];
+    float nearZ, farZ, fov, aspect, invalid;
+    unsigned char inverted, motion, is3D, reset, paused, ortho, dilated, jittered;
+};
+static_assert(offsetof(Camera, inverted) == 412 && sizeof(Camera) == 420);
+struct Tag {
+    Texture resource;
+    State state{};
+    UINT width{}, height{}, view{};
+};
+struct Format {
+    UINT width{}, height{}, rw{}, rh{};
+    DXGI_FORMAT format{};
+    bool operator==(const Format&) const = default;
+};
+
+void transition(List* list, ID3D12Resource* r, State from, State to) {
+    if (from == to) return;
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition = {r, 0, from, to};
+    list->ResourceBarrier(1, &b);
+}
+
+bool ensure(ID3D12Device* dev, Texture& texture, UINT width, UINT height, DXGI_FORMAT format, State initial) {
+    if (texture) {
+        auto d = texture->GetDesc();
+        if (d.Width == width && d.Height == height && d.Format == format) return true;
+    }
+    D3D12_RESOURCE_DESC d{};
+    d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    d.Width = width;
+    d.Height = height;
+    d.Format = format;
+    d.DepthOrArraySize = d.MipLevels = d.SampleDesc.Count = 1;
+    if (initial == write) d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+    return SUCCEEDED(dev->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, initial, nullptr,
+                                                   IID_PPV_ARGS(&texture)));
+}
+
+void copyGuide(List* list, const Tag& tag, ID3D12Resource* output) {
+    transition(list, tag.resource.Get(), tag.state, source);
+    transition(list, output, read, dest);
+    D3D12_TEXTURE_COPY_LOCATION to{}, from{};
+    to.pResource = output;
+    from.pResource = tag.resource.Get();
+    to.Type = from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    transition(list, output, dest, read);
+    transition(list, tag.resource.Get(), source, tag.state);
+}
+
+void copyBack(List* list, ID3D12Resource* from, State state, ID3D12Resource* to) {
+    transition(list, from, state, source);
+    transition(list, to, display, dest);
+    list->CopyResource(to, from);
+    transition(list, to, dest, display);
+    transition(list, from, source, state);
+}
+
+struct Frame {
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<List> list;
+    Texture depth, motion, real, generated[5];
+    Camera camera{};
+    UINT rw{}, rh{};
+    UINT64 serial{};
+
+    bool prepare(ID3D12Device* device) {
+        if (!allocator && FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                                                IID_PPV_ARGS(&allocator)))) return false;
+        if (!list) return SUCCEEDED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+            allocator.Get(), nullptr, IID_PPV_ARGS(&list)));
+        return SUCCEEDED(allocator->Reset()) && next();
+    }
+    bool next() { return SUCCEEDED(list->Reset(allocator.Get(), nullptr)); }
+    bool submit(ID3D12CommandQueue* q) {
+        if (FAILED(list->Close())) return false;
+        ID3D12CommandList* lists[] = {list.Get()};
+        q->ExecuteCommandLists(1, lists);
+        return true;
+    }
+};
+
+struct Generator {
+    ComPtr<ID3D12Device> device;
+    ComPtr<ID3D12Fence> fence;
+    Frame frames[3];
+    UINT64 serial{}, realCount{}, extraCount{};
+    ngx::Api api{};
+    ngx::Params params, creation;
+    void* handle{};
+    Format previous{};
+    UINT maximum{};
+    bool failed{}, fresh{}, reset = true;
+    Clock::time_point last{};
+    Frame& frame() { return frames[serial % std::size(frames)]; }
+
+    bool stop(const char* where) {
+        if (!failed) modLog("Firefly DLSS-G suspended at %s", where);
+        failed = true;
+        return false;
+    }
+    bool wait(UINT64 value) {
+        if (!value) return true;
+        auto end = Clock::now() + std::chrono::milliseconds(500);
+        while (Clock::now() < end) {
+            auto done = fence->GetCompletedValue();
+            if (done == UINT64_MAX) break;
+            if (done >= value) return true;
+            Sleep(1);
+        }
+        return stop("fence");
+    }
+    bool start() {
+        if (params.object) return true;
+        ngx::Params caps;
+        if (!api.resolve() || api.caps(&caps.object) != 1 || !caps.object) return stop("NGX capability query");
+        auto available = caps.available("FrameGeneration.Available");
+        maximum = std::clamp(caps.limit("DLSSG.MultiFrameCountMax"), 1u, 5u);
+        api.destroy(caps.object);
+        modLog("Firefly DLSS-G available=%d maxGenerated=%u", available, maximum);
+        if (available != 1) return stop("DLSS-G unavailable");
+        if (api.alloc(&creation.object) != 1 || api.alloc(&params.object) != 1) return stop("parameter allocation");
+        return true;
+    }
+
+    bool create(Frame& f, ID3D12CommandQueue* queue, const Format& format) {
+        if (handle && previous == format) return true;
+        if (!wait(serial)) return false;
+        if (handle) api.release(std::exchange(handle, nullptr));
+        creation.number("CreationNodeMask", 1);
+        creation.number("VisibilityNodeMask", 1);
+        creation.number("Width", format.width);
+        creation.number("Height", format.height);
+        creation.number("DLSSG.Width", format.width);
+        creation.number("DLSSG.Height", format.height);
+        creation.number("DLSSG.InternalWidth", format.rw);
+        creation.number("DLSSG.InternalHeight", format.rh);
+        creation.number("DLSSG.BackbufferFormat", format.format);
+        creation.number("DLSSG.MultiFrameCount", maximum);
+        creation.number("DLSSG.DynamicResolution", 0);
+        UINT result = api.create(f.list.Get(), feature, creation.object, &handle);
+        modLog("Firefly DLSS-G create %ux%u -> %ux%u fmt=%u result=0x%x", format.rw, format.rh,
+               format.width, format.height, format.format, result);
+        if (!f.submit(queue) || FAILED(queue->Signal(fence.Get(), ++serial))) return stop("creation submission");
+        f.serial = serial;
+        if (!wait(serial) || result != 1 || !handle || !f.next()) return stop("feature creation");
+        previous = format;
+        reset = true;
+        return true;
+    }
+
+    void inputs(Frame& f, UINT count) {
+        auto& c = f.camera;
+        const auto& p = params;
+        p.resource("DLSSG.Backbuffer", f.real.Get());
+        p.resource("DLSSG.MVecs", f.motion.Get());
+        p.resource("DLSSG.Depth", f.depth.Get());
+        p.number("DLSSG.MultiFrameCount", count);
+        p.serial("DLSSG.BackbufferFrameID", realCount);
+        p.number("DLSSG.DepthInverted", c.inverted == 1);
+        p.number("DLSSG.CameraMotionIncluded", c.motion == 1);
+        p.number("DLSSG.Reset", reset);
+        p.number("DLSSG.MvecDilated", c.dilated == 1);
+        p.number("DLSSG.MvecJittered", c.jittered == 1);
+        p.number("DLSSG.OrthoProjection", 0);
+        p.number("DLSSG.ColorBuffersHDR", 0);
+        p.number("DLSSG.NotRenderingGameFrames", 0);
+        p.real("DLSSG.CameraNear", c.nearZ);
+        p.real("DLSSG.CameraFar", c.farZ);
+        p.real("DLSSG.CameraFOV", c.fov);
+        p.real("DLSSG.CameraAspectRatio", float(previous.width) / previous.height);
+        p.real("DLSSG.MvecScaleX", c.scale[0] * f.rw);
+        p.real("DLSSG.MvecScaleY", c.scale[1] * f.rh);
+        p.real("DLSSG.JitterOffsetX", c.jitter[0]);
+        p.real("DLSSG.JitterOffsetY", c.jitter[1]);
+        p.real("DLSSG.CameraPinholeOffsetX", c.pinhole[0]);
+        p.real("DLSSG.CameraPinholeOffsetY", c.pinhole[1]);
+        p.real("DLSSG.MvecInvalidValue", c.invalid);
+        p.real("DLSSG.MinRelativeLinearDepthObjectSeparation", 40.f);
+        const char* matrices[] = {"DLSSG.CameraViewToClip", "DLSSG.ClipToCameraView", "DLSSG.ClipToLensClip",
+                                  "DLSSG.ClipToPrevClip", "DLSSG.PrevClipToClip"};
+        for (unsigned i = 0; i < std::size(matrices); ++i) p.ptr(matrices[i], c.matrices[i]);
+        const char* vectors[][3] = {{"DLSSG.CameraPosX", "DLSSG.CameraPosY", "DLSSG.CameraPosZ"},
+            {"DLSSG.CameraUpX", "DLSSG.CameraUpY", "DLSSG.CameraUpZ"},
+            {"DLSSG.CameraRightX", "DLSSG.CameraRightY", "DLSSG.CameraRightZ"},
+            {"DLSSG.CameraFwdX", "DLSSG.CameraFwdY", "DLSSG.CameraFwdZ"}};
+        for (unsigned i = 0; i < std::size(vectors); ++i)
+            for (unsigned j = 0; j < 3; ++j) p.real(vectors[i][j], c.basis[i][j]);
+        p.number("DLSSG.MVecsSubrectWidth", f.rw);
+        p.number("DLSSG.MVecsSubrectHeight", f.rh);
+        p.number("DLSSG.DepthSubrectWidth", f.rw);
+        p.number("DLSSG.DepthSubrectHeight", f.rh);
+        p.number("DLSSG.InputBackbufferSubrectWidth", previous.width);
+        p.number("DLSSG.InputBackbufferSubrectHeight", previous.height);
+        p.number("DLSSG.OutputInterpolatedSubrectWidth", previous.width);
+        p.number("DLSSG.OutputInterpolatedSubrectHeight", previous.height);
+    }
+
+    void render(Frame& f, IDXGISwapChain* chain, ID3D12CommandQueue* q,
+                UINT flags, Present original, UINT count, bool queried) {
+        ComPtr<IDXGISwapChain3> swap;
+        Texture back;
+        if (FAILED(chain->QueryInterface(IID_PPV_ARGS(&swap))) ||
+            FAILED(swap->GetBuffer(swap->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back)))) {
+            stop("back buffer");
+            return;
+        }
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        if (FAILED(swap->GetDesc1(&desc)) || !desc.BufferCount) return;
+        // The game can keep a private buffer index. Unless it asks DXGI
+        // each frame, only insert whole rotations of the real flip chain.
+        if (!queried && count % desc.BufferCount) {
+            static UINT warning;
+            if (warning != count) modLog("Firefly DLSS-G needs a multiple of %u extra presents, requested %u",
+                                         desc.BufferCount, count);
+            warning = count;
+            reset = true;
+            return;
+        }
+        auto d = back->GetDesc();
+        if (d.Format != DXGI_FORMAT_R8G8B8A8_UNORM && d.Format != DXGI_FORMAT_R10G10B10A2_UNORM) {
+            stop("unsupported format");
+            return;
+        }
+        const Format format{UINT(d.Width), d.Height, f.rw, f.rh, d.Format};
+        if (!start()) return;
+        if (count > maximum) {
+            stop("multiplier exceeds hardware limit");
+            return;
+        }
+        if (!ensure(device.Get(), f.real, format.width, format.height, d.Format, read) ||
+            !f.prepare(device.Get())) {
+            stop("output allocation");
+            return;
+        }
+        for (UINT i = 0; i < count; ++i) {
+            if (!ensure(device.Get(), f.generated[i], format.width, format.height, d.Format, write)) {
+                stop("generated allocation");
+                return;
+            }
+        }
+        if (!create(f, q, format)) return;
+        auto now = Clock::now();
+        auto period = now - last;
+        last = now;
+        if (period > std::chrono::milliseconds(80) || f.camera.reset == 1) reset = true;
+        ++realCount;
+        inputs(f, count);
+        auto* list = f.list.Get();
+        transition(list, back.Get(), display, source);
+        transition(list, f.real.Get(), read, dest);
+        list->CopyResource(f.real.Get(), back.Get());
+        transition(list, back.Get(), source, display);
+        transition(list, f.real.Get(), dest, read);
+
+        // Keep the real frame aside while Present advances the swapchain.
+        // Warm the motion history without showing generated images after cuts.
+        bool changed = false;
+        for (UINT i = 1; i <= count; ++i) {
+            params.number("DLSSG.MultiFrameIndex", i);
+            params.resource("DLSSG.OutputInterpolated", f.generated[i - 1].Get());
+            UINT result = api.evaluate(list, handle, params.object, nullptr);
+            if (result != 1) {
+                modLog("Firefly DLSS-G evaluation index=%u result=0x%x", i, result);
+                stop("evaluation");
+                // No generated frame is shown until every index succeeds.
+                list->Close();
+                return;
+            }
+        }
+        for (UINT i = 0; !reset && i < count; ++i) {
+            copyBack(list, f.generated[i].Get(), write, back.Get());
+            if (!f.submit(q)) { stop("generated submission"); return; }
+            changed = true;
+            HRESULT hr = original(chain, 0, flags);
+            if (hr == S_OK) ++extraCount;
+            if (!f.next() || FAILED(swap->GetBuffer(swap->GetCurrentBackBufferIndex(),
+                                                       IID_PPV_ARGS(&back)))) {
+                stop("buffer advance");
+                return;
+            }
+            if (hr != S_OK) { reset = true; break; }
+        }
+        if (changed) copyBack(list, f.real.Get(), read, back.Get());
+        if (!f.submit(q)) stop("real submission");
+        if (realCount <= 3 || realCount % 300 == 0)
+            modLog("Firefly DLSS-G real=%llu generated=%llu count=%u reset=%d", realCount,
+                   extraCount, count, int(reset));
+        reset = false;
+    }
+
+    void finish(ID3D12CommandQueue* q, Frame& f) {
+        if (FAILED(q->Signal(fence.Get(), ++serial))) stop("queue signal");
+        f.serial = serial;
+    }
+    void clear() {
+        if (!wait(serial)) return;
+        if (handle) api.release(std::exchange(handle, nullptr));
+        if (params.object) api.destroy(std::exchange(params.object, nullptr));
+        if (creation.object) api.destroy(std::exchange(creation.object, nullptr));
+        *this = {};
+    }
+};
+
+std::mutex mutex;
+Tag guides[2];
+Camera view;
+UINT cameraViewport = UINT_MAX;
+// Avoid COM teardown in DllMain during process exit under Wine.
+Generator& generator() {
+    static auto* g = new Generator;
+    return *g;
+}
+constexpr GUID captureKey{0x3e4f87e5,0x969e,0x41b7,{0x8d,0x10,0x32,0x58,0x25,0xfe,0x4b,0x55}};
+std::atomic<UINT64> awaiting;
+UINT64 nextId;
+ComPtr<ID3D12CommandQueue> submittedQueue;
+
+bool enabled() {
+    auto options = settings::get();
+    return !options.enabled && options.mfg >= 2 && options.mfg <= 6 && graphics::nativeFgDisabled();
+}
+} // namespace
+
+void tag(UINT type, ID3D12Resource* resource, UINT state, UINT width, UINT height, UINT viewport) {
+    if (type > 1 || !enabled()) return;
+    std::lock_guard lock(mutex);
+    guides[type] = {resource, State(state), width, height, viewport};
+}
+
+void camera(const void* legacy, UINT viewport) {
+    if (!legacy || !enabled()) return;
+    std::lock_guard lock(mutex);
+    std::memcpy(&view, legacy, sizeof(view));
+    cameraViewport = viewport;
+}
+
+void capture(List* list, UINT viewport) {
+    if (!enabled()) return;
+    std::lock_guard lock(mutex);
+    auto& g = generator();
+    Tag depth = std::exchange(guides[0], {});
+    Tag mv = std::exchange(guides[1], {});
+    if (g.failed || g.fresh || !list || !depth.resource || !mv.resource ||
+        depth.view != viewport || mv.view != viewport || cameraViewport != viewport ||
+        list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
+    auto d = depth.resource->GetDesc(), m = mv.resource->GetDesc();
+    UINT width = depth.width ? depth.width : UINT(d.Width);
+    UINT height = depth.height ? depth.height : d.Height;
+    static bool logged;
+    if (!logged) {
+        modLog("Firefly DLSS-G depth %ux%u fmt=%u mv %ux%u fmt=%u scale=%g,%g motion=%u reset=%u paused=%u",
+               width, height, d.Format, mv.width, mv.height, m.Format, view.scale[0], view.scale[1],
+               view.motion, view.reset, view.paused);
+        logged = true;
+    }
+    if (!width || !height || width > d.Width || height > d.Height || width > m.Width || height > m.Height ||
+        d.SampleDesc.Count != 1 || m.SampleDesc.Count != 1 || (mv.width && mv.width != width) ||
+        (mv.height && mv.height != height) || view.paused == 1 || view.ortho == 1) return;
+    Frame& f = g.frame();
+    if (!g.wait(f.serial)) return;
+    if (!g.device && (FAILED(list->GetDevice(IID_PPV_ARGS(&g.device))) ||
+        FAILED(g.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g.fence))))) {
+        g.stop("device");
+        return;
+    }
+    DXGI_FORMAT fmt = d.Format;
+    if (fmt == DXGI_FORMAT_D32_FLOAT_S8X24_UINT) fmt = DXGI_FORMAT_R32G8X24_TYPELESS;
+    if (fmt == DXGI_FORMAT_D32_FLOAT) fmt = DXGI_FORMAT_R32_FLOAT;
+    if (!ensure(g.device.Get(), f.depth, UINT(d.Width), d.Height, fmt, read) ||
+        !ensure(g.device.Get(), f.motion, UINT(m.Width), m.Height, m.Format, read)) {
+        g.stop("guide allocation");
+        return;
+    }
+    const UINT64 id = ++nextId;
+    if (FAILED(list->SetPrivateData(captureKey, sizeof id, &id))) return;
+    copyGuide(list, depth, f.depth.Get());
+    copyGuide(list, mv, f.motion.Get());
+    f.camera = view;
+    f.rw = width;
+    f.rh = height;
+    g.fresh = true;
+    awaiting.store(id);
+}
+
+void submitted(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {
+    auto id = awaiting.load(std::memory_order_relaxed);
+    if (!id) return;
+    for (UINT i = 0; i < count; ++i) {
+        UINT64 marker{};
+        UINT size = sizeof marker;
+        if (FAILED(lists[i]->GetPrivateData(captureKey, &size, &marker)) || marker != id) continue;
+        std::lock_guard lock(mutex);
+        if (awaiting == id) {
+            submittedQueue = queue;
+            awaiting = 0;
+        }
+        return;
+    }
+}
+
+void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
+             UINT flags, Present original, bool gameQueriesIndex) {
+    std::lock_guard lock(mutex);
+    auto& g = generator();
+    // Tagging/recording may overlap the previous frame's Present. Only
+    // consume captures known to have reached the queue, even across toggles.
+    if (!submittedQueue || !std::exchange(g.fresh, false)) { g.reset = true; return; }
+    Frame& f = g.frame();
+    if (queue == submittedQueue.Get() && original && !g.failed && enabled() && interval == 0 &&
+        !(flags & ~UINT(DXGI_PRESENT_ALLOW_TEARING))) {
+        g.render(f, chain, queue, flags, original, settings::get().mfg - 1, gameQueriesIndex);
+    } else {
+        g.reset = true;
+    }
+    g.finish(submittedQueue.Get(), f);
+    submittedQueue.Reset();
+}
+
+void resize() {
+    std::lock_guard lock(mutex);
+    guides[0] = guides[1] = {};
+    cameraViewport = UINT_MAX;
+    auto& g = generator();
+    if (submittedQueue) {
+        g.finish(submittedQueue.Get(), g.frame());
+        submittedQueue.Reset();
+    }
+    if (awaiting) {
+        g.stop("resize before guide submission");
+        return;
+    }
+    g.clear();
+}
+}

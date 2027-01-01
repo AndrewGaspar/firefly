@@ -9,10 +9,13 @@
 #include <cstddef>
 #include <cstring>
 #include <mutex>
+#include <string_view>
 #include <utility>
 
 #include "hooks.h"
+#include "graphics.h"
 #include "dlss.h"
+#include "fg.h"
 #include "log.h"
 #include "settings.h"
 #include "stereo.h"
@@ -20,6 +23,7 @@
 namespace hooks {
 namespace {
 using Microsoft::WRL::ComPtr;
+constexpr bool firefly = std::string_view(MOD_ID) == "firefly";
 
 // x64 prefixes of the public Streamline structures (sl.h, sl_consts.h,
 // sl_core_types.h and sl_struct.h). SL 2 adds a header to each structure.
@@ -59,6 +63,7 @@ constexpr UINT dlssFeature = 0, depthTag = 0;
 constexpr GUID tagType{0x4c6a5aad,0xb445,0x496c,{0x87,0xff,0x1a,0xf3,0x84,0x5b,0xe6,0x53}};
 constexpr GUID viewType{0x171b6435,0x9b3c,0x4fc8,{0x99,0x94,0xfb,0xe5,0x25,0x69,0xaa,0xa4}};
 constexpr GUID queueKey{0x6ac1eb0a,0x99e4,0x41c0,{0x88,0xc1,0x59,0x26,0x28,0x2e,0xaf,0x9d}};
+constexpr GUID evalKey{0x0625adb2,0x4511,0x4b45,{0x9d,0x84,0x69,0x34,0x82,0x12,0xb2,0x2f}};
 
 struct Depth {
     ID3D12Resource* texture{};
@@ -78,6 +83,16 @@ std::mutex frameLock;
 Depth pending;
 Projection projection;
 std::atomic<ID3D12CommandList*> firstList;
+
+void traceTag(UINT type, const Resource* resource, Extent extent, UINT viewport, int lifetime, const char* site) {
+    if (type >= 128 || !resource || resource->type || !resource->native) return;
+    static std::atomic_bool logged[128];
+    if (logged[type].load(std::memory_order_relaxed) || logged[type].exchange(true)) return;
+    auto d = resource->native->GetDesc();
+    modLog("SL %s tag=%u viewport=%u lifetime=%d resource=%p format=%u state=%#x texture=%llux%u extent=%ux%u",
+           site, type, viewport, lifetime, resource->native, d.Format, resource->state,
+           d.Width, d.Height, extent.width, extent.height);
+}
 
 void setCamera(const Camera* camera, UINT viewport) {
     if (!camera) return;
@@ -99,16 +114,26 @@ Depth depthOf(const Resource* r, Extent e, UINT viewport) {
 }
 
 void setDepth(Depth d) {
-    std::lock_guard guard(frameLock);
-    pending = d;
+    // Hold a reference only while waiting for evaluate. A cancelled or
+    // skipped evaluation is discarded at the next tag or ResizeBuffers.
+    // Recording can overlap the previous Present, so do not discard it there.
+    if (d.texture) d.texture->AddRef();
+    Depth old;
+    {
+        std::lock_guard guard(frameLock);
+        old = std::exchange(pending, d);
+    }
+    if (old.texture) old.texture->Release();
 }
 
 void capture(ID3D12GraphicsCommandList* list, UINT viewport, const Depth* local = nullptr) {
     Depth d;
     Projection p;
+    ComPtr<ID3D12Resource> keepAlive;
     {
         std::lock_guard guard(frameLock);
         d = local ? *local : pending;
+        keepAlive.Attach(pending.texture);
         pending = {};
         p = projection;
     }
@@ -117,7 +142,10 @@ void capture(ID3D12GraphicsCommandList* list, UINT viewport, const Depth* local 
         modLog("SL eval viewport=%u list=%p type=%d depth=%p state=%#x extent=%ux%u viewport=%u",
                viewport, list, list ? int(list->GetType()) : -1, d.texture, d.state,
                d.extent.width, d.extent.height, d.viewport);
-        if (list) firstList.store(list);
+        if (list) {
+            list->SetPrivateData(evalKey, sizeof(list), &list);
+            firstList.store(list);
+        }
     }
     if (!list || !d.texture || d.viewport != viewport || p.viewport != viewport ||
         !settings::get().enabled) return;
@@ -131,18 +159,25 @@ bool (*originalCamera1)(const Camera*, UINT, UINT);
 bool (*originalEval1)(ID3D12GraphicsCommandList*, UINT, UINT, UINT);
 
 bool tag1(const Resource* resource, UINT type, UINT viewport, const Extent* extent) {
+    traceTag(type, resource, extent ? *extent : Extent{}, viewport, -1, "legacy");
     const bool ok = originalTag1(resource, type, viewport, extent);
-    if (type == depthTag) setDepth(ok ? depthOf(resource, extent ? *extent : Extent{}, viewport) : Depth{});
+    if (type <= 1) {
+        auto d = ok ? depthOf(resource, extent ? *extent : Extent{}, viewport) : Depth{};
+        if (type == depthTag) setDepth(d);
+        fg::tag(type, d.texture, d.state, d.extent.width, d.extent.height, viewport);
+    }
     return ok;
 }
 bool camera1(const Camera* camera, UINT frame, UINT viewport) {
     setCamera(camera, viewport);
+    if (camera) fg::camera(camera, viewport);
     return originalCamera1(camera, frame, viewport);
 }
 bool eval1(ID3D12GraphicsCommandList* list, UINT feature, UINT frame, UINT viewport) {
     if (feature == dlssFeature) {
         dlss::beforeEvaluate();
         capture(list, viewport);
+        fg::capture(list, viewport);
     }
     return originalEval1(list, feature, frame, viewport);
 }
@@ -161,7 +196,9 @@ int tag2(const Viewport* view, const Tag* tags, UINT count, ID3D12GraphicsComman
     if (view && tags) {
         for (UINT i = 0; i < count; ++i) {
             const auto& t = tags[i];
-            if (t.header.type != tagType || t.type != depthTag) continue;
+            if (t.header.type != tagType) continue;
+            if (t.resource) traceTag(t.type, &t.resource->value, t.extent, view->id, t.lifetime, "global");
+            if (t.type != depthTag) continue;
             Depth d = depthOf(t, view->id);
             if (t.lifetime == 0) capture(list, view->id, &d);
             else setDepth(d);
@@ -187,6 +224,8 @@ int eval2(UINT feature, const void* frame, const Header** inputs, UINT count,
             if (h->type == viewType) viewport = reinterpret_cast<const Viewport*>(h)->id;
             if (h->type == tagType) {
                 auto* tag = reinterpret_cast<const Tag*>(h);
+                if (tag->resource) traceTag(tag->type, &tag->resource->value, tag->extent,
+                                            viewport, tag->lifetime, "local");
                 if (tag->type == depthTag) local = tag;
             }
         }
@@ -250,15 +289,24 @@ void (STDMETHODCALLTYPE *originalExecute)(ID3D12CommandQueue*, UINT, ID3D12Comma
 void STDMETHODCALLTYPE execute(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {
     // Confirm evaluation and presentation use the same queue in lab logs.
     if (auto* target = firstList.load(std::memory_order_relaxed)) {
+        static std::atomic<unsigned> batches;
+        unsigned batch = batches.fetch_add(1);
+        if (count && batch < 4)
+            modLog("Queue %p submitted %u lists, first=%p, awaiting %p", queue, count, lists[0], target);
+        if (batch >= 256) firstList.store(nullptr);
         for (UINT i = 0; i < count; ++i) {
-            if (lists[i] == target) {
-                modLog("SL eval list %p submitted on queue %p", target, queue);
+            ID3D12CommandList* marker = nullptr;
+            UINT size = sizeof(marker);
+            lists[i]->GetPrivateData(evalKey, &size, &marker);
+            if (lists[i] == target || marker == target) {
+                modLog("SL eval list %p submitted as %p on queue %p", target, lists[i], queue);
                 firstList.store(nullptr);
                 break;
             }
         }
     }
     originalExecute(queue, count, lists);
+    if constexpr (firefly) fg::submitted(queue, count, lists);
 }
 
 ComPtr<ID3D12CommandQueue> presentingQueue(IDXGISwapChain* chain) {
@@ -268,7 +316,17 @@ ComPtr<ID3D12CommandQueue> presentingQueue(IDXGISwapChain* chain) {
     return queue;
 }
 
-void beforePresent(IDXGISwapChain* chain, UINT flags) {
+// Frame generation can only advance the real swapchain if the game looks up
+// its next back buffer. Do not count the renderer's own GetCurrent... calls.
+thread_local bool inPresent;
+std::atomic<IDXGISwapChain*> queriedChain;
+UINT (STDMETHODCALLTYPE *originalIndex)(IDXGISwapChain3*);
+UINT STDMETHODCALLTYPE currentIndex(IDXGISwapChain3* chain) {
+    if (!inPresent) queriedChain.store(chain, std::memory_order_relaxed);
+    return originalIndex(chain);
+}
+
+void beforePresent(IDXGISwapChain* chain, UINT interval, UINT flags, fg::Present real) {
     if (flags & DXGI_PRESENT_TEST) return;
     auto queue = presentingQueue(chain);
     if (!queue) return;
@@ -277,11 +335,22 @@ void beforePresent(IDXGISwapChain* chain, UINT flags) {
     auto s = settings::get();
     settings::report(stereo::present(chain, queue.Get(), s.enabled ? s.separation : 0.0f,
                                      s.convergence, s.swapEyes));
+    if constexpr (firefly) {
+        bool queried = queriedChain.exchange(nullptr, std::memory_order_relaxed) == chain;
+        static std::atomic<unsigned> frames, queries;
+        unsigned q = queried ? ++queries : queries.load();
+        unsigned n = ++frames;
+        if (n == 120 || n == 1200)
+            modLog("Game back buffer index queries on %u/%u presents, interval=%u, flags=%#x, Present1=%u",
+                   q, n, interval, flags, !real);
+        fg::present(chain, queue.Get(), interval, flags, s.enabled ? nullptr : real, queried);
+    }
 }
 
 void beforeResize(IDXGISwapChain* chain) {
     if (!presentingQueue(chain)) return;
     setDepth({});
+    if constexpr (firefly) fg::resize();
     stereo::resize();
 }
 
@@ -292,12 +361,20 @@ HRESULT (STDMETHODCALLTYPE *originalResize1)(IDXGISwapChain3*, UINT, UINT, UINT,
                                              const UINT*, IUnknown* const*);
 
 HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT flags) {
-    beforePresent(chain, flags);
-    return originalPresent(chain, interval, flags);
+    if (inPresent) return originalPresent(chain, interval, flags);
+    inPresent = true;
+    beforePresent(chain, interval, flags, originalPresent);
+    auto hr = originalPresent(chain, interval, flags);
+    inPresent = false;
+    return hr;
 }
 HRESULT STDMETHODCALLTYPE present1(IDXGISwapChain1* chain, UINT interval, UINT flags, const DXGI_PRESENT_PARAMETERS* p) {
-    beforePresent(chain, flags);
-    return originalPresent1(chain, interval, flags, p);
+    if (inPresent) return originalPresent1(chain, interval, flags, p);
+    inPresent = true;
+    beforePresent(chain, interval, flags, nullptr);
+    auto hr = originalPresent1(chain, interval, flags, p);
+    inPresent = false;
+    return hr;
 }
 HRESULT STDMETHODCALLTYPE resize(IDXGISwapChain* chain, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags) {
     beforeResize(chain);
@@ -322,6 +399,7 @@ void track(IUnknown* device, IDXGISwapChain* chain) {
     patch(sc.Get(), 8, originalPresent, present);
     patch(sc.Get(), 22, originalPresent1, present1);
     patch(sc.Get(), 13, originalResize, resize);
+    if constexpr (firefly) patch(sc.Get(), 36, originalIndex, currentIndex);
     patch(sc.Get(), 39, originalResize1, resize1);
 }
 
@@ -351,7 +429,7 @@ void attach() {
     auto* pe = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
     auto dir = pe->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     if (!dir.VirtualAddress) return;
-    bool legacy = !std::strcmp(MOD_ID, "firefly");
+    constexpr bool legacy = firefly;
     auto* dll = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress);
     for (; dll->Name; ++dll) {
         auto* module = reinterpret_cast<const char*>(base + dll->Name);
@@ -372,6 +450,7 @@ void initialize() {
     static std::once_flag once;
     std::call_once(once, [] {
         modLog(MOD_ID ": dxgi loaded, redirected %u imports", imported);
+        graphics::init();
         settings::init();
     });
 }

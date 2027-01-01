@@ -11,6 +11,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <MinHook.h>
+#include "ngx.h"
 #endif
 
 namespace dlss {
@@ -99,16 +100,12 @@ using Create = U(*)(void*, U, void*, void**);
 Create createOriginal;
 U create(void* list, U feature, void* params, void** handle) {
     if (feature != 1 || !params) return createOriginal(list, feature, params, handle);
-    // MSVC reverses each overload group in NVSDK_NGX_Parameter's vtable.
-    // MinGW's C++ layout differs. Set(unsigned) is slot 4 in the driver.
-    auto table = *static_cast<void***>(params);
-    auto set = reinterpret_cast<void(*)(void*, const char*, U)>(table[4]);
     const int preset = model(true);
     if (preset) {
         for (const char* key : {"DLSS.Hint.Render.Preset.DLAA", "DLSS.Hint.Render.Preset.Quality",
                                 "DLSS.Hint.Render.Preset.Balanced", "DLSS.Hint.Render.Preset.Performance",
                                 "DLSS.Hint.Render.Preset.UltraPerformance", "DLSS.Hint.Render.Preset.UltraQuality"})
-            set(params, key, preset);
+            ngx::Params{params}.number(key, preset);
     }
     const U result = createOriginal(list, feature, params, handle);
     modLog("DLSS NGX creation preset=%d result=0x%x", preset, result);

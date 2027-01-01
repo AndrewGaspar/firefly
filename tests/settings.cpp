@@ -1,6 +1,7 @@
 // Exercise the Windows SDK against a local, in-process Quiver protocol peer.
 #include "settings.h"
 #include "dlss.h"
+#include "graphics.h"
 
 #include <windows.h>
 #include <cassert>
@@ -12,6 +13,11 @@ bool fgEnabled;
 unsigned limit;
 unsigned maxFrameMultiplier() { return limit; }
 bool gameFrameGenerationEnabled() { return fgEnabled; }
+}
+
+namespace graphics {
+bool supported;
+bool available() { return supported; }
 }
 
 namespace {
@@ -82,6 +88,13 @@ int main() {
     assert(layout.find("hsbs") != std::string::npos && layout.find("\"right_first\":true") != std::string::npos);
     settings::report(false);
     assert(receive().find("mono") != std::string::npos);
+
+    send(R"({"t":"set","seq":5,"values":{"graphics.film_grain":{"text":"0"}}})");
+    assert(receive().find("rejected") != std::string::npos && settings::get().filmGrain == -1.f);
+    graphics::supported = true;
+    send(R"({"t":"set","seq":6,"values":{"graphics.film_grain":{"text":"0"},"stereo.max_crossed":{"text":"0.015"}}})");
+    assert(receive().find("rejected") == std::string::npos);
+    assert(settings::get().filmGrain == 0.f && settings::get().maxCrossed == 0.015f);
 
     if (jackson) {
         send(R"({"t":"set","seq":2,"values":{"dlss.mfg":{"text":"4"},"dlss.model":{"text":"13"}}})");

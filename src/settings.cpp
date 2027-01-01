@@ -1,5 +1,6 @@
 #include "settings.h"
 #include "dlss.h"
+#include "graphics.h"
 #include "log.h"
 
 #include <windows.h>
@@ -65,7 +66,8 @@ constexpr const char* options[] = {
     "dlss.dlaa", "dlss.model", "dlss.mfg"
 };
 bool live(string_view id) {
-    return id.starts_with("stereo.") || (jackson && (id == "dlss.model" || id == "dlss.mfg"));
+    return id.starts_with("stereo.") || id.starts_with("graphics.") ||
+           (jackson && (id == "dlss.model" || id == "dlss.mfg"));
 }
 
 quiver_mod* sdk;
@@ -130,6 +132,8 @@ int onValues(void*, const quiver_value* data, int n) {
         Settings candidate = next;
         if (!live(v.id) || !v.text || !set(candidate, v.id, v.text))
             quiver_reject(sdk, v.id, "This build cannot apply that value during play.");
+        else if (string_view(v.id).starts_with("graphics.") && !graphics::available())
+            quiver_reject(sdk, v.id, "This game build has no compatible graphics hook.");
         else if (string_view(v.id) == "dlss.mfg" && candidate.mfg > 1 && !dlss::gameFrameGenerationEnabled())
             quiver_reject(sdk, v.id, "Enable DLSS Frame Generation in the game first.");
         else if (string_view(v.id) == "dlss.mfg" && candidate.mfg > 1 &&
