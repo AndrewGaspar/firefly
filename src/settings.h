@@ -15,6 +15,7 @@ struct Settings {
     float chromaticAberration = -1.0f;
     float lensDirt = -1.0f;
     graphics::Overrides render = graphics::followGame;
+    unsigned graphicsRevision = 0;
 };
 
 // init once at mod startup. poll before rendering, report the submitted

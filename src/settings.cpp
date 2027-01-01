@@ -85,7 +85,11 @@ Settings active;
 
 void publish(const Settings& s, const char* source) {
     AcquireSRWLockExclusive(&valueLock);
+    bool changed = active.render != s.render || active.filmGrain != s.filmGrain ||
+                   active.lensDirt != s.lensDirt || active.chromaticAberration != s.chromaticAberration;
+    unsigned revision = active.graphicsRevision + changed;
     active = s;
+    active.graphicsRevision = revision;
     ReleaseSRWLockExclusive(&valueLock);
     modLog("%s: enabled=%d separation=%.4f convergence=%.2f max_crossed=%.4f swap_eyes=%d dlaa=%d model=%d mfg=%d",
            source, s.enabled, s.separation, s.convergence, s.maxCrossed, s.swapEyes, s.dlaa, s.model, s.mfg);

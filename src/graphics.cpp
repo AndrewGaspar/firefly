@@ -63,7 +63,6 @@ BYTE* snapshot(BYTE* dst, const BYTE* src) {
     if (!valid(current.chromatic) || !valid(current.grain) || !valid(current.dirt)) return result;
     observed.store(true, std::memory_order_relaxed);
     auto s = settings::get();
-    const Effects requested{s.chromaticAberration, s.filmGrain, s.lensDirt};
     Effects next{
         valid(s.chromaticAberration) ? s.chromaticAberration : current.chromatic,
         valid(s.filmGrain) ? s.filmGrain : current.grain,
@@ -73,23 +72,21 @@ BYTE* snapshot(BYTE* dst, const BYTE* src) {
         std::memcpy(dst + effects, &next, sizeof next);
     static std::atomic<unsigned> frames;
     unsigned n = ++frames;
-    static thread_local Effects previous{-1, -1, -1};
-    static thread_local Overrides previousRender = followGame;
-    if (n == 1 || n == 120 || std::memcmp(&previous, &requested, sizeof previous)) {
+    // Render jobs migrate across many threads. Log one snapshot per edit.
+    static std::atomic<unsigned> revision;
+    bool changed = revision.exchange(s.graphicsRevision, std::memory_order_relaxed) != s.graphicsRevision;
+    if (n == 1 || n == 120 || changed) {
         modLog("Graphics snapshot %u: chromatic=%g->%g grain=%g->%g dirt=%g->%g", n,
                current.chromatic, next.chromatic, current.grain, next.grain, current.dirt, next.dirt);
-        previous = requested;
     }
     for (size_t i = 0; i < s.render.size(); ++i) {
         const auto& entry = renderOptions[i];
         const int value = s.render[i];
-        bool changed = previousRender[i] != value;
         if (value == -1 && !changed && n != 1) continue;
         int before = entry.apply(dst, first, value);
         if (changed || n == 1)
             modLog("Graphics snapshot %u: %s=%d->%d", n, entry.id, before,
                    before < 0 || value < 0 ? before : value);
-        previousRender[i] = value;
     }
     return result;
 }

@@ -25,6 +25,14 @@ options = [
   "graphics.film_grain",
   "graphics.chromatic_aberration",
   "graphics.lens_dirt",
+  "graphics.depth_of_field",
+  "graphics.motion_blur",
+  "graphics.lens_flares",
+  "graphics.contact_shadows",
+  "graphics.dynamic_shadows",
+  "graphics.reflections",
+  "graphics.cloud_reflections",
+  "graphics.half_res_bloom",
 ]
 
 [option."stereo.enabled"]
@@ -122,5 +130,109 @@ step = 0.05
 precision = 2
 special = [{ value = -1, label = "Game setting" }]
 default = -1
+apply = "live"
+experimental = true
+
+[option."graphics.depth_of_field"]
+type = "enum"
+label = "Depth of field"
+values = [
+  { value = "-1", label = "Game setting" },
+  { value = "0", label = "Off" },
+  { value = "1", label = "Cinematics only" },
+  { value = "2", label = "Always" },
+]
+default = "-1"
+apply = "live"
+experimental = true
+
+[option."graphics.motion_blur"]
+type = "enum"
+label = "Motion blur quality"
+values = [
+  { value = "-1", label = "Game setting" },
+  { value = "0", label = "Off" },
+  { value = "1", label = "Low" },
+  { value = "2", label = "Medium" },
+  { value = "3", label = "High" },
+  { value = "4", label = "Ultra" },
+]
+default = "-1"
+apply = "live"
+experimental = true
+
+[option."graphics.lens_flares"]
+type = "enum"
+label = "Lens flares"
+values = [
+  { value = "-1", label = "Game setting" },
+  { value = "0", label = "Off" },
+  { value = "1", label = "Low" },
+  { value = "2", label = "High" },
+]
+default = "-1"
+apply = "live"
+experimental = true
+
+[option."graphics.contact_shadows"]
+type = "enum"
+label = "Contact shadows"
+values = [
+  { value = "-1", label = "Game setting" },
+  { value = "0", label = "Off" },
+  { value = "1", label = "Low" },
+  { value = "2", label = "Medium" },
+  { value = "3", label = "High" },
+  { value = "4", label = "Ultra" },
+]
+default = "-1"
+apply = "live"
+experimental = true
+
+[option."graphics.dynamic_shadows"]
+type = "enum"
+label = "Dynamic screen-space shadows"
+values = [
+  { value = "-1", label = "Game setting" },
+  { value = "0", label = "Off" },
+  { value = "1", label = "On" },
+]
+default = "-1"
+apply = "live"
+experimental = true
+
+[option."graphics.reflections"]
+type = "enum"
+label = "Screen-space reflections"
+values = [
+  { value = "-1", label = "Game setting" },
+  { value = "0", label = "Off" },
+  { value = "1", label = "On" },
+]
+default = "-1"
+apply = "live"
+experimental = true
+
+[option."graphics.cloud_reflections"]
+type = "enum"
+label = "Cloud reflections"
+values = [
+  { value = "-1", label = "Game setting" },
+  { value = "0", label = "Off" },
+  { value = "1", label = "On" },
+]
+default = "-1"
+apply = "live"
+experimental = true
+
+[option."graphics.half_res_bloom"]
+type = "enum"
+label = "Bloom resolution"
+values = [
+  { value = "-1", label = "Game setting" },
+  { value = "0", label = "Full" },
+  { value = "1", label = "Half" },
+]
+default = "-1"
 apply = "live"
 experimental = true

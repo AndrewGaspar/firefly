@@ -11,6 +11,6 @@ void camera(const void* legacyConstants, UINT viewport);
 void capture(ID3D12GraphicsCommandList* list, UINT viewport);
 void submitted(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists);
 void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
-             UINT flags, Present original, bool gameQueriesIndex);
+             UINT flags, Present original, bool virtualBuffers);
 void resize();
 }

@@ -16,6 +16,7 @@
 #include "graphics.h"
 #include "dlss.h"
 #include "fg.h"
+#include "flip.h"
 #include "log.h"
 #include "settings.h"
 #include "stereo.h"
@@ -83,6 +84,10 @@ std::mutex frameLock;
 Depth pending;
 Projection projection;
 std::atomic<ID3D12CommandList*> firstList;
+bool labRun() {
+    static const bool lab = GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", nullptr, 0) != 0;
+    return lab;
+}
 
 void traceTag(UINT type, const Resource* resource, Extent extent, UINT viewport, int lifetime, const char* site) {
     if (type >= 128 || !resource || resource->type || !resource->native) return;
@@ -142,7 +147,7 @@ void capture(ID3D12GraphicsCommandList* list, UINT viewport, const Depth* local 
         modLog("SL eval viewport=%u list=%p type=%d depth=%p state=%#x extent=%ux%u viewport=%u",
                viewport, list, list ? int(list->GetType()) : -1, d.texture, d.state,
                d.extent.width, d.extent.height, d.viewport);
-        if (list) {
+        if (list && labRun()) {
             list->SetPrivateData(evalKey, sizeof(list), &list);
             firstList.store(list);
         }
@@ -291,8 +296,6 @@ void STDMETHODCALLTYPE execute(ID3D12CommandQueue* queue, UINT count, ID3D12Comm
     if (auto* target = firstList.load(std::memory_order_relaxed)) {
         static std::atomic<unsigned> batches;
         unsigned batch = batches.fetch_add(1);
-        if (count && batch < 4)
-            modLog("Queue %p submitted %u lists, first=%p, awaiting %p", queue, count, lists[0], target);
         if (batch >= 256) firstList.store(nullptr);
         for (UINT i = 0; i < count; ++i) {
             ID3D12CommandList* marker = nullptr;
@@ -316,14 +319,24 @@ ComPtr<ID3D12CommandQueue> presentingQueue(IDXGISwapChain* chain) {
     return queue;
 }
 
-// Frame generation can only advance the real swapchain if the game looks up
-// its next back buffer. Do not count the renderer's own GetCurrent... calls.
+// Only the game's queries see virtual buffers. Composition and generated
+// frames always use the physical image DXGI will actually display.
 thread_local bool inPresent;
-std::atomic<IDXGISwapChain*> queriedChain;
 UINT (STDMETHODCALLTYPE *originalIndex)(IDXGISwapChain3*);
 UINT STDMETHODCALLTYPE currentIndex(IDXGISwapChain3* chain) {
-    if (!inPresent) queriedChain.store(chain, std::memory_order_relaxed);
-    return originalIndex(chain);
+    const UINT real = originalIndex(chain);
+    return inPresent ? real : flip::index(chain, real);
+}
+
+HRESULT (STDMETHODCALLTYPE *originalBuffer)(IDXGISwapChain*, UINT, REFIID, void**);
+HRESULT STDMETHODCALLTYPE getBuffer(IDXGISwapChain* chain, UINT i, REFIID iid, void** out) {
+    auto hr = originalBuffer(chain, i, iid, out);
+    if (!inPresent && SUCCEEDED(hr)) {
+        inPresent = true;
+        flip::buffer(chain, i, iid, out, hr);
+        inPresent = false;
+    }
+    return hr;
 }
 
 void beforePresent(IDXGISwapChain* chain, UINT interval, UINT flags, fg::Present real) {
@@ -334,29 +347,20 @@ void beforePresent(IDXGISwapChain* chain, UINT interval, UINT flags, fg::Present
     auto queue = presentingQueue(chain);
     if (!queue) return;
     settings::poll();
-    if (first) modLog("First present: polled settings, queue=%p", queue.Get());
     dlss::beforePresent();
-    if (first) modLog("First present: applied DLSS controls");
     auto s = settings::get();
+    bool virtualized = firefly && flip::requested() && flip::blit(chain, queue.Get());
     settings::report(stereo::present(chain, queue.Get(), s.enabled ? s.separation : 0.0f,
                                      s.convergence, s.swapEyes));
-    if (first) modLog("First present: reported stereo layout");
-    if constexpr (firefly) {
-        bool queried = queriedChain.exchange(nullptr, std::memory_order_relaxed) == chain;
-        static std::atomic<unsigned> frames, queries;
-        unsigned q = queried ? ++queries : queries.load();
-        unsigned n = ++frames;
-        if (n == 120 || n == 1200)
-            modLog("Game back buffer index queries on %u/%u presents, interval=%u, flags=%#x, Present1=%u",
-                   q, n, interval, flags, !real);
-        fg::present(chain, queue.Get(), interval, flags, s.enabled ? nullptr : real, queried);
-    }
+    if constexpr (firefly)
+        fg::present(chain, queue.Get(), interval, flags, s.enabled ? nullptr : real, virtualized);
 }
 
 void beforeResize(IDXGISwapChain* chain) {
     if (!presentingQueue(chain)) return;
     setDepth({});
     if constexpr (firefly) fg::resize();
+    if (firefly && flip::requested()) flip::resize(chain);
     stereo::resize();
 }
 
@@ -371,6 +375,7 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT fla
     inPresent = true;
     beforePresent(chain, interval, flags, originalPresent);
     auto hr = originalPresent(chain, interval, flags);
+    if (firefly && flip::requested() && !(flags & DXGI_PRESENT_TEST)) flip::advance(chain, hr);
     inPresent = false;
     return hr;
 }
@@ -379,6 +384,7 @@ HRESULT STDMETHODCALLTYPE present1(IDXGISwapChain1* chain, UINT interval, UINT f
     inPresent = true;
     beforePresent(chain, interval, flags, nullptr);
     auto hr = originalPresent1(chain, interval, flags, p);
+    if (firefly && flip::requested() && !(flags & DXGI_PRESENT_TEST)) flip::advance(chain, hr);
     inPresent = false;
     return hr;
 }
@@ -403,12 +409,17 @@ void track(IUnknown* device, IDXGISwapChain* chain) {
     modLog("Tracking swap chain %p on queue %p", sc.Get(), queue.Get());
     stereo::initialize(queue.Get());
     if constexpr (firefly) fg::initialize(queue.Get());
-    patch(queue.Get(), 10, originalExecute, execute);
+    if (labRun()) patch(queue.Get(), 10, originalExecute, execute);
     patch(sc.Get(), 8, originalPresent, present);
     patch(sc.Get(), 22, originalPresent1, present1);
     patch(sc.Get(), 13, originalResize, resize);
-    if constexpr (firefly) patch(sc.Get(), 36, originalIndex, currentIndex);
     patch(sc.Get(), 39, originalResize1, resize1);
+    if (firefly && flip::requested() && originalPresent && originalResize) {
+        patch(sc.Get(), 36, originalIndex, currentIndex);
+        if (!originalIndex) return;
+        flip::track(sc.Get());
+        patch(sc.Get(), 9, originalBuffer, getBuffer);
+    }
 }
 
 HRESULT (STDMETHODCALLTYPE *originalCreate)(IDXGIFactory*, IUnknown*, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**);
