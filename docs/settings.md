@@ -34,6 +34,21 @@ quiver tweaks plan steam:1888930 --profile "Firefly Stereo"
 
 Check that the plan names Firefly or Jackson as the provider. An explicit environment variable in the launch profile or Steam can still affect the driver's final choice. Updating runtime libraries and changing the launch environment require a restart.
 
+### Which Tweaks need a restart?
+
+Use `quiver tweaks plan` to check which settings your profile and hardware support. A launch-only change takes effect the next time you start the game.
+
+| Quiver Tweak | Why it waits |
+| --- | --- |
+| DLSS version and indicator, Frame Generation model | The NVIDIA runtime reads these settings during startup. **DLSS version** also requires the NVIDIA updater. |
+| Smooth Motion | The driver loads its frame generation layer at launch. Leave it off when using DLSS Frame Generation. |
+| Vertical sync, Max frames in flight and HDR output | Quiver configures the graphics and presentation settings before the game starts. |
+| Variable refresh | Quiver applies your display preference when the game starts and restores it when you exit. |
+
+**Max frame rate** can change live through Quiver Sight. Without Sight, it uses the launch-time limiter. Leave **Stereo 3D frames** on **Auto** so the mod can signal each switch between mono and stereo.
+
+Quiver’s texture filtering and LOD bias overrides target older Direct3D games. Neither game uses them. Use the game's own low-latency settings where available.
+
 ## Camera comfort
 
 Both controls apply during play. Use `comfort.camera_shake=0` to suppress shake, or choose a fraction such as 0.5 for half the strength. Adjust `comfort.fov_scale` from 0.90 to 1.15 to narrow or widen the field of view. The game can still override the view for a specific camera. Return either control to 1 for the game's normal behavior.

@@ -127,6 +127,22 @@ became 0.69193 at a multiplier of 0.75. Restoring all five multipliers
 to 1 restored the original levels in the mixer log. This checks the
 values passed to the mixer. Listening quality was outside this test.
 
+### Resolution choices in 0.3.0
+
+With 4K output, half side-by-side stereo, fixed DLSS Quality selected
+in the game, frame generation off and Streamline 2.14.16, we changed
+`dlss.scale` in this order during a single Patrol session. Each change
+completed successfully. NGX confirmed the new mode each time.
+
+| `scale` | Mode | Optimal input |
+| ---: | --- | --- |
+| 1 | Performance | 1920×1080 |
+| 2 | Balanced | 2227×1253 |
+| 3 | Quality | 2560×1440 |
+| 4 | Ultra Performance | 1280×720 |
+| 6 | DLAA | 3840×2160 |
+| 0 | Restore game setting (Quality) | 2560×1440 |
+
 ## DLSS frame generation
 
 For mono gameplay, enable **Options → Display → Frame Generation →

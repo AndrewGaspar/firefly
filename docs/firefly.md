@@ -220,3 +220,19 @@ refusals, metric kinds and reported values. Replace `--depth` with
 `--layout mono` after disabling stereo, or use `--layout hsbs` on a flat
 video. Pass `--right-first` when checking a swap. The version string
 alone cannot verify the DLL digest.
+
+## Follow-up on 0.3.0 development builds
+
+An alternate HUD capture path in the 0.3.0 development build kept the
+**Options** label on the bedroom pause menu aligned to within 0.06
+pixel at 4K. A **Story Dialogue** subtitle aligned at zero pixels while
+the adjacent scene shifted by 21 pixels. The earlier 0.2.0 cinematic
+pause result above is a separate test case. Select **Options →
+Subtitles → Story Dialogue** in the private fixture to test dialogue.
+
+With the game's DLSS setting at Quality, Force DLAA off, preset M
+and stereo on, `dlss.scale` changed live through Performance, Balanced,
+Quality, Ultra Performance, DLAA and Game. The corresponding render
+sizes for 3840×2160 output were 1920×1080, 2227×1253, 2560×1440,
+1280×720, 3840×2160 and 2560×1440. The SDK reported depth stereo
+after each transition and registered 29 live controls.
