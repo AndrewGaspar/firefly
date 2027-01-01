@@ -64,5 +64,12 @@ queue. Internal buffer requests access the physical images. Only the final
 successful game presentation advances the logical index. A resize discards
 the virtual chain after its copies finish.
 
+At 1920×1080 on the RTX 5090 the first three virtual indices followed the
+physical indices through splash and menu. After enabling 2× in the intro
+the log showed logical buffer 2 copied into physical buffer 1. Live switches
+through 6× and back to disabled preserved movement and the pause screen.
+These checks verify the engine's buffer rotation. See the [DLSS test
+notes](dlss.md) for generation counts and pacing limitations.
+
 This path is disabled outside Quiver Lab. Remove the instance override with
 `quiver lab edit INSTANCE env.FIREFLY_FG_PROXY=` before other experiments.

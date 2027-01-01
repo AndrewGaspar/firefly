@@ -7,6 +7,8 @@ void beforeEvaluate();
 void beforePresent();
 // Call only as the engine enters its native reallocation path.
 void reconfigure(bool dlaa, int preset);
+// Part I only, after the engine has drained its rendering queues.
+bool freeLegacyResources();
 bool configuredDlaa();
 int configuredModel();
 // Successful Streamline options and application hints. The driver can

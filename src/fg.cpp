@@ -1,4 +1,5 @@
 #include "fg.h"
+#include "fg_metrics.h"
 
 #include "log.h"
 #include "graphics.h"
@@ -111,6 +112,7 @@ struct Frame {
     ComPtr<List> list;
     Texture depth, motion, real, generated[5];
     neural::Timer timer;
+    metrics::Patches patches;
     Camera camera{};
     UINT rw{}, rh{};
     UINT64 serial{};
@@ -131,6 +133,9 @@ struct Frame {
     }
 };
 
+std::atomic<bool> failed;
+std::atomic<UINT> pendingDrops, busyDrops, lockDrops;
+
 struct Generator {
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12Fence> fence;
@@ -142,13 +147,13 @@ struct Generator {
     Format previous{};
     UINT maximum{}, samples{};
     double totalMs{};
-    bool failed{}, fresh{}, reset = true;
+    UINT recording{}, gaps{};
+    bool fresh{}, reset = true;
     Clock::time_point last{};
-    Frame& frame() { return frames[serial % std::size(frames)]; }
+    Frame& frame() { return frames[recording % std::size(frames)]; }
 
     bool stop(const char* where) {
-        if (!failed) modLog("Firefly %s suspended at %s", label(), where);
-        failed = true;
+        if (!failed.exchange(true)) modLog("Firefly %s suspended at %s", label(), where);
         return false;
     }
     bool wait(UINT64 value) {
@@ -256,6 +261,20 @@ struct Generator {
         p.number("DLSSG.OutputInterpolatedSubrectHeight", previous.height);
     }
 
+    void sample(Frame& f, UINT count) {
+        if (!metrics::requested() || previous.width < 2 * metrics::Patches::width ||
+            previous.height < 2 * metrics::Patches::height || (realCount % 120 != 20 && realCount != 4) ||
+            !f.patches.prepare(device.Get(), previous.format, count)) return;
+        auto* list = f.list.Get();
+        for (UINT i = 0; i <= count; ++i) {
+            auto* image = i ? f.generated[i - 1].Get() : f.real.Get();
+            auto initial = i ? write : read;
+            transition(list, image, initial, source);
+            f.patches.sample(list, image, i);
+            transition(list, image, source, initial);
+        }
+    }
+
     void infer(Frame& f, ID3D12Resource* back, ID3D12CommandQueue* q) {
         if (!f.timer.init(device.Get(), q)) { stop("timestamp allocation"); return; }
         double ms = f.timer.milliseconds();
@@ -280,6 +299,7 @@ struct Generator {
             return;
         }
         f.timer.stop(list);
+        sample(f, 1);
         if (neuralMode() == 2) copyBack(list, output, write, back);
         if (!f.submit(q)) stop("inference submission");
         reset = false;
@@ -328,6 +348,7 @@ struct Generator {
                 return;
             }
         }
+        f.patches.report();
         if (!create(f, q, format)) return;
         auto now = Clock::now();
         auto period = now - last;
@@ -361,6 +382,7 @@ struct Generator {
                 return;
             }
         }
+        if (!reset) sample(f, count);
         for (UINT i = 0; !reset && i < count; ++i) {
             copyBack(list, f.generated[i].Get(), write, back.Get());
             if (!f.submit(q)) { stop("generated submission"); return; }
@@ -377,8 +399,8 @@ struct Generator {
         if (changed) copyBack(list, f.real.Get(), read, back.Get());
         if (!f.submit(q)) stop("real submission");
         if (realCount <= 3 || realCount % 300 == 0)
-            modLog("Firefly DLSS-G real=%llu generated=%llu count=%u reset=%d", realCount,
-                   extraCount, count, int(reset));
+            modLog("Firefly DLSS-G real=%llu generated=%llu count=%u reset=%d gaps=%u pending=%u busy=%u overlap=%u",
+                   realCount, extraCount, count, int(reset), gaps, pendingDrops.load(), busyDrops.load(), lockDrops.load());
         reset = interrupted;
     }
 
@@ -393,11 +415,12 @@ struct Generator {
         if (creation.object) api.destroy(std::exchange(creation.object, nullptr));
         auto native = device;
         *this = {};
+        failed = false;
         device = std::move(native);
     }
 };
 
-std::mutex mutex, tagsMutex;
+std::mutex presentMutex, captureMutex, tagsMutex;
 Tag guides[2];
 Camera latestView;
 UINT cameraViewport = UINT_MAX;
@@ -431,7 +454,7 @@ bool enabled() {
 
 void initialize(ID3D12CommandQueue* queue) {
     if (!lab() || !queue) return;
-    std::lock_guard lock(mutex);
+    std::scoped_lock lock(presentMutex, captureMutex);
     auto& g = generator();
     ComPtr<ID3D12Device> device;
     if (FAILED(queue->GetDevice(IID_PPV_ARGS(&device)))) return;
@@ -463,12 +486,13 @@ void capture(List* list, UINT viewport) {
         if (cameraViewport != viewport) return;
         view = latestView;
     }
-    // Never make the game worker wait for NGX or Present. During creation
-    // those calls can themselves depend on an outstanding render packet.
-    std::unique_lock lock(mutex, std::try_to_lock);
-    if (!lock) return;
+    // Recording must proceed while the previous frame's synthetic presents
+    // are still in flight. Only the slot handoff takes the capture lock.
+    std::unique_lock lock(captureMutex, std::try_to_lock);
+    if (!lock) { ++lockDrops; return; }
     auto& g = generator();
-    if (g.failed || g.fresh || !list || !depth.resource || !mv.resource ||
+    if (g.fresh) { ++pendingDrops; return; }
+    if (failed || !list || !depth.resource || !mv.resource ||
         depth.view != viewport || mv.view != viewport ||
         list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
     auto d = depth.resource->GetDesc(), m = mv.resource->GetDesc();
@@ -485,7 +509,7 @@ void capture(List* list, UINT viewport) {
         d.SampleDesc.Count != 1 || m.SampleDesc.Count != 1 || (mv.width && mv.width != width) ||
         (mv.height && mv.height != height) || view.paused == 1 || view.ortho == 1) return;
     Frame& f = g.frame();
-    if (f.serial && g.fence->GetCompletedValue() < f.serial) return;
+    if (f.serial && g.fence->GetCompletedValue() < f.serial) { ++busyDrops; return; }
     // The game's list may be a Streamline proxy. Create all private
     // resources and lists on the presenting queue's native device.
     if (!g.device) return;
@@ -519,7 +543,7 @@ void submitted(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* 
         UINT64 marker{};
         UINT size = sizeof marker;
         if (FAILED(lists[i]->GetPrivateData(captureKey, &size, &marker)) || marker != id) continue;
-        std::lock_guard lock(mutex);
+        std::lock_guard lock(captureMutex);
         if (awaiting == id) {
             submittedQueue = queue;
             awaiting = 0;
@@ -531,7 +555,7 @@ void submitted(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* 
 void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
              UINT flags, Present original, bool virtualBuffers) {
     if (!lab()) return;
-    std::lock_guard lock(mutex);
+    std::lock_guard lock(presentMutex);
     auto& g = generator();
     // Tagging/recording may overlap the previous frame's Present. Only
     // consume captures known to have reached the queue, even across toggles.
@@ -540,22 +564,33 @@ void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
         guides[0] = guides[1] = {};
         cameraViewport = UINT_MAX;
     }
-    if (!submittedQueue || !std::exchange(g.fresh, false)) { g.reset = true; return; }
-    Frame& f = g.frame();
-    if (queue == submittedQueue.Get() && original && !g.failed && enabled() && interval == 0 &&
+    Frame* rendering;
+    ComPtr<ID3D12CommandQueue> owner;
+    {
+        std::lock_guard handoff(captureMutex);
+        if (!submittedQueue || !std::exchange(g.fresh, false)) {
+            if (g.realCount && enabled()) ++g.gaps;
+            g.reset = true;
+            return;
+        }
+        owner = std::move(submittedQueue);
+        rendering = &g.frame();
+        ++g.recording;
+    }
+    Frame& f = *rendering;
+    if (queue == owner.Get() && original && !failed && enabled() && interval == 0 &&
         !(flags & ~UINT(DXGI_PRESENT_ALLOW_TEARING))) {
         UINT count = neuralMode() ? 0u : UINT(settings::get().mfg - 1);
         g.render(f, chain, queue, flags, original, count, virtualBuffers);
     } else {
         g.reset = true;
     }
-    g.finish(submittedQueue.Get(), f);
-    submittedQueue.Reset();
+    g.finish(owner.Get(), f);
 }
 
 void resize() {
     if (!lab()) return;
-    std::scoped_lock lock(mutex, tagsMutex);
+    std::scoped_lock lock(presentMutex, captureMutex, tagsMutex);
     guides[0] = guides[1] = {};
     cameraViewport = UINT_MAX;
     auto& g = generator();

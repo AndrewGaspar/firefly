@@ -42,6 +42,11 @@ bool oldSubmit(U, const void* o, U, U) {
     oldMode = static_cast<const LegacyOptions*>(o)->mode;
     return true;
 }
+unsigned releases;
+bool oldFree(U feature, U viewport) {
+    ++releases;
+    return feature == 0 && viewport == 0;
+}
 }
 
 int main(int argc, char**) {
@@ -143,4 +148,7 @@ int main(int argc, char**) {
     assert(configuredDlaa() != settings::config.dlaa && configuredModel() == 13);
     legacy.mode = 3;
     assert(old(0, &legacy, 5, 0) && oldMode == (expected == 6 ? 3u : 6u));
+    wrap("slFreeResources", reinterpret_cast<void*>(oldFree), true);
+    assert(freeLegacyResources() && releases == 1);
+    assert(freeLegacyResources() && releases == 1);
 }

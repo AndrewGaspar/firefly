@@ -52,6 +52,7 @@ static_assert(sizeof(FgOptions) == 112 && offsetof(FgState, maxGenerated) == 52)
 
 using LegacySettings = bool(*)(U, const void*, void*);
 using LegacySet = bool(*)(U, const void*, U, U);
+using LegacyFree = bool(*)(U, U);
 using GetFunction = int(*)(U, const char*, void**);
 using GetOptimal = int(*)(const Options*, Optimal*);
 using SetOptions = int(*)(const Viewport*, const Options*);
@@ -62,6 +63,8 @@ using Shutdown = int(*)();
 
 std::atomic<LegacySettings> queryLegacy;
 std::atomic<LegacySet> submitLegacy;
+std::atomic<LegacyFree> freeLegacy;
+std::atomic<U> legacyViewport{UINT32_MAX};
 std::atomic<GetFunction> lookup;
 std::atomic<GetOptimal> query;
 std::atomic<SetOptions> submit;
@@ -173,7 +176,19 @@ bool legacySet(U feature, const void* data, U frame, U viewport) {
     if (lastMode.exchange(options.mode) != options.mode)
         modLog("DLSS submit mode=%u output=%ux%u", options.mode, options.output.width, options.output.height);
     bool ok = submitLegacy(feature, &options, frame, viewport);
+    if (ok) legacyViewport = viewport;
     mode = ok ? options.mode : 0;
+    return ok;
+}
+
+bool releaseLegacy(U feature, U viewport) {
+    bool ok = freeLegacy(feature, viewport);
+    if (feature == superResolution)
+        modLog("DLSS slFreeResources viewport=%u ok=%d", viewport, int(ok));
+    if (feature == superResolution && ok && viewport == legacyViewport.load()) {
+        legacyViewport = UINT32_MAX;
+        mode = 0;
+    }
     return ok;
 }
 
@@ -360,6 +375,7 @@ void* wrap(const char* name, void* fn, bool legacy) {
     if (legacy) {
         if (!std::strcmp(name, "slGetFeatureSettings")) return bind(fn, queryLegacy, legacySettings);
         if (!std::strcmp(name, "slSetFeatureConstants")) return bind(fn, submitLegacy, legacySet);
+        if (!std::strcmp(name, "slFreeResources")) return bind(fn, freeLegacy, releaseLegacy);
     } else {
         if (!std::strcmp(name, "slGetFeatureFunction")) return bind(fn, lookup, getFunction);
         if (!std::strcmp(name, "slSetFeatureLoaded")) return bind(fn, loadFeature, setLoaded);
@@ -372,6 +388,23 @@ void reconfigure(bool dlaa, int preset) {
     if (preset && (preset < 10 || preset > 13)) return;
     selection() = (dlaa ? forceNative : 0u) | U(preset);
     modLog("DLSS engine reconfiguration dlaa=%d preset=%d", int(dlaa), preset);
+}
+
+bool freeLegacyResources() {
+    U viewport = legacyViewport.load();
+    if (viewport == UINT32_MAX) return true; // engine already released it
+#ifdef _WIN32
+    if (!freeLegacy.load()) {
+        auto module = GetModuleHandleW(L"sl.interposer.dll");
+        if (!module) return false;
+        auto fn = reinterpret_cast<void*>(GetProcAddress(module, "slFreeResources"));
+        if (!fn) return false;
+        freeLegacy = reinterpret_cast<LegacyFree>(fn);
+    }
+#endif
+    bool ok = freeLegacy.load() && releaseLegacy(superResolution, viewport);
+    modLog("DLSS release before reconfiguration viewport=%u ok=%d", viewport, int(ok));
+    return ok;
 }
 bool configuredDlaa() { return (selection().load() & forceNative) != 0; }
 int configuredModel() { return int(selection().load() & 255); }

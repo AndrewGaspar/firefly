@@ -27,9 +27,11 @@ The [NVIDIA SDK](https://github.com/NVIDIA/DLSS/blob/v310.9.16/include/nvsdk_ngx
 
 Part I includes FSR 3.1 frame generation. Its original Streamline installation lacks DLSS-G. The optional build has a separate experimental D3D12 path via the game's NGX session. **This experiment is restricted to Quiver Lab.** An early RTX 5090 test stalled after NGX successfully created the frame generation feature. Desktop launches ignore the experimental INI key.
 
-To exercise this path in a disposable lab, disable stereo, HDR, VSync and the game's own frame generation. Enable fixed-quality DLSS and set `mfg=4` under `[dlss]` in `firefly.ini`. Set it back to 0 to disable the experiment.
+For a disposable lab run, disable stereo, HDR, VSync and the game's own frame generation. Enable fixed-quality DLSS. Start with `FIREFLY_FG_PROXY=1` in the environment and change `mfg=2` under `[dlss]` in `firefly.ini` during gameplay. Set it back to 0 to suspend generation. The game uses a three-buffer rotation even when additional frames advance the physical swapchain. The proxy keeps those indices independent. Without the proxy, the experiment can add only a complete rotation, equivalent to a 4× request.
 
-The implementation copies the tagged depth and motion vectors at DLSS evaluation. It saves the real image and requests intermediate frames from NGX at presentation time. It needs regular Present calls with interval zero. The game queries the current back buffer during startup and appears to track its own index during play. With three buffers, three extra presents make a full rotation and preserve the index the game expects. Menus without new DLSS inputs pass through. There is no separate HUD layer or dedicated pacing thread yet. Check `Firefly DLSS-G` log lines for capability, creation, evaluation and actual extra Present counts.
+The implementation copies the tagged depth and motion vectors at DLSS evaluation and checks that the command list reached the presenting queue. It saves the real image and requests intermediate frames from NGX at presentation time. Menus without new DLSS inputs pass through. It needs regular Present calls with interval zero. There is no separate HUD layer or dedicated pacing thread. Check `Firefly DLSS-G` log lines for capability, creation, evaluation and successful extra Present counts.
+
+In a later 1080p lab run using the presenting queue's device and the virtual buffers, NGX reported support for up to five generated images per real frame. Live 2× produced 1,495 successful extra presents over the first 1,500 evaluated frames. A stable 300-frame interval at 3× produced 600 extra presents. Requests through 6× were accepted, but the 4× through 6× tests missed frames when guide capture overlapped presentation. These counters record calls accepted by DXGI. They cannot establish screen cadence or interpolation quality.
 
 ## Testing and remaining work
 
@@ -37,4 +39,9 @@ On an RTX 5090 with the optional runtimes, Firefly logged mode 6, input, depth a
 
 Run `tests/dlss` with a local C++20 compiler. The tests use stub Streamline functions and check the two API generations, stock and optional runtimes, disabled paths, live restoration of game values and frame count limits. They do not exercise the GPU.
 
+## DLSS 5 lab experiment
+
 DLSS 5 neural rendering is a separate feature. [NVIDIA's public SDK releases](https://github.com/NVIDIA/DLSS/releases) do not include it. The [Pharos experiment](https://github.com/AndrewGaspar/ac-dlss/blob/main/docs/DLSS5.md) used a separate, locally supplied runtime. Neither mod distributes a neural rendering library.
+
+
+The RTX 5090 lab reported `DLSSNR.Available=1` in Part I when the owner supplied the feature library privately. Firefly borrows the game's NGX session and never supplies its own application ID. With the optional build, stereo, built-in frame generation, HDR and VSync off and `mfg=0`, `FIREFLY_DLSSNR=1` measures offscreen inference via GPU timestamps. Mode 2 allows the output to reach the back buffer. The experiment processes the full SDR image including any HUD and menus.
