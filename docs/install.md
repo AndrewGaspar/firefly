@@ -93,7 +93,7 @@ quiver mods steam:1888930 options set firefly dlss.dlaa= dlss.model= --profile "
 
 ## Add a separate Stereo MFG profile
 
-Version 0.6.0 with the [updated NVIDIA runtimes](build.md#optional-nvidia-runtime-overrides) can generate extra frames between completed camera pairs. These examples target a 165 Hz display and a GPU supporting 4×. Use DLSS in the game, with in-game frame generation and HDR off. The profile turns VSync off for this launch without changing the game's saved VSync setting.
+Version 0.6.0 with the [updated NVIDIA runtimes](build.md#optional-nvidia-runtime-overrides) can generate extra frames between completed camera pairs. These examples target a 165 Hz display and an RTX 5090. Use DLSS in the game, with in-game frame generation and HDR off. The profile turns VSync off for this launch without changing the game's saved VSync setting. The examples set motion blur and film grain to zero in the mod. Choose **Game setting** for either control to restore your preference.
 
 Start with a working Stereo profile containing only the corresponding mod. These commands copy its display selection, stereo controls and other profile settings. The copy shares in-game settings and saves. It has its own version pin and Quiver overrides. The original profile and Steam selection stay unchanged. Skip the first command if the specified version is already installed.
 
@@ -102,7 +102,7 @@ Start with a working Stereo profile containing only the corresponding mod. These
 ```sh
 quiver mods steam:1888930 version add firefly build-latest/firefly/package --label 0.6.0 --no-update
 quiver profiles steam:1888930 create "Firefly Stereo MFG" --from "Firefly Stereo" --shared-settings --mods firefly@0.6.0
-quiver mods steam:1888930 options set firefly dlss.prepare_mfg=true dlss.mfg_hz=165 --profile "Firefly Stereo MFG" --no-live
+quiver mods steam:1888930 options set firefly dlss.prepare_mfg=true dlss.mfg_hz=165 graphics.film_grain=0 graphics.motion_blur=0 --profile "Firefly Stereo MFG" --no-live
 quiver tweaks set steam:1888930 sync.vsync=off dlss.sr.scale=dlaa dlss.sr.model=K dlss.fg.frames=4x --profile "Firefly Stereo MFG" --all-displays
 quiver tweaks plan steam:1888930 --profile "Firefly Stereo MFG"
 ```
@@ -112,8 +112,8 @@ quiver tweaks plan steam:1888930 --profile "Firefly Stereo MFG"
 ```sh
 quiver mods steam:2531310 version add jackson build-sl214/jackson/package --label 0.6.0 --no-update
 quiver profiles steam:2531310 create "Jackson Stereo MFG" --from "Jackson Stereo" --shared-settings --mods jackson@0.6.0
-quiver mods steam:2531310 options set jackson dlss.prepare_mfg=true dlss.mfg_hz=165 --profile "Jackson Stereo MFG" --no-live
-quiver tweaks set steam:2531310 sync.vsync=off dlss.sr.scale=dlaa dlss.sr.model=M dlss.fg.frames=4x --profile "Jackson Stereo MFG" --all-displays
+quiver mods steam:2531310 options set jackson dlss.prepare_mfg=true dlss.mfg_hz=165 graphics.film_grain=0 graphics.motion_blur=0 --profile "Jackson Stereo MFG" --no-live
+quiver tweaks set steam:2531310 sync.vsync=off dlss.sr.scale=dlaa dlss.sr.model=K dlss.fg.frames=3x --profile "Jackson Stereo MFG" --all-displays
 quiver tweaks plan steam:2531310 --profile "Jackson Stereo MFG"
 ```
 

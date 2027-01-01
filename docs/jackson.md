@@ -287,6 +287,56 @@ measured duration in both samples. With preset K, a separate panning
 capture showed the three intermediate views progressing in order
 in both eyes. A live switch to mono and back restored paired 4× output.
 
+### 0.6.0 release candidate
+
+We used commit `dc2a363` with the updated DLSS and Streamline libraries.
+The tested Jackson `dxgi.dll` SHA-256 was
+`2cb6b9e0876410e4984c4f0fd8fdec681b6139874491a994e77909b2dabd85ed`.
+The game used its 60 fps dynamic target and VSync with the same Quiver
+override as above. We used DLAA K and disabled motion blur and film
+grain in the mod.
+
+At 4K in Patrol, we held the same view at the stream and changed
+generation from 4× to 3×. Each sample covered 14 seconds of Vulkan
+presentations with a 165 Hz cap. The SDK confirmed both multipliers.
+
+| Multiplier | New pairs/s | Output frames/s | p99 interval |
+| --- | ---: | ---: | ---: |
+| 4× | 27.81 | 111.25 | 10.54 ms |
+| 3× | 36.68 | 110.05 | 10.34 ms |
+
+**3×** kept approximately the same output rate and produced 32% more
+new pairs each second. A separate 12-second sample at 4× during the
+title sequence reached 164.91 presentations/s.
+
+While 3× was active, applying 2560×1440 in Display settings changed
+DLSS depth and generation inputs to 2560×1440. Letting the confirmation
+timer expire restored 3840×2160 and paired gameplay continued at 3×.
+Jackson recreated virtual buffers both times. The fullscreen output
+stayed 3840×2160 throughout, so this check did not exercise a change
+of swapchain dimensions.
+
+### Chapter change and live scaling
+
+The same candidate ran at 4K in **Seattle Day 2**. We loaded
+a completed backup in the lab, selected the first Seattle Day 2
+chapter, watched part of the opening cinematic and skipped to gameplay
+in the theater. Generation paused while the game compiled shaders
+and resumed automatically.
+
+In the same stationary theater view, uncapped 4× averaged 172.79
+presentations/s over 16 seconds. Switching live to 3× gave 139.82
+presentations/s over the next 16-second sample. The corresponding
+rates of new pairs were about 43.2 and 46.6 per second. The indoor
+scene was lighter than Patrol.
+
+With generation at 2×, we then changed the game to fixed DLSS
+Quality and switched Jackson from DLAA to 75% and back. The depth
+and generation inputs changed to 2880×1624, then 3840×2160.
+Jackson recreated both eyes' generation features on each change
+and resumed generating on the second pair. Quiver reported DLAA K
+and 2.0× again after the switch.
+
 ### Native mono generation
 
 For mono gameplay, enable **Options → Display → Frame Generation →

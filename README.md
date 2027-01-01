@@ -11,7 +11,17 @@ Two experimental [Quiver](https://github.com/AndrewGaspar/quiver) mods for the S
 
 **Stereo uses two independently rendered cameras.** The game draws a left and a right view of the same simulation step. The mod packs those views into one half side-by-side frame. Select **Independent cameras** under [Stereo method](docs/settings.md#stereo-method). The older 0.3 and 0.4 releases use depth reprojection only.
 
-**For 4K half-SBS with DLAA and Multi Frame Generation**, use the [Stereo MFG profile instructions](docs/install.md#add-a-separate-stereo-mfg-profile) for 0.6.0. Use the updated NVIDIA libraries, select DLSS in the game and turn off the game's own frame generation. In Quiver, enable independent cameras and frame generation preparation, then relaunch. Check **Eye pair** for split DLSS history and **Presents per frame/pair** for the measured multiplier. Preparation is opt-in.
+**For 4K half-SBS with DLAA and Multi Frame Generation**, follow the [Stereo MFG profile instructions](docs/install.md#add-a-separate-stereo-mfg-profile) for [0.6.0](https://github.com/AndrewGaspar/firefly/tree/v0.6.0). Use the updated NVIDIA libraries, select DLSS in the game and turn off the game's own frame generation. In Quiver, enable independent cameras and frame generation preparation, then relaunch. Check **Eye pair** for split DLSS history and **Presents per frame/pair** for the measured multiplier.
+
+For a 165 Hz display, try these settings with DLAA preset K, separation 0.006 and convergence 3. These are sample averages from an RTX 5090 under Proton. Each generated frame is a complete stereo pair. The game samples new input at the lower, rendered rate.
+
+| Profile | Scene | Multiplier | Rendered pairs/s | Presented pairs/s |
+| --- | --- | ---: | ---: | ---: |
+| Firefly Stereo MFG | Hometown | 4× | 31.8 | 127.1 |
+| Firefly Stereo MFG | Bill's Town | 4× | 32.2 | 128.7 |
+| Jackson Stereo MFG | Patrol | 3× | 36.7 | 110.1 |
+
+In [Patrol](docs/jackson.md), 4× produced 111.3 presentations per second but only 27.8 rendered pairs per second. At 3×, we got nearly the same displayed rate and more frequent game updates.
 
 For stereo without generation, [version 0.5.0](https://github.com/AndrewGaspar/firefly/tree/v0.5.0) also supports DLAA and DLSS Super Resolution with independent cameras. We measured about 54 rendered pairs per second on Quality M in [Hometown](docs/firefly.md#4k-gameplay-on-050) and 36 on DLAA M in [Patrol](docs/jackson.md#4k-camera-performance) on a 4K RTX 5090 setup.
 
@@ -23,7 +33,7 @@ For the first stereo test, select DLSS Quality in the game and turn off frame ge
 
 If Part II exits with `DXGI_ERROR_DEVICE_REMOVED` on an RTX 5090 under Proton, see the [startup workaround and test configuration](docs/jackson.md#part-ii-startup-on-rtx-5090).
 
-In Part I, try **Film grain** and **Motion blur quality** at zero for better agreement between moving views. Choose the game setting in Quiver to undo each override.
+Try **Film grain** and **Motion blur quality** at zero for better agreement between moving views. Choose the game setting in Quiver to undo each override.
 
 In Part I, change models at the title screen or in ordinary gameplay. The first model switch can take several seconds. During a paused cinematic, rebuilding the render buffers can leave text at scene depth until the next scene begins.
 
@@ -42,7 +52,7 @@ Both games ran with 3840×2160 half side-by-side output on an RTX 5090 under Pro
 
 For **0.5.0**, use a mono profile for frame generation. Both mods suspend NVIDIA frame generation in stereo on that version. In Part I, turn off VSync and the game's own frame generation before using the mod's multiplier.
 
-With preparation, 0.6.0 runs DLSS-G separately for each eye and packs the matching generated views. The generated images include the interface, so check text and reticles during fast pans. See the [live controls](docs/settings.md) and [validation plan](docs/stereo-test-plan.md).
+With preparation, 0.6.0 runs DLSS-G separately for each eye and packs the matching generated views. The generated images include the interface, so check text and reticles during fast pans. Some animated objects can have incomplete right-eye motion vectors even when both views show the movement. This can cause local ghosting. See the [camera notes](docs/native-stereo.md) and [validation plan](docs/stereo-test-plan.md).
 
 Quiver Tweaks can supply the DLSS model, quality mode and frame multiplier on supported builds. To change the quality mode, turn off **Force DLAA** first. The 5× and 6× multipliers are experimental. At a 165 Hz output cap, 6× leaves the game about 27.5 real frames per second for input and simulation.
 
