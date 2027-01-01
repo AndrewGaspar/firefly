@@ -45,6 +45,41 @@ or verify the desktop launch.
 
 ## Stereo validation
 
+### Separate game cameras
+
+On the build above, the engine advances a ten-clock array at the
+start of each frame. Jackson pairs consecutive frames, applies a
+parallel camera offset and lens shift to each, and defers the second
+frame's clock deltas to the next pair. The scene record contains both
+the game and secondary clock snapshots. A failed clock check cancels
+the pair. Two NGX handles retain separate DLSS histories.
+
+In a 4K development run of **Jackson → Patrol** with the game's
+Streamline, DLAA preset K and DLSS 310.9.16, the
+[trace check](../tests/pair_trace.py) passed for 1,138 consecutive
+gameplay pairs including movement on horseback. All 2,276 GPU markers
+matched the expected eye. Both clocks agreed within each pair, the
+right-eye deltas were zero, and the simulation counter advanced only
+after the left-eye step. There were no DLSS resets in that interval.
+
+At separation 0.020 and convergence 3, the median disparity near
+Ellie was −8 packed pixels and distant trees measured −34 pixels.
+Farther down the trail, changing separation live from 0.006 to 0.012
+changed the scene's median disparity from −8.05 to −16.39 pixels.
+Both captures had 1 pixel of 95th-percentile absolute vertical error.
+The Photo Mode control glyph stayed aligned at both separations.
+A [locked Photo Mode comparison](stereo-test-plan.md#background-detail-at-a-wider-baseline)
+also found background detail in one eye that was hidden in the center
+view. A physical display still needs a comfort check.
+
+A second 4K run forced zero separation in the camera test build while
+keeping both renders active. The [image check](../tests/pair_views.py)
+returned 0 pixels of 95th-percentile horizontal and vertical disparity
+in Patrol. The zero-baseline trace passed for 341 consecutive gameplay
+pairs with 682 matching GPU markers.
+
+### Earlier depth-based path
+
 Jackson commit `5c67e2e` with the optional NVIDIA 310.9.16 runtimes
 started in half side-by-side mode and reached horseback gameplay in
 **Jackson → Patrol**. This test used the same 4K lab configuration with

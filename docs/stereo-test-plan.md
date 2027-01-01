@@ -64,6 +64,28 @@ python3 tests/disparity.py stereo.png --hud-crop 1220 1165 65 88
 
 The independent camera masks matched pixel for pixel. In the silhouette crop the default and wider captures produced candidate patches on three left-eye rows and four right-eye rows. The legacy control also produced candidates on one left-eye row and four right-eye rows. The gap is too narrow here to establish independent scene rendering from these patches alone. Use a wider baseline, the per-eye trace and the [single-camera pulse test](../research/pairs/README.md) for additional evidence.
 
+## Background detail at a wider baseline
+
+In a second 4K Patrol photo-mode run we used 0.020 and 0.040 to make the strip behind the character's head easier to inspect. At fixed convergence a static background point's horizontal shift from the original view to the doubled baseline should equal its shift from the center to the original view. The logged positive and negative samples below are measurements of that specific scene.
+
+```sh
+python3 tests/pair_views.py mid.png --wide wide.png --center mono.png --radius 60 --roi 730 650 190 225
+python3 tests/occlusion_patch.py mid.png wide.png mono.png --eye right --box 873 682 8 34 --shift 16 --depth depth-mid.png --depth-wide depth-wide.png
+```
+
+The first command found a candidate at packed right-eye coordinates (875, 693) with a +16 px shift into the wider view. The second compares an 8×34 strip around that location against its continuation in the wider right eye. It uses Pillow 8-bit luminance, halving the mono image width with a box filter. Error is the mean absolute difference from the reference. The last column measures texture across the strip using mean absolute differences between adjacent columns.
+
+| Capture | X | Error (0–255) | Horizontal difference (0–255) |
+| --- | ---: | ---: | ---: |
+| Center | 857 | 50.772 | 6.155 |
+| Opposite eye | 841 | 53.037 | 5.181 |
+| Independent right eye | 873 | 3.982 | 8.357 |
+| Wider right eye, reference | 889 | 0 | 8.155 |
+| Legacy right eye | 873 | 18.971 | 2.664 |
+| Wider legacy right eye | 889 | 19.309 | 2.643 |
+
+Hair covered this location in the center view. Both independent right-eye views exposed matching rock detail. The two legacy views showed horizontal streaks with less variation between columns. This spot check supports disocclusion at this edge. It gives no assurance about other objects or screen-space effects. Repeat the controls in new scenes and pair them with the camera and GPU traces.
+
 ## Moving zero-baseline control
 
 Launch another Lab run with `env.QUIVER_PAIR_ZERO=1` **and** `env.QUIVER_PAIR_TRACE=1`. Keep stereo enabled with positive separation. This lab override forces two renders at the same viewpoint. A normal zero on the separation slider can select mono and invalidate the control.

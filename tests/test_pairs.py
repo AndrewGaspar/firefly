@@ -5,6 +5,7 @@ import unittest
 
 import numpy as np
 
+import occlusion_patch
 import pair_trace
 import pair_views
 
@@ -96,6 +97,18 @@ class Views(unittest.TestCase):
         self.assertFalse(report["ok"], report)
         self.assertEqual(report["exposed"]["left"]["candidates"], 0)
         self.assertEqual(report["exposed"]["right"]["candidates"], 0)
+
+    def test_background_patch(self):
+        eyes = (self.view(1), self.view(-1))
+        wide = (self.view(2), self.view(-2))
+        center = self.view(0)
+        self.back[:, 90:210] = self.back[:, 89:90]
+        legacy = (self.view(1), self.view(-1))
+        report = occlusion_patch.compare(eyes, wide, center, 0, (90, 20, 7, 60), -4, legacy)
+        self.assertEqual(report["camera"]["mae_to_wide"], 0)
+        for name in ("center", "opposite", "depth"):
+            self.assertGreater(report[name]["mae_to_wide"], 20)
+        self.assertEqual(report["depth"]["mean_abs_horizontal_difference"], 0)
 
     def test_duplicate_and_flat_shift(self):
         for dx in (0, 5):
