@@ -41,7 +41,8 @@ class Trace(unittest.TestCase):
         # Pair 4 has different input dimensions between eyes. All repeats
         # must still show frames 6 and 7 from the previous completed pair.
         for held in (0, 1):
-            lines = ["pair-size-change frame=9 pair=4"]
+            lines = ["stereo: camera frame=0 pair=0 action=flat"] * 2
+            lines.append("pair-size-change frame=9 pair=4")
             for line in trace():
                 if "stereo: camera serial=9 " in line:
                     line = line.replace("action=pair", "action=repeat")

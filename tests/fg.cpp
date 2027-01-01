@@ -27,6 +27,45 @@ bool packGenerated(ID3D12GraphicsCommandList*, ID3D12Resource*, ID3D12Resource*,
 }
 
 namespace fg {
+// Only the completion value is meaningful. The ring must never treat a
+// device removal sentinel as proof that all submissions have retired.
+struct FakeFence final : ID3D12Fence {
+    UINT64 done{};
+    UINT64 STDMETHODCALLTYPE GetCompletedValue() override { return done; }
+    ULONG STDMETHODCALLTYPE AddRef() override { return 2; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetName(LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetDevice(REFIID, void**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetEventOnCompletion(UINT64, HANDLE) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Signal(UINT64) override { return E_NOTIMPL; }
+};
+
+void checkRetirement() {
+    FakeFence fence;
+    Generator ring;
+    ring.fence = &fence;
+    for (auto& f : ring.frames) f.serial = 12;
+    ring.outputsInUse = true;
+    fence.done = 11;
+    assert(!ring.reserve() && !failed);
+    ring.trimIdle();
+    assert(ring.outputsInUse);
+    fence.done = 12;
+    ring.frames[0].id = 1;
+    ring.trimIdle();
+    assert(ring.outputsInUse && ring.reserve() == &ring.frames[1]);
+    ring.frames[0].id = 0;
+    ring.trimIdle();
+    assert(!ring.outputsInUse && ring.reserve() == &ring.frames[0]);
+    fence.done = UINT64_MAX;
+    assert(!ring.reserve() && failed);
+    failed = false;
+}
+
 void check(const std::string_view scenario) {
     const bool laboratory = scenario == "lab" || scenario == "probe";
     for (auto name : {L"QUIVER_LAB", L"QUIVER_LAB_RUN_DIR", L"FIREFLY_FG_PROXY",
@@ -61,6 +100,7 @@ void check(const std::string_view scenario) {
         present(nullptr, nullptr, interval, flags, nullptr, virtualized);
     };
     if (expectProxy) {
+        checkRetirement();
         limit = 4;
         step(0, DXGI_PRESENT_ALLOW_TEARING);
         assert(prepared() && enabled() && sdrOutput() && maxMultiplier() == 4);

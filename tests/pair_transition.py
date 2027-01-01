@@ -18,6 +18,9 @@ def check(lines, held=False):
         if "pair" not in fields:
             continue
         pair = int(fields["pair"])
+        # Boot screens and mono output have no assigned camera frame.
+        if kind == "stereo: camera" and pair == 0:
+            continue
         if kind.startswith("MFG"):
             fg.add(pair)
             continue

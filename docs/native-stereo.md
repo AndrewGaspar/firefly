@@ -112,9 +112,22 @@ The original pair implementation retained one out of every two native
 Halton samples. That fixes the leading binary digit of the horizontal
 sample. In the 4K title controls the mean horizontal jitter was about
 −0.25 pixels. The stored previous jitter also belonged to the skipped
-sample, leaving a motion vector on static geometry. A valid correction
-must preserve the off-axis component of the unjittered camera and carry
-the previous jitter from the same eye as the previous matrices.
+sample, leaving a motion vector on static geometry. Both mods now drop
+that fixed binary digit, keep the vertical phase and use the previous
+sample from the same eye as the previous matrices. The off-axis part
+of the unjittered projection stays unchanged. Only independent camera
+renders use this correction.
+
+In Part I the 4K title test used DLAA K and 2× generation. Eight marked
+real pairs per run showed mean edge variation falling from 5.70 to 3.75
+luma levels on the left and 5.60 to 3.74 on the right. Mean horizontal
+contrast increased from 2.66 to 3.16 and 2.72 to 3.24 respectively.
+In the corrected run 558 stationary pairs had zero inter-eye jitter
+skew. The median sampled motion fell from 0.833 to 0.0014 pixels.
+In Part II the corrected title run also had zero skew over 1,765
+pairs, with median sampled motion of 0.0011 pixels. The Part II runs
+used different film grain and motion blur settings, so the image
+measurements are not directly comparable.
 
 To check a fixed-size interval of a private lab run, enable
 `QUIVER_PAIR_TRACE=1` and use [the jitter checker](../research/pairs/jitter.py).

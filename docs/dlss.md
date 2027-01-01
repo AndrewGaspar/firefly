@@ -1,13 +1,13 @@
 # DLSS controls
 
-Choose a fixed DLSS quality mode in the game. The overrides modify an existing DLSS session and leave other upscalers alone. Quiver Tweaks can supply a render resolution, model and frame generation multiplier when the installed variant advertises support. Check for driver-level overrides before comparing models.
+Enable DLSS in the game. Choose a fixed quality for custom percentages. Jackson also supports [explicit DLAA with a dynamic target](#live-model-and-resolution-changes). The overrides modify an existing DLSS session and leave other upscalers alone. Quiver Tweaks can supply a render resolution, model and frame generation multiplier when the installed variant advertises support. Check for driver-level overrides before comparing models.
 
 | Quiver control | Firefly | Jackson |
 | --- | --- | --- |
 | DLSS render resolution | Live on supported game builds | Live on supported game builds |
 | Force DLAA | Requires the updated DLSS runtime | Live with DLSS active |
 | DLSS model | Live with the optional runtime | Live with DLSS active |
-| Frame generation multiplier | Live 2–6× after optional startup preparation | Live 2–6× after startup preparation, or native 2–4× to 6× depending on Streamline |
+| Frame generation multiplier | Live 2–6× after optional startup preparation | Live 2–6× after startup preparation. Native mono supports up to 4× or 6× depending on Streamline. |
 | Frame generation cap | Live while prepared | Live while prepared |
 | DLSS 5 neural rendering | Live in the private build | Live in the private build |
 
@@ -29,13 +29,13 @@ The inspected Steam builds contain Streamline 1.4.7 and DLSS 3.1.2 in Part I, St
 
 In the optional builds, **Recommended** (`model=1`) follows [NVIDIA's per-mode guidance](https://www.nvidia.com/en-us/geforce/news/nvidia-app-dlss-4-5-dynamic-multi-frame-generation-available-now/). It requests K for DLAA, Quality and Balanced, M for Performance and L for Ultra Performance. A fixed preset applies to all modes. The [NVIDIA SDK](https://github.com/NVIDIA/DLSS/blob/v310.9.16/include/nvsdk_ngx_defs.h) notes that J trades less ghosting in some scenes for more flicker. Selecting **Game setting** restores the application's requests.
 
-For Jackson with a compatible GPU, `scripts/build --latest-dlss --streamline jackson` stages the six matching production plugins from [Streamline 2.14.16](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16). These unlock the runtime's higher frame generation limit on the RTX 5090. The script verifies the SDK archive and each DLL. See the [build instructions](build.md) for the isolated output path.
+For Jackson with a compatible GPU, `scripts/build --latest-dlss --streamline jackson` stages the six matching production plugins from [Streamline 2.14.16](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16). These raise the native mono limit from 4× to 6× on the RTX 5090. Prepared generation uses NGX directly and supports 6× with either Streamline version when the driver reports five generated frames. The script verifies the SDK archive and each DLL. See the [build instructions](build.md) for the isolated output path.
 
 ## Setting up frame generation
 
 ### Independent cameras in both games
 
-1. Install the `--latest-dlss` build. Disable in-game frame generation, dynamic resolution, VSync and HDR. Choose a fixed DLSS quality level. Check VSync again after restarting the game. If the game restores VSync, set `sync.vsync=off` explicitly in [Quiver Tweaks](settings.md#frame-generation-with-independent-cameras). With generation prepared, the mod honors this override on compatible SDR full-frame interval-one presents and leaves tearing flags unchanged.
+1. Install the `--latest-dlss` build. Disable in-game frame generation and HDR. Use a fixed DLSS quality level or select explicit DLAA in Jackson. Turn VSync off in the game or [set Vertical sync to Off in Quiver Tweaks](settings.md#turn-off-vsync-in-just-one-profile).
 2. Turn on **Prepare DLSS frame generation** in Quiver and restart. The corresponding INI key is `prepare_mfg=1` under `[dlss]`. Preparation reserves extra buffers.
 3. Enable **Half side-by-side 3D** and **Independent cameras**. For native-resolution anti-aliasing, select **Force DLAA** or choose **DLAA** under **DLSS render resolution**.
 4. Start at **2×** and check **Presents per frame/pair** during gameplay. Four presentations per pair at 4× consist of three interpolated stereo images and one fully rendered pair. **Off** and **Game setting** both stop direct generation. Clear the preparation option and restart to release the buffers.
@@ -59,7 +59,7 @@ If Streamline rejects a request to disable DLSS frame generation or reports unfa
 
 Choose **DLSS render resolution** to request Quality, Balanced, Performance, Ultra Performance or DLAA. **Game setting** passes through the game's mode. **Force DLAA** takes priority over this selection for compatibility with existing profiles. Turn it off to use a different resolution or let Quiver Tweaks supply the scaling mode.
 
-In Jackson, an explicit **DLAA** selection also works with the game's dynamic scaling target. When Streamline confirms native size as both the ideal and maximum, Jackson sets the minimum to match. In a 4K Patrol run with a 60 fps dynamic target, the reported minimum rose from 3802×2138 to 3840×2160. Both eye features kept 3840×2160 guides. **Game setting** preserves the original dynamic range.
+In Jackson, an explicit **DLAA** selection also works with the game's dynamic scaling target. When Streamline confirms native size as both the ideal and maximum, Jackson sets the minimum to match. In a 4K Patrol run with a 60 fps dynamic target, the reported minimum rose from 3802×2138 to 3840×2160. Both eye features kept 3840×2160 guides with stereo generation active. **Game setting** preserves the original dynamic range.
 
 For a custom percentage, turn off in-game frame generation and dynamic resolution and choose a fixed DLSS quality. The mod waits for live DLSS input and checks both dimensions against the runtime's minimum and maximum. A saved percentage may take a moment to apply after launch. Prepared generation pauses while the game rebuilds and until the actual guide size matches the confirmed request. Firefly switched from 4K DLAA to 75% (2880×1624 input) and back with 2× stereo generation active. Return to a named mode before enabling Jackson’s in-game generation.
 
@@ -67,7 +67,7 @@ For a custom percentage, turn off in-game frame generation and dynamic resolutio
 * **33%** uses Ultra Performance's exact one-third size. The tested runtimes report no supported mode in the gap from 34% through 49%.
 * **100%** requests native DLAA where available. Part I's original DLSS 3.1.2 library returned no valid size for DLAA. Stock Firefly can instead request Quality at 100% if the runtime allows native dimensions. Choose the updated runtime for an explicit DLAA request.
 
-DLAA requests Streamline mode 6 for both optimal render size and evaluation. A change to render size requires buffer reallocation. Check the mod log for matching input and output sizes and confirm the tagged depth extent during gameplay.
+Explicit DLAA requests Streamline mode 6 for both optimal render size and evaluation. A change to render size requires buffer reallocation. Check the mod log for matching input and output sizes and confirm the tagged depth extent during gameplay.
 
 Turn off in-game frame generation before live resolution changes. Jackson switched from 4K DLAA to Balanced and back with the original Streamline 2.7.2. We also tested [switching between DLAA and fixed DLSS Quality](jackson.md#live-dlaa-and-sound-checks) during gameplay with Streamline 2.14.16.
 
@@ -87,6 +87,8 @@ During a 4× Patrol movement sample, the mean absolute RGB difference from the r
 
 At 3840×2160, Firefly's DLSS evaluation received depth buffers measuring 2880×1624 at 75%, 2112×1192 at 55%, 1280×720 at 33% and 3840×2160 at 100%. Returning to the game's Quality setting restored 2560×1440. In Quiver Lab, compare `DLSS custom scale` in the mod log with `DLSS evaluated depth` after each change. The size recorded at NGX creation can differ from the size used each frame.
 
+### Earlier mono tests
+
 Both games confirmed DLAA at 3840×2160 with the optional runtimes. Firefly created Super Sampling with hint K. Jackson's NGX log confirmed changes between M and K. Quiver recorded these ratios during 4K Patrol gameplay on an RTX 5090 with DLAA and stereo off.
 
 | Jackson Streamline | 2× | 3× | 4× | 5× | 6× | Game setting restored |
@@ -98,13 +100,13 @@ At 1080p, Firefly produced 1,495 successful extra presents over 1,500 evaluated 
 
 In a separate 3840×2160 Firefly run, the RTX 5090 used 2560×1440 DLSS Quality inputs and a 165 Hz cap. Stable gameplay windows measured 164.9–165.0 calls per second at 2×, 165.0 at 3×, 164.7–165.0 at 4×, 161.1–164.8 at 5× and 160.3–162.4 at 6×. The cap is an upper bound. Some title-screen windows at 2× fell to 110 calls per second. With generation off, live Performance, Balanced, Quality and Ultra Performance changes requested input sizes of 1920×1080, 2227×1253, 2560×1440 and 1280×720.
 
-In the lab, set `FIREFLY_FG_METRICS=1` for timing and patch differences. `FIREFLY_FG_VSYNC=1` tests interval-one presents with flags zero and bypasses the software cap. Run `tests/dlss` for host-side checks of the two API generations, model restoration, stereo suppression, feature unload and multiplier guardrails.
+In the lab, set `FIREFLY_FG_METRICS=1` for timing and patch differences. `FIREFLY_FG_VSYNC=1` tests interval-one presents with flags zero and bypasses the software cap. Run `tests/dlss` for host-side checks of the two API generations, model restoration, suppression of native mono generation in stereo, feature unload and multiplier guardrails.
 
 ## DLSS 5 lab experiment
 
 [NVIDIA's public SDK releases](https://github.com/NVIDIA/DLSS/releases) omit neural rendering. Like the [Pharos experiment](https://github.com/AndrewGaspar/ac-dlss/blob/main/docs/DLSS5.md), this path uses an owner-supplied runtime. Neither mod downloads or distributes it. See [private build instructions](build.md#private-neural-rendering-builds).
 
-Use the private variant with fixed-quality DLSS and stereo, frame generation preparation, in-game frame generation, HDR and VSync off. The `dlss.neural` control is off by default. Both games support live activation with the private `--latest-dlss --neural` build. Jackson can also use `--streamline`. The mods borrow the game's NGX session and use its existing application identity. The experiment processes the full SDR image, including any HUD and menus.
+Use a private mono profile and choose fixed-quality DLSS. Turn off frame generation preparation, in-game frame generation, HDR and VSync. The `dlss.neural` control is off by default. Both games support live activation with the private `--latest-dlss --neural` build. Jackson can also use `--streamline`. The mods borrow the game's NGX session and use its existing application identity. The experiment processes the full SDR image, including any HUD and menus.
 
 At 4K, Firefly switched neural rendering on, off and back on with DLSS Quality. The RTX 5090 averaged 9.174 ms per neural rendering pass over 600 samples. Enabling stereo suspended the effect. During 4K Patrol gameplay, Jackson switched neural rendering on and back off with DLAA and preset M active. The RTX 5090 averaged 8.799 ms over 240 samples with Streamline 2.7.2 and 9.315 ms over 360 samples with 2.14.16. Concurrent GPU workloads varied between runs. Allow extra time for the first activation while NGX initializes the network.
 
