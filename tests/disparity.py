@@ -8,6 +8,26 @@ import numpy as np
 from PIL import Image
 
 
+def repeated_edges(path):
+    """Measure long runs of near-identical columns at the four eye edges."""
+    rgb = np.asarray(Image.open(path).convert("RGB"))
+    left, right = np.hsplit(rgb, 2)
+    width = left.shape[1]
+    test = max(2, round(0.005 * width))
+    band = max(test, round(0.04 * width))
+
+    def repeat(eye):
+        # Ignore letterboxing and featureless sky. Allow a one-code-value
+        # rounding difference in each channel across a repeated strip.
+        textured = np.ptp(eye[:, :band], axis=1).max(axis=1) > 10
+        repeated = np.ptp(eye[:, :test], axis=1).max(axis=1) <= 1
+        return {"textured_rows": int(textured.sum()),
+                "repeated_rows": int((repeated & textured).sum())}
+
+    return {"strip_px": test, "left_outer": repeat(left), "left_inner": repeat(left[:, ::-1]),
+            "right_inner": repeat(right), "right_outer": repeat(right[:, ::-1])}
+
+
 def measure(left, right, radius):
     """Compare a grid of textured patches. Positive is in front of the screen."""
     h, w = right.shape
@@ -45,6 +65,7 @@ def main():
     parser.add_argument("--radius", type=int, help="Maximum shift to search in packed pixels")
     parser.add_argument("--swapped", help="Another capture of this scene with swap_eyes toggled")
     parser.add_argument("--mono", help="Another capture of this scene with stereo off")
+    parser.add_argument("--edges", action="store_true", help="Check for stretched eye boundaries")
     args = parser.parse_args()
 
     def frame(path):
@@ -74,6 +95,8 @@ def main():
         return result
 
     report = {"eye_width": w, "height": h, **summary(first)}
+    if args.edges:
+        report["edges"] = repeated_edges(args.image)
     if args.swapped:
         swapped = summary(frame(args.swapped))
         report["swapped"] = swapped

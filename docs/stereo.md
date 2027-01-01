@@ -44,8 +44,7 @@ that limits the total crossed disparity to the user setting (2% by default).
 At the outer edges of each eye, disparity fades smoothly to zero. This keeps
 the full field of view and avoids stretching the last column of pixels
 across a gap. The shader interpolates across continuous surfaces. It looks
-for background pixels to fill gaps
-where one eye sees past the edge of an object.
+for background pixels to fill gaps where one eye sees past an object.
 
 This is a reconstruction from a single camera. It cannot recover hidden
 geometry. Thin objects, hair, reflections, transparencies and depth-of-field
@@ -83,6 +82,13 @@ Repeat with eyes swapped, then with separation set to zero, during camera
 motion and after a resize. Eye swap should reverse the disparity distribution.
 At zero separation the output is a single full-width view and the disparity
 tool no longer applies.
+
+Use `tests/disparity.py screenshot.png --edges` to look for stretching at
+the seam and outer edges. For each eye boundary it counts rows whose first
+0.5% of eye width is nearly constant, within one code value per RGB channel.
+It excludes rows without detail across the nearby 4% of eye width. At 4K
+this tests 10 pixels per row. Compare the same view between builds. A
+uniform object near the boundary can increase this count naturally.
 
 ## Early lab measurements
 
