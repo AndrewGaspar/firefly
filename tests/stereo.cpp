@@ -30,8 +30,13 @@ void plane(float inverseZ, float displacement) {
     row.assign(renderWidth, raw(inverseZ));
     for (int eye : {-1, 1}) {
         for (int x = 0; x < renderWidth; ++x) {
-            auto delta = sourcePixel(x, eye) - x;
-            assert(abs(delta + eye * displacement * renderWidth) < 0.003f);
+            float p = sourcePixel(x, eye);
+            assert(p > -0.5f && p < renderWidth - 0.5f);
+            // No repeated samples along the periphery of a flat surface.
+            if (x > 0) assert(p - sourcePixel(x - 1, eye) > 0.49f);
+            float margin = 3 * max(abs(halfSeparation), halfCrossed) * renderWidth;
+            if (min(x, renderWidth - 1 - x) >= margin)
+                assert(abs(p - x + eye * displacement * renderWidth) < 0.003f);
         }
     }
 }
@@ -50,6 +55,9 @@ int main() {
                 plane(10, limit * 0.29f / (limit + 0.29f));
             }
             halfCrossed = 0.015f;
+            halfSeparation = 0.04f;
+            plane(0, -halfSeparation);
+            halfSeparation = 0.01f;
         }
 
         // A foreground strip spans [400,600). Its left-eye projection
@@ -64,7 +72,7 @@ int main() {
             assert(abs(l + r - 999) < 0.01f);
             if (x < 406) assert(l < 400);
             else if (x < 606) assert(abs(l - (x - 6)) < 0.01f);
-            else assert(abs(l - (x + 10)) < 0.01f);
+            else if (x < 955) assert(abs(l - (x + 10)) < 0.01f);
         }
     }
     std::puts("Stereo projection tests passed");

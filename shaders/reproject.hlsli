@@ -1,11 +1,10 @@
 // Shared by the pixel shader and the native geometry regression tests.
 // Limit crossed disparity to the selected comfort range. Compress close-ups
 // smoothly so the actor's face keeps some shape even very near the camera.
-float offset(int x, int y, float farOffset) {
+float offset(int x, int y, float farOffset, float limit) {
     float raw = sampleDepth(x, y);
     float parallax = max(0.0f, (raw * depthScale + depthBias) * convergence) - 1;
     float shift = parallax * farOffset;
-    float limit = renderWidth * halfCrossed;
     return shift <= 0 ? shift : limit * shift / (limit + shift);
 }
 
@@ -15,16 +14,24 @@ float offset(int x, int y, float farOffset) {
 // coverage before using a strip of the adjoining background for this hole.
 float reproject(float u, int y, int eye) {
     float target = u * renderWidth - 0.5f;
-    float farOffset = abs(halfSeparation) * renderWidth;
+    // Fade the displacement at both eye boundaries. Extending a single
+    // source column with a clamp sampler otherwise makes horizontal streaks,
+    // especially along the inner seam. Keep the centre field of view intact.
+    float edgeDistance = min(u, 1.0f - u);
+    float t = saturate(edgeDistance / (3.0f * max(abs(halfSeparation), halfCrossed)));
+    float scale = t * t * (3.0f - 2.0f * t) * renderWidth;
+    if (scale <= 0) return u;
+    float farOffset = abs(halfSeparation) * scale;
+    float limit = halfCrossed * scale;
     // Include a guard texel for rounding at exact integer disparities.
-    int start = int(floor(target * eye - halfCrossed * renderWidth)) - 1;
+    int start = int(floor(target * eye - limit)) - 1;
     int end = int(ceil(target * eye + farOffset)) + 1;
-    float prev = offset(start * eye, y, farOffset);
+    float prev = offset(start * eye, y, farOffset, limit);
     float fallback = target;
     bool inHole = false;
 
     for (int i = start + 1; i <= end; ++i) {
-        float current = offset(i * eye, y, farOffset);
+        float current = offset(i * eye, y, farOffset, limit);
         float right = i - target * eye + current;
         float left = i - 1 - target * eye + prev;
         if (left <= 0 && right >= 0) {
@@ -43,7 +50,7 @@ float reproject(float u, int y, int eye) {
                 // Keep a subpixel coordinate so a moving silhouette doesn't
                 // cause the fill to jump by a whole render texel at a time.
                 float margin = min(8.0f, 0.5f + 0.5f * -left);
-                float candidate = offset(edge - eye * int(ceil(margin)), y, farOffset);
+                float candidate = offset(edge - eye * int(ceil(margin)), y, farOffset, limit);
                 fallback = abs(candidate - prev) < 1.0f ? edge - eye * margin : edge;
             }
         }
