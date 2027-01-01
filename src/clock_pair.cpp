@@ -1,6 +1,7 @@
 #include "clock_pair.h"
 #include "clock_step.h"
 #include "renderer_pause.h"
+#include "script_requests.h"
 #include "log.h"
 #include <windows.h>
 #include <MinHook.h>
@@ -38,7 +39,7 @@ PairClock state;
 constexpr bool partOne = std::string_view(MOD_ID) == "firefly";
 RendererPause rendererPause;
 
-// Part I's layer mixer relies on a private calling convention.
+// Part I's pause test inside the mixer has a private calling convention.
 // Replacing it with a C++ function would clobber live RCX, RDX, R8 and XMM
 // registers. The original test only changes AL, XMM0 and condition flags.
 // MinHook's trampoline includes the original CALL and resumes after it.
@@ -78,12 +79,49 @@ __attribute__((naked, noinline)) void previousPauseJackson() {
         "1: jmp *pauseTrampoline(%rip)");
 }
 
+constexpr unsigned fireflyMixerSite = 0x1f03780;
+using Mixer = void (*)(Byte*);
+Mixer mixLayers;
+ScriptRequests requests;
+
+RenderLayer* pendingRequest(Byte* view) {
+    std::lock_guard lock(mutex);
+    const auto& f = state.current;
+    const auto* ctx = read<const Byte*>(image, layout.ctxPointerRva);
+    const int count = read<int>(view, 0x4aa10);
+    if (!ctx || !state.valid || !f.stereo || state.holding != (f.eye == 1) ||
+        state.visited != (1u << PairClock::slots) - 1 || read<Tick>(ctx, 0x40) != f.number ||
+        !image[0x36c32be] || image[0x36655f0] || count <= 0 || count > 48) {
+        requests = {};
+        return nullptr;
+    }
+    const auto* game = ctx + first + stride;
+    const bool eligible = f.eye
+        ? state.deferred[1] > 0 && state.deferred[1] < 1 &&
+          read<float>(game, 0x20) == 0 && read<float>(game, 0x24) > 0
+        : __atomic_load_n(&rendererResumeClock, __ATOMIC_ACQUIRE) == uintptr_t(game) &&
+          read<float>(game, 0x20) > 0 && read<float>(game, 0x24) == 0;
+    auto* layers = reinterpret_cast<RenderLayer*>(view + 0x4aa18);
+    const auto tag = eyes::frame(f.number);
+    return requests.observe(tag, {layers, size_t(count)}, eligible && tag.pair == f.pair && tag.eye == f.eye);
+}
+
+// Only the main view's regular mixer call. The engine can also invoke
+// the same function while loading or for a secondary view.
+void onMix(Byte* view) {
+    if (!image || view != image + 0x64660c0 || __builtin_return_address(0) != image + 0x11e6a46)
+        return mixLayers(view);
+    ScopedRequest request(pendingRequest(view));
+    mixLayers(view);
+}
+
 bool installRendererPause() {
     constexpr unsigned site = partOne ? 0x1f0387b : 0x1478cbe;
     if constexpr (partOne) {
         if (layout.imageTime != 0x685bebe1 || layout.imageSize != 0x8451000 ||
             layout.ctxPointerRva != 0x6433108 ||
-            !matches(0x1f03780, 0x171f, 0xf9ae4539) ||
+            !matches(fireflyMixerSite, 0x179c, 0x3e33a36c) ||
+            !matches(0x11e6a34, 0xa3, 0xc53d96fe) ||
             !matches(0x1f090fc, 0x17, 0x02bf472c))
             return false;
         [[maybe_unused]] static void *volatile fireflyAfterPause asm("fireflyAfterPause");
@@ -99,6 +137,13 @@ bool installRendererPause() {
     auto status = MH_CreateHook(image + site, reinterpret_cast<void*>(detour), &pauseTrampoline);
     if (status == MH_OK)
         status = MH_EnableHook(image + site);
+    if constexpr (partOne) {
+        if (status == MH_OK)
+            status = MH_CreateHook(image + fireflyMixerSite, reinterpret_cast<void*>(&onMix),
+                                   reinterpret_cast<void**>(&mixLayers));
+        if (status == MH_OK)
+            status = MH_EnableHook(image + fireflyMixerSite);
+    }
     return status == MH_OK;
 }
 

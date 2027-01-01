@@ -6,6 +6,7 @@
 
 namespace eyes {
 Frame begin(uint64_t) { return {}; }
+Frame frame(uint64_t) { return {}; }
 void cancel(uint64_t) {}
 }
 void modLog(const char*, ...) {}

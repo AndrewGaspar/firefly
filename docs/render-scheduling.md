@@ -108,6 +108,23 @@ retired seven layers on one update and three on a later update. The
 next pair used 24000 at the same camera position. The mod sets no
 scene-specific distances.
 
+### Script requests on held frames
+
+Part I can request a scripted lighting blend only on held right-eye
+ticks. The request disappears before the next advancing tick, so the
+layer stays at zero instead of fading in. Firefly checks the primary
+view at the native mixer entry. [ScriptRequests](../src/script_requests.h)
+requires the same unambiguous request on two consecutive held rights,
+each followed by an advancing left with the same layer and no request.
+It copies that layer's existing target into the request for the second
+left's mixer call. The engine still computes the fade. The temporary
+request is cleared on return if it remains in that same slot.
+
+A missing or changed request on the right, a real pause, a cut or a
+frame gap breaks the sequence. The mod never forces a light to stay on.
+In Hometown the unmodified game can also turn off the sink lights after
+Sarah stands still and restore them when she moves.
+
 ### Holding the camera-speed blend
 
 Both games use the auxiliary clock at index 3 to divide camera displacement
