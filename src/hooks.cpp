@@ -210,7 +210,12 @@ void capture(ID3D12GraphicsCommandList* list, UINT viewport, const Depth* local,
             firstList.store(list);
         }
     }
-    if (labRun() && d.texture && d.viewport == viewport && d.extent.width && d.extent.height) {
+    const bool extent = d.texture && d.viewport == viewport && d.extent.width && d.extent.height;
+    // The underlying allocation can be larger than the rendered area.
+    // Compare per-eye tagged extents only for a matched evaluation token.
+    if (extent && evaluation && !viewport && p.viewport == viewport && p.camera.stereo)
+        eyes::inputExtent(p.camera, d.extent.width, d.extent.height);
+    if (extent && labRun()) {
         static std::atomic<UINT64> lastDepth;
         const UINT64 size = UINT64(d.extent.width) << 32 | d.extent.height;
         if (lastDepth.exchange(size, std::memory_order_relaxed) != size)

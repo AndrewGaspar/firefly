@@ -51,7 +51,7 @@ Turn off **Force DLAA** where available to change the render resolution. This sw
 
 For a custom size, choose a fixed DLSS quality in the game, turn off dynamic resolution and enter **50–100** under **DLSS render resolution**. In Tweaks, choose **Custom** and set the percentage. It applies to width and height. At 4K, 75% requests about 2880×1620, with small adjustments for buffer alignment. Wait a moment after moving the slider for the renderer to resize.
 
-**33%** uses Ultra Performance at one third of each dimension. DLSS reports no supported size from 34% to 49%. Choosing a percentage in that gap blocks just the resolution override and leaves your other Tweaks in effect. Return to a named mode before enabling frame generation.
+**33%** uses Ultra Performance at one third of each dimension. DLSS reports no supported size from 34% to 49%. Choosing a percentage in that gap blocks just the resolution override and leaves your other Tweaks in effect. Turn off the game's own frame generation before selecting a custom size.
 
 With updated runtimes, **Recommended (latest)** follows [NVIDIA’s DLSS 4.5 recommendations](https://www.nvidia.com/en-us/geforce/news/nvidia-app-dlss-4-5-dynamic-multi-frame-generation-available-now/). It selects M for Performance, L for Ultra Performance and K for the other modes, including DLAA. Choose a letter to use that preset at every resolution, or **Game setting** to keep the game's own choice.
 
@@ -81,24 +81,24 @@ Quiver’s texture filtering and LOD bias overrides target older Direct3D games.
 
 ## Frame generation with independent cameras
 
-The experimental controls in 0.6 require [updated NVIDIA runtimes](build.md). Use a separate profile for generation so you can return to ordinary stereo without changing its settings.
+The experimental controls in 0.6 require [updated NVIDIA runtimes](build.md). Use a [separate profile for generation](install.md#add-a-separate-stereo-mfg-profile) so you can return to ordinary stereo without changing its settings.
 
-1. In the game, turn off frame generation, dynamic resolution and HDR. Select a fixed DLSS quality. Turn off VSync in the game or use the profile override below.
+1. In the game, turn off frame generation and HDR. Choose fixed-quality DLSS. Part II can also keep Dynamic 60 when using DLAA in Quiver. Turn off VSync in the game or use the profile override below.
 2. In Quiver, enable **Half side-by-side 3D** and choose **Independent cameras**. Select **DLAA (native)** or another named DLSS mode.
 3. Turn on **Prepare DLSS frame generation** and restart the game. This startup choice reserves extra buffers. Turn it off and restart to release them.
 4. Start at **2×**. Check **Eye pair** and **Presents per frame/pair** during gameplay. A steady reading near 2 means the mod is presenting about two frames per rendered stereo pair. A request alone does not confirm generation.
 
 Adjust the multiplier or output cap while playing. The cap includes generated frames. **No fixed cap** (`dlss.mfg_hz=0`) keeps mono uncapped and spaces generated stereo frames according to the measured time between pairs. At a 165 Hz cap, 6× allows just 27.5 newly rendered pairs per second, which can make input feel less responsive. Choose a lower multiplier if that happens.
 
-Legacy depth reprojection pauses generation. Custom render percentages and neural rendering require generation off. In Jackson, leave preparation off to use the game's own DLSS frame generation in mono. Enable that mode in the game first. The original Streamline runtime supports up to 4× this way, and the updated runtime supports up to 6×.
+Legacy depth reprojection pauses generation. Custom sizes require fixed-quality DLSS and the prepared path pauses generation until the new image and guide sizes match. Neural rendering requires preparation off. In Jackson, leave preparation off to use the game's own DLSS frame generation in mono. Enable that mode in the game first. The original Streamline runtime supports up to 4× this way, and the updated runtime supports up to 6×.
 
 ### Turn off VSync in just one profile
 
 Set **Tweaks → Vertical sync** to **Off** in your prepared profile before launch. The game's VSync setting can stay on. The following Part I example applies to every display for that profile.
 
 ```sh
-quiver tweaks set steam:1888930 sync.vsync=off --profile "Firefly Stereo" --all-displays
-quiver tweaks plan steam:1888930 --profile "Firefly Stereo"
+quiver tweaks set steam:1888930 sync.vsync=off --profile "Firefly Stereo MFG" --all-displays
+quiver tweaks plan steam:1888930 --profile "Firefly Stereo MFG"
 ```
 
 Check the plan for `dxgi.syncInterval = 0` or `VKD3D_SWAPCHAIN_PRESENT_MODE=IMMEDIATE`. On a prepared SDR swapchain, the mod applies that launch override to both generated and real frames when the game requests a regular one-refresh interval. Look for **VSync off** in the generation metric. The mod leaves the game's preferences and presentation flags alone. **Off, without tearing** is a separate mode and does not activate this override.

@@ -7,6 +7,7 @@ import numpy as np
 
 import occlusion_patch
 import pair_trace
+import pair_transition
 import pair_views
 
 
@@ -36,6 +37,27 @@ def trace(zero=False):
 
 
 class Trace(unittest.TestCase):
+    def test_input_size_transition(self):
+        # Pair 4 has different input dimensions between eyes. All repeats
+        # must still show frames 6 and 7 from the previous completed pair.
+        for held in (0, 1):
+            lines = ["pair-size-change frame=9 pair=4"]
+            for line in trace():
+                if "stereo: camera serial=9 " in line:
+                    line = line.replace("action=pair", "action=repeat")
+                line = line.replace("left=8 right=9", "left=6 right=7")
+                if "action=repeat" in line:
+                    line = line.replace("held=0", f"held={held}")
+                lines.append(line)
+            self.assertEqual(pair_transition.check(lines, held), [4])
+            self.assertFalse(pair_trace.check(lines)["ok"])
+            with self.assertRaises(ValueError):
+                pair_transition.check(lines + ["MFG generated pair=4 index=1"], held)
+            with self.assertRaises(ValueError):
+                pair_transition.check(lines, not held)
+            with self.assertRaises(ValueError):
+                pair_transition.check((s.replace("left=6", "left=8") for s in lines), held)
+
     def test_complete(self):
         for zero in (False, True):
             report = pair_trace.check(trace(zero), zero=zero, gpu=True)

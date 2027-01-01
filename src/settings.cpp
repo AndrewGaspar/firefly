@@ -477,15 +477,15 @@ static void reportFrame(const eyes::Frame* frame, bool packed, const char* pairI
     const char* stereoBlocker = fgBlocksStereo ? "Disable DLSS frame generation" :
         wantsStereo && graphics::fsrFrameGeneration() ? "Disable FSR frame generation" : pairIssue;
 
-    // Present can move between threads. A left-eye repeat still shows the
-    // last completed pair, including the eye order latched for that pair.
+    // Present can move between threads. A left eye or suppressed mixed-size
+    // pair repeats the last complete pair, including its latched eye order.
     static SRWLOCK outputLock = SRWLOCK_INIT;
     static bool complete, rightFirst;
     static uint64_t pair;
     AcquireSRWLockExclusive(&outputLock);
     if (!packed || !frame || !frame->stereo || frame->eye > 1 || pairIssue) {
         complete = false;
-    } else if (frame->eye == 1) {
+    } else if (frame->eye == 1 && !frame->suppress) {
         complete = true;
         pair = frame->pair;
         rightFirst = frame->swap;

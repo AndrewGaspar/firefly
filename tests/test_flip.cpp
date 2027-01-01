@@ -25,6 +25,11 @@ int main() {
     assert(cameras.allowGeneration(right, true));
     assert(!cameras.completed(right, false, false));
     assert(!cameras.completed(right, true, true));
+    auto resized = right;
+    resized.suppress = true;
+    assert(!cameras.completed(resized, true, false));
+    assert(!cameras.allowGeneration(resized, true));
+    assert(!mono.allowGeneration(resized, false));
     assert(!cameras.completed({}, true, false));
     assert(!unavailable.allowGeneration(right, true));
     assert(!legacy.completed(right, true, false));

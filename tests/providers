@@ -174,6 +174,7 @@ def test(root, package):
                 changes.append(("dlss.sr.model=K", "dlss.model", "11"))
             if frames:
                 changes.append(("dlss.fg.frames=3x", "dlss.mfg", "3"))
+                changes.append(("dlss.fg.frames=app", "dlss.mfg", "0"))
             if "6x" in frames:
                 changes.append(("dlss.fg.frames=6x", "dlss.mfg", "6"))
             with ThreadPoolExecutor(max_workers=1) as worker:

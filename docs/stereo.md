@@ -56,7 +56,12 @@ can hold the physical flip while advancing its logical index.
 
 After a resize, camera cut or missing partner, the presenter drops stale
 views and shows the current image in both halves until another pair is
-available. The **Stereo output** and **Eye pair** readouts distinguish a
+available. If a live DLSS change switches input resolution between eyes,
+the presenter can repeat the preceding complete pair once. It skips
+generation during that transition. Repeated resolution changes cannot
+hold the old image indefinitely.
+
+The **Stereo output** and **Eye pair** readouts distinguish a
 flat image from a completed pair. Loading screens, movies and two-dimensional
 interfaces may have no view-dependent content even with a completed pair.
 Camera hooks require a recognized game build. Check the output status if

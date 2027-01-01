@@ -28,6 +28,8 @@ The position and projection reaching Streamline must match the assigned eye. A l
 
 For native AA replace `--gpu` with `--no-dlss`. This omits Streamline and DLSS checks and leaves native temporal resource isolation unverified. Missing records fail the test. Confirm that the hook actually instruments that game and mode before interpreting an error. Check the reported vertical jitter and inspect fast moving edges for temporal trails. Logs alone cannot establish what reached the screen.
 
+During a live resolution change, the two eyes can temporarily have different input dimensions. If the trace reports `pair-size-change`, run `python3 tests/pair_transition.py game.log --held` on a prepared virtual swapchain or omit `--held` on a physical one. The previous complete pair must remain visible through the transition. The next right eye must complete a fresh pair. No generation events may advance on the suppressed pair. Keep steady-state timing windows on either side of the change.
+
 ## Spatial disparity and occlusion
 
 ```sh

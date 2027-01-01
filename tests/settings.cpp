@@ -407,10 +407,17 @@ int main(int argc, char**) {
     frame.eye = 1;
     settings::reportPair(frame, true);
     expect({"Pair 20 complete, reset requested"});
-    dlss::split = true;
+    // A resolution change between eyes can suppress a right-eye update.
+    // The previous pair and its eye order remain on screen.
+    frame.suppress = true;
+    frame.swap = true;
     ++frame.pair;
     settings::reportPair(frame, true);
-    expect({"Pair 21 complete, split DLSS history"});
+    expect({"Pair 20 complete, reset requested"});
+    frame.suppress = false;
+    dlss::split = true;
+    settings::reportPair(frame, true);
+    expect({"\"right_first\":true", "Pair 21 complete, split DLSS history"});
     dlss::incompatible = true;
     settings::reportPair({}, false, "Disable frame generation");
     expect({"\"layout\":\"mono\"", "Disable DLSS frame generation", "\"1\":\"Mono\""});

@@ -98,6 +98,44 @@ and the two DLSS features each requested a reset on that pair. The
 next left camera used the first left pose after the cut. No settings
 changed across the cut.
 
+## Jitter and motion vectors
+
+The main camera's `+390` vector stores the current and previous jitter
+in normalized device coordinates. The current and previous sample readers
+are `1f24c6c` and `1f24d8c` in Part I and `13a92b0` and `13a93f0` in
+Part II. Streamline receives the current sample in render pixels. Subtract
+the stereo shift from projection element 8, then multiply the two projection
+offsets by half the render width and negative half the render height.
+Use the input size for the frame even when DLSS changes the output size.
+
+The original pair implementation retained one out of every two native
+Halton samples. That fixes the leading binary digit of the horizontal
+sample. In the 4K title controls the mean horizontal jitter was about
+−0.25 pixels. The stored previous jitter also belonged to the skipped
+sample, leaving a motion vector on static geometry. A valid correction
+must preserve the off-axis component of the unjittered camera and carry
+the previous jitter from the same eye as the previous matrices.
+
+To check a fixed-size interval of a private lab run, enable
+`QUIVER_PAIR_TRACE=1` and use [the jitter checker](../research/pairs/jitter.py).
+For the optional burst, keep the camera still and follow the
+[marked capture procedure](../research/pairs/README.md) at 2× DLSS-G
+with DLAA. Select a range that includes the full burst.
+
+```sh
+python3 research/pairs/jitter.py game.log --first 205 --last 300 \
+  --width 3840 --height 2160 --burst static2
+```
+
+The checker matches the projection to Streamline for each eye. When
+frame generation is active the lab samples nine 64×8 regions of the
+motion guide every tenth pair. Guide magnitude uses the mean absolute
+horizontal plus vertical motion in pixels. The optional image measurement
+uses the temporal standard deviation of real presentations only. It
+reports the mean over the image and over horizontal edges with a mean
+luma step above eight levels on a 0–255 scale. Moving fabric, water,
+particles and film grain can affect both measurements.
+
 ## Verifying a lab build
 
 Enable `QUIVER_PAIR_TRACE=1` in Quiver Lab. Check camera, clock, render,

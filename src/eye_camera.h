@@ -4,6 +4,41 @@
 #include <cstddef>
 
 namespace eyes {
+// Compare submitted input sizes using render identities, independently
+// of the order in which the two command lists were recorded. A dynamic
+// resolution controller can resize continuously. Only hide a transition
+// after a stable interval, never a sustained run of valid game frames.
+struct InputExtents {
+    struct Sample {
+        uint64_t pair{}, number{};
+        unsigned width{}, height{};
+        bool mixed{};
+    };
+    static constexpr unsigned count = 32;
+    Sample slots[count]{};
+    uint64_t lastMismatch{};
+    void record(const Frame &f, unsigned width, unsigned height) {
+        if (!f.stereo || !f.pair || !width || !height)
+            return;
+        const uint64_t left = f.number - f.eye;
+        auto &l = slots[left % count], &r = slots[(left + 1) % count];
+        slots[f.number % count] = {f.pair, f.number, width, height};
+        if (l.pair != f.pair || r.pair != f.pair || l.number != left || r.number != left + 1 ||
+            (l.width == r.width && l.height == r.height))
+            return;
+        r.mixed = !lastMismatch || f.pair > lastMismatch + 30;
+        lastMismatch = f.pair;
+    }
+    bool suppress(const Frame &f) const {
+        const auto &r = slots[f.number % count];
+        return f.stereo && f.eye == 1 && r.pair == f.pair && r.number == f.number && r.mixed;
+    }
+    bool resetHistory(const Frame &f) const {
+        const uint64_t priorRight = f.number - f.eye - 1;
+        const auto &r = slots[priorRight % count];
+        return f.stereo && r.pair + 1 == f.pair && r.number == priorRight && r.mixed;
+    }
+};
 struct Vec {
     float x, y, z, w;
 };
@@ -16,11 +51,12 @@ struct alignas(16) Camera {
     Vec axisX, up, axisZ, position;
     float aspect, zoom, nearZ, farZ;
     unsigned char internal[0x380 - 0x360];
-    Vec lensTransform;
-    unsigned char rest[0x3d0 - 0x390];
+    Vec lensTransform, jitter;
+    unsigned char rest[0x3d0 - 0x3a0];
 };
 static_assert(sizeof(Camera) == 0x3d0 && offsetof(Camera, axisX) == 0x310 &&
-              offsetof(Camera, projection) == 0x80 && offsetof(Camera, lensTransform) == 0x380);
+              offsetof(Camera, projection) == 0x80 && offsetof(Camera, lensTransform) == 0x380 &&
+              offsetof(Camera, jitter) == 0x390);
 using Rebuild = void (*)(Camera *, const Vec *);
 
 struct Lens {
@@ -53,6 +89,44 @@ inline bool jumped(const Camera &a, const Camera &b) {
          z = a.position.z - b.position.z;
     return x * x + y * y + z * z > 1.f || dot(a.axisZ, b.axisZ) < .7f || dot(a.up, b.up) < .7f ||
            a.zoom > b.zoom * 1.25f || b.zoom > a.zoom * 1.25f;
+}
+inline float haltonX(uint64_t number) {
+    float x = -.5f, digit = .5f;
+    for (unsigned n = unsigned(number % 1024) + 1; n; n >>= 1, digit *= .5f)
+        if (n & 1)
+            x += digit;
+    return x;
+}
+// Both eyes use the first render's sample. Taking every other Halton
+// sample fixes the leading base-two digit, covering only half a pixel
+// horizontally. Drop that digit. The base-three vertical phase already
+// covers the full pixel. Only touch a recognised jittered pinhole lens.
+inline void pairJitter(Camera &c, const Camera *prior, uint64_t number) {
+    auto &j = c.jitter;
+    if ((j.x == 0 && j.y == 0) ||
+        !(std::abs(j.x) < .01f && std::abs(j.y) < .01f &&
+          std::abs(j.x - c.projection[8]) < 1.e-7f &&
+          std::abs(j.y - c.projection[9]) < 1.e-7f &&
+          std::abs(c.lensTransform.z + j.x) < 1.e-7f))
+        return;
+    const float x = haltonX(number);
+    if (x != 0.f) {
+        // The engine stores jitter as NDC. Recover 2/renderWidth from
+        // this frame so a live render scale change has no stale divisor.
+        const float step = j.x / x;
+        if (step > 0.f && step < .02f &&
+            std::abs(j.z - haltonX(number - 1) * step) < 1.e-7f) {
+            const float delta = (x - std::copysign(.5f, x)) * step;
+            c.lensTransform.z -= delta;
+            c.projection[8] += delta;
+            c.stableProjection[8] += delta;
+            j.x += delta;
+        }
+    }
+    // Native motion compensation subtracts the remembered previous
+    // sample. It must describe the same camera as the previous matrices.
+    j.z = prior ? prior->jitter.x : j.x;
+    j.w = prior ? prior->jitter.y : j.y;
 }
 inline bool offset(Camera &c, const Frame &f, Rebuild rebuild, Lens move) {
     if (!f.stereo || !valid(c) || !rebuild)

@@ -33,6 +33,7 @@ constexpr bool zeroPair = false, shiftOnly = false, pulse = false;
 #endif
 struct Tags {
     std::array<Frame, capacity> ring{}, pending{};
+    InputExtents inputs;
     uint64_t nextPair{};
     Frame last{};
     size_t head{}, size{};
@@ -42,6 +43,7 @@ struct Tags {
         active = false;
         last = {};
         ring = {};
+        inputs = {};
         for (auto &pendingFrame : pending)
             pendingFrame.stereo = false;
     }
@@ -205,6 +207,8 @@ void setCamera(unsigned slot, const Camera *source) {
             center = {number, f.pair, *source};
         wrong = center.pair != f.pair || (f.eye && cut);
         original = center.camera;
+        const auto *prev = cut ? nullptr : previousPose(f);
+        pairJitter(original, prev ? &prev->camera : nullptr, f.number - f.eye);
     }
     if (wrong) {
         invalidate(number, "Camera cut between views");
@@ -453,7 +457,21 @@ Frame render() {
     if (!installed)
         return {};
     auto job = reinterpret_cast<const RenderFrame *(*)()>(image + layout.job.rva)();
-    return job ? frame(job->number) : Frame{};
+    if (!job)
+        return {};
+    std::lock_guard lock(mutex);
+    auto f = tags.lookup(job->number);
+    // A resolution transition requires fresh temporal samples on both
+    // features. It is not a scene cut in the eye presenter.
+    if (tags.inputs.resetHistory(f))
+        f.reset = true;
+    return f;
+}
+void inputExtent(const Frame &f, unsigned width, unsigned height) {
+    if (!f.stereo)
+        return;
+    std::lock_guard lock(mutex);
+    tags.inputs.record(f, width, height);
 }
 Frame present() {
     auto s = settings::get();
@@ -465,6 +483,9 @@ Frame present() {
     auto f = tags.pending[tags.head];
     tags.head = (tags.head + 1) % capacity;
     --tags.size;
+    f.suppress = tags.inputs.suppress(f);
+    if (f.suppress && trace)
+        modLog("pair-size-change frame=%llu pair=%llu", f.number, f.pair);
     if (f.stereo && f.eye)
         problem = nullptr;
     if (trace && f.stereo)

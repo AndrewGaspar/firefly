@@ -91,6 +91,55 @@ void testPairs() {
     p.next(left);
     p.clear();
     assert(p.next(right(left)).action == Action::flat);
+
+    // Neither an eye ID nor a pair ID may alias an old low-word match.
+    left.number = UINT32_MAX;
+    left.pair = UINT32_MAX;
+    left.reset = false;
+    p.clear();
+    assert(p.next(left).action == Action::flat);
+    auto across = p.next(right(left));
+    assert(across.action == Action::pair && across.right == UINT64_C(0x100000000));
+    left.number += 2;
+    ++left.pair;
+    assert(p.next(left).action == Action::repeat);
+    auto stale = right(left);
+    stale.pair = 0;
+    assert(p.next(stale).action == Action::flat);
+
+    // A resize between eyes also invalidates the previously completed pair.
+    p.next(left);
+    assert(p.next(right(left)).action == Action::pair);
+    p.clear();
+    left.number += 2;
+    ++left.pair;
+    assert(p.next(left).action == Action::flat);
+    assert(p.next(right(left)).action == Action::pair);
+
+    // Preserve both displayed frames and their eye order through a DLSS
+    // rebuild, even if swap changed on that same pair.
+    const auto old = left;
+    left.swap = !left.swap;
+    left.number += 2;
+    ++left.pair;
+    assert(p.next(left).action == Action::repeat);
+    auto mixed = right(left);
+    mixed.suppress = true;
+    auto held = p.next(mixed);
+    assert(held.action == Action::repeat && held.pair == old.pair && held.swap == old.swap);
+    assert(held.left == old.number && held.right == old.number + 1);
+    left.number += 2;
+    ++left.pair;
+    auto following = p.next(left);
+    assert(following.action == Action::repeat && following.pair == old.pair);
+    assert(following.left == old.number && following.right == old.number + 1);
+    // Even a bad stream of suppression requests cannot hold indefinitely.
+    mixed = right(left);
+    mixed.suppress = true;
+    auto recovered = p.next(mixed);
+    assert(recovered.action == Action::pair && recovered.pair == left.pair);
+    assert(recovered.left == left.number && recovered.right == left.number + 1);
+    assert(recovered.swap == left.swap);
 }
 
 int main() {

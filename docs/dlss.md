@@ -45,7 +45,7 @@ Each mod uses the game's NGX session. At each DLSS evaluation it captures that e
 
 A virtual swapchain lets the game advance its logical buffer without displaying an unfinished left eye. Menus without new DLSS inputs pass through. Generation skips invalid pairs and warms up after camera cuts. A size change must remain stable for 30 complete pairs before the mod recreates generation resources. Switching back to mono with preparation enabled uses one DLSS-G feature.
 
-Memory use grows with resolution and multiplier. At 3840×2160 with 32-bit colour and 4× generation, three in-flight pairs can require about 570 MiB just for the 18 generated eye images. Guide copies, saved images, virtual buffers, NGX and driver allocations are additional.
+Memory use grows with resolution and multiplier. At 3840×2160 with 32-bit colour and 4× generation, three in-flight pairs can require about 570 MiB just for the 18 generated eye images. Guide copies, saved images, virtual buffers, NGX and driver allocations are additional. After reducing the multiplier or switching generation off, the mod releases surplus output images as the GPU finishes with them.
 
 For a lab check, set `QUIVER_PAIR_TRACE=1` and `FIREFLY_FG_METRICS=1`. Run `python3 tests/mfg_trace.py LOG --first N --last M --multiplier 4` over a steady range of completed pairs at 4×. The checker expects six successful NGX evaluations, three generated presents and one real present in each group. It measures the API boundary. To verify the images reaching the display pipeline, check the [captured stereo output](../research/pairs/README.md) too.
 
@@ -59,7 +59,9 @@ If Streamline rejects a request to disable DLSS frame generation or reports unfa
 
 Choose **DLSS render resolution** to request Quality, Balanced, Performance, Ultra Performance or DLAA. **Game setting** passes through the game's mode. **Force DLAA** takes priority over this selection for compatibility with existing profiles. Turn it off to use a different resolution or let Quiver Tweaks supply the scaling mode.
 
-For a custom percentage, turn off frame generation and dynamic resolution and choose a fixed DLSS quality. The mod waits for live DLSS input and checks both dimensions against the runtime's minimum and maximum. A saved percentage may take a moment to apply after launch. Return to a named mode before enabling frame generation.
+In Jackson, an explicit **DLAA** selection also works with the game's dynamic scaling target. When Streamline confirms native size as both the ideal and maximum, Jackson sets the minimum to match. In a 4K Patrol run with a 60 fps dynamic target, the reported minimum rose from 3802×2138 to 3840×2160. Both eye features kept 3840×2160 guides. **Game setting** preserves the original dynamic range.
+
+For a custom percentage, turn off in-game frame generation and dynamic resolution and choose a fixed DLSS quality. The mod waits for live DLSS input and checks both dimensions against the runtime's minimum and maximum. A saved percentage may take a moment to apply after launch. Prepared generation pauses while the game rebuilds and until the actual guide size matches the confirmed request. Firefly switched from 4K DLAA to 75% (2880×1624 input) and back with 2× stereo generation active. Return to a named mode before enabling Jackson’s in-game generation.
 
 * **50–99%** scales width and height, rounded to eight pixels. The mod uses the nearest supported Performance, Balanced or Quality mode. **Recommended** follows that mode, so a 50% request typically selects M and 75% selects K.
 * **33%** uses Ultra Performance's exact one-third size. The tested runtimes report no supported mode in the gap from 34% through 49%.

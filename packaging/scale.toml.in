@@ -4,7 +4,7 @@ min = 50
 max = 100
 step = 1
 label = "DLSS render resolution"
-help = "Select a preset or enter 50 to 100 percent. Custom sizes require fixed-quality DLSS with frame generation off."
+help = "Select a preset or enter 50 to 100 percent. Custom sizes require fixed-quality DLSS with in-game frame generation off."
 special = [
   { value = "0", label = "Game setting" },
 @DLAA_ENTRY@  { value = "3", label = "Quality" },

@@ -114,13 +114,19 @@ struct Ring {
 std::mutex mutex;
 IDXGISwapChain3* tracked;
 Ring* ring;
+Ring* retired;
 bool attempted;
 
 void clear() {
     activeChain.store(nullptr);
     if (ring) {
         if (ring->complete(ring->serial)) delete ring;
-        else modLog("Virtual buffers: fence timeout, retaining in-flight images");
+        else {
+            // Keep one unresolved generation alive. No subsequent ring can
+            // be allocated until the original work has actually retired.
+            retired = ring;
+            modLog("Virtual buffers: fence timeout, retaining in-flight images");
+        }
     }
     ring = nullptr;
     attempted = false;
@@ -152,6 +158,12 @@ bool buffer(IDXGISwapChain* chain, UINT i, REFIID iid, void** out, HRESULT& hr) 
     if (tracked != chain) return false;
     if (!attempted) {
         attempted = true;
+        if (retired) {
+            const UINT64 done = retired->fence->GetCompletedValue();
+            if (done == UINT64_MAX || done < retired->serial) return false;
+            delete retired;
+            retired = nullptr;
+        }
         Texture physical;
         if (initial >= capacity ||
             FAILED(static_cast<IUnknown*>(*out)->QueryInterface(IID_PPV_ARGS(&physical)))) return false;

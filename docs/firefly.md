@@ -5,7 +5,8 @@ private [Quiver](https://github.com/AndrewGaspar/quiver) lab. The commands here
 run on the game host. Steam must already be running for Quiver's Steam barrier.
 Use a unique lab name and leave other instances alone.
 
-For independent cameras, see the [4K gameplay results](#4k-gameplay-on-050)
+For independent cameras, see the [4K gameplay results](#4k-gameplay-on-050),
+[stereo frame generation](#independent-cameras-with-frame-generation)
 and [camera test procedure](stereo-test-plan.md). The measurements from
 0.2 through 0.4 below cover the earlier depth reprojection mode.
 
@@ -57,7 +58,9 @@ generation off in **Options → Display**. At 1920×1080 the unmodified game
 reported 1280×720 rendered. In the copy's `firefly.ini`, use `enabled=1`,
 `method=cameras`, `separation=0.006` and `convergence=3` under `[stereo]`.
 In a latest-runtime build, `scale=3`, `model=11` and `dlaa=0` under
-`[dlss]` select Quality K. Keep `mfg=0` for stereo.
+`[dlss]` select Quality K. Keep `mfg=0` for the unprepared baseline.
+For stereo with generated frames on 0.6.0, use the
+[DLSS-G setup](dlss.md#setting-up-frame-generation) before launch.
 
 ```bash
 lab launch firefly --mod /path/to/private/mod --wait frame --bg
@@ -441,3 +444,41 @@ idle animation continued between captures. After restoring normal eye
 order and walking with Quality K, the interaction marker's offset was
 −0.97 pixels horizontally and +0.15 vertically. The pause menu's
 **Options** label aligned exactly.
+
+## Independent cameras with frame generation
+
+The 0.6.0 development build ran both cameras at 3840×2160 SDR with
+DLAA preset K on the RTX 5090. The game used fixed DLSS Quality with
+its own frame generation off. The mod used a separate DLSS-G feature
+per eye and overlapped the final presentation wait with game rendering
+at 3× and above. The scene was the same Hometown bedroom, with
+separation 0.006, convergence 3, film grain and motion blur zero.
+
+Quiver Sight recorded the intervals between final Vulkan presents
+without saving pictures during each timed window. The lab display
+was set to 240 Hz and VSync was off. These rates describe the game's
+output in the lab. Actual monitor scan-out and input latency were
+outside this test.
+
+| Multiplier | Cap | Sample | New pairs/s | Presents/s | 99th percentile interval |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 2× | None | 15 s | 34.44 | 68.87 | 15.88 ms |
+| 3× | None | 16 s | 34.60 | 103.81 | 10.90 ms |
+| 4× | None | 30 s | 31.86 | 127.45 | 11.49 ms |
+| 4× | 165 Hz | 16 s | 31.94 | 127.74 | 11.12 ms |
+
+The SDK confirmed the requested multiplier in all four windows.
+Pair rates use the measured output rate divided by the multiplier.
+The uncapped 4× trace also confirmed 956 real pairs, 2,868 interpolated
+pairs and separate DLAA and generation histories. During a separate
+horizontal pan, 16 tagged Vulkan presents showed the three intermediate
+positions in both eyes. See the [capture checks](../research/pairs/README.md)
+for the procedure.
+
+On the same launch, changes from 4× to 3× to off and back to 4×
+worked during movement. Short 5× and 6× checks reached their requested
+ratios. Returning to 2× and changing the render resolution from DLAA
+to 75% gave 2880×1624 inputs. Returning to DLAA restored 3840×2160.
+In another launch with VSync on in the game, the launch override
+`dxgi.syncInterval = 0` allowed 2× at the title and 4× in the bedroom.
+The game's saved VSync preference stayed on.

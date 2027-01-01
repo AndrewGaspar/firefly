@@ -11,11 +11,13 @@ Two experimental [Quiver](https://github.com/AndrewGaspar/quiver) mods for the S
 
 **Stereo uses two independently rendered cameras.** The game draws a left and a right view of the same simulation step. The mod packs those views into one half side-by-side frame. Select **Independent cameras** under [Stereo method](docs/settings.md#stereo-method). The older 0.3 and 0.4 releases use depth reprojection only.
 
-[Version 0.5.0](https://github.com/AndrewGaspar/firefly/tree/v0.5.0) supports DLAA or DLSS Super Resolution with independent cameras. Frame generation in this release requires mono. For the 4K lab scenes on an RTX 5090, we recommend starting with Quality M in [Hometown](docs/firefly.md#4k-gameplay-on-050) and DLAA M in [Patrol](docs/jackson.md#4k-camera-performance). We measured about 54 and 36 new stereo pairs per second respectively.
+**For 4K half-SBS with DLAA and Multi Frame Generation**, use the [Stereo MFG profile instructions](docs/install.md#add-a-separate-stereo-mfg-profile) for 0.6.0. Use the updated NVIDIA libraries, select DLSS in the game and turn off the game's own frame generation. In Quiver, enable independent cameras and frame generation preparation, then relaunch. Check **Eye pair** for split DLSS history and **Presents per frame/pair** for the measured multiplier. Preparation is opt-in.
+
+For stereo without generation, [version 0.5.0](https://github.com/AndrewGaspar/firefly/tree/v0.5.0) also supports DLAA and DLSS Super Resolution with independent cameras. We measured about 54 rendered pairs per second on Quality M in [Hometown](docs/firefly.md#4k-gameplay-on-050) and 36 on DLAA M in [Patrol](docs/jackson.md#4k-camera-performance) on a 4K RTX 5090 setup.
 
 [Build and check the packages](docs/build.md) with `scripts/build` and `scripts/check-package`. The optional `--latest-dlss` build uses pinned NVIDIA runtimes. [Create a Quiver stereo profile](docs/install.md) to switch between the mod and vanilla. Use a licensed installation of each game. Keep game binaries, screenshots, private save fixtures and crash logs outside source control.
 
-For the tested runtime combinations, build Firefly with `scripts/build --latest-dlss firefly` or Jackson with `scripts/build --latest-dlss --streamline jackson`. The [custom DLSS resolution](docs/settings.md#quiver-tweaks-and-dlss) control supports one third or 50–100% of each output dimension. Turn off dynamic resolution and frame generation to use a custom percentage.
+For the tested runtime combinations, build Firefly with `scripts/build --latest-dlss firefly` or Jackson with `scripts/build --latest-dlss --streamline jackson`. The [custom DLSS resolution](docs/settings.md#quiver-tweaks-and-dlss) control supports one third or 50–100% of each output dimension. Turn off dynamic resolution and the game's own frame generation to use a custom percentage.
 
 For the first stereo test, select DLSS Quality in the game and turn off frame generation. In Quiver, enable **Half side-by-side 3D**, start with separation `0.006` and convergence `3`, and check **Eye pair** for split DLSS history. Set the display or viewer to expand each eye to full width. Use **Swap eyes** if the viewer expects the right eye first. Set separation to zero for mono.
 
@@ -33,18 +35,18 @@ Both games ran with 3840×2160 half side-by-side output on an RTX 5090 under Pro
 | --- | --- | --- |
 | [Independent cameras](docs/stereo.md#independent-cameras) | Live | Live |
 | [Legacy depth reprojection](docs/stereo.md) | Live | Live |
-| DLAA and DLSS render resolution | Live with frame generation off. DLAA needs the updated runtime | Live with frame generation off |
-| [DLSS model selection](docs/dlss.md) | Live with updated runtime and frame generation off | Live |
-| [Multi Frame Generation](docs/dlss.md#setting-up-frame-generation) | Live 2–6× after enabling preparation and restarting | Live 2–4× with native DLSS Frame Generation, up to 6× with optional Streamline 2.14 |
+| DLAA and DLSS render resolution | Live. DLAA needs the updated runtime | Live with the game's frame generation off |
+| [DLSS model selection](docs/dlss.md) | Live with the updated runtime | Live |
+| [Multi Frame Generation](docs/dlss.md#setting-up-frame-generation) | Live 2–6× with preparation | Live 2–6× with preparation. The native mono path also supports 2–4×, up to 6× with updated Streamline |
 | [11 graphics settings, camera shake, field of view and five audio controls](docs/settings.md) | Live | Live |
 
 For **0.5.0**, use a mono profile for frame generation. Both mods suspend NVIDIA frame generation in stereo on that version. In Part I, turn off VSync and the game's own frame generation before using the mod's multiplier.
 
-**Development builds on main** add a separate experimental path for frame generation with independent cameras. It runs DLSS-G separately for each eye and packs the corresponding generated views. See the [live controls](docs/settings.md) and [validation plan](docs/stereo-test-plan.md) before testing.
+With preparation, 0.6.0 runs DLSS-G separately for each eye and packs the matching generated views. The generated images include the interface, so check text and reticles during fast pans. See the [live controls](docs/settings.md) and [validation plan](docs/stereo-test-plan.md).
 
 Quiver Tweaks can supply the DLSS model, quality mode and frame multiplier on supported builds. To change the quality mode, turn off **Force DLAA** first. The 5× and 6× multipliers are experimental. At a 165 Hz output cap, 6× leaves the game about 27.5 real frames per second for input and simulation.
 
-Each [camera pair](docs/native-stereo.md) requires two game renders. The previous completed pair stays on screen while the next left view is drawn, so a counter showing 100 presentations per second normally means 50 new pairs per second. Use DLSS or DLAA for separate temporal histories. The game's built-in TAA can mix the eyes. Viewing comfort on physical stereo hardware still needs testing.
+Each [camera pair](docs/native-stereo.md) requires two game renders. Without preparation the previous pair stays on screen while the game draws the left eye. A counter showing 100 presentations per second then means 50 new pairs per second. With 4× generation, 100 presentations per second means 25 rendered pairs and 75 generated pairs. Use DLSS or DLAA for separate temporal histories. The game's built-in TAA can mix the eyes. Viewing comfort on physical stereo hardware still needs testing.
 
 The [stereo test plan](docs/stereo-test-plan.md) covers timing, disparity, eye order and HUD placement. See the game-specific notes for additional native settings in [Part I](docs/options-part1.md) and [Part II](docs/options-part2.md). The [DLSS 5 lab experiment](docs/dlss.md#dlss-5-lab-experiment) requires a separate, privately supplied library.
 

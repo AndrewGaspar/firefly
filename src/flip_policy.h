@@ -12,10 +12,11 @@ struct Policy {
 
     constexpr bool completed(const eyes::Frame& frame, bool paired, bool held) const {
         return stereoRequested && camerasActive && frame.stereo && frame.eye == 1 &&
-               frame.pair != 0 && paired && !held;
+               frame.pair != 0 && !frame.suppress && paired && !held;
     }
 
     constexpr bool allowGeneration(const eyes::Frame& frame, bool freshPair) const {
+        if (frame.suppress) return false;
         if (stereoRequested) return freshPair && virtualReady;
         return !frame.stereo && (!virtualRequested || virtualReady);
     }

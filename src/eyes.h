@@ -10,6 +10,7 @@ struct Frame {
     bool reset{};      // invalidate temporal data on discontinuity
     bool swap{};       // presentation order, never camera order
     float separation{}, convergence{};
+    bool suppress{}; // right Present only, input resolution changed between eyes
 };
 void init();
 bool available();
@@ -19,6 +20,7 @@ void cancel(uint64_t number);  // scheduler calls if the freeze fails
 Frame frame(uint64_t number);  // engine camera setup, safe on any thread
 void publish(uint64_t number); // engine render scene setup, exactly once
 Frame render();                // temporal hooks, current rendering frame
+void inputExtent(const Frame& frame, unsigned width, unsigned height);
 Frame present();               // presenter calls exactly once per application frame
 void reset();                  // drop pending pairs, e.g. at resize
 } // namespace eyes

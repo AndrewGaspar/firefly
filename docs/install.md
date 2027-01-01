@@ -91,6 +91,43 @@ quiver mods steam:1888930 options set firefly dlss.dlaa= dlss.model= --profile "
 
 **Earlier packages only.** If `quiver tweaks plan` shows a forced driver preset or scale overriding your mod's requests, set `env.DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE=off` on that profile and choose the preset and Force DLAA directly under **Options**. This leaves the game's and global Tweaks unchanged.
 
+## Add a separate Stereo MFG profile
+
+Version 0.6.0 with the [updated NVIDIA runtimes](build.md#optional-nvidia-runtime-overrides) can generate extra frames between completed camera pairs. These examples target a 165 Hz display and a GPU supporting 4×. Use DLSS in the game, with in-game frame generation and HDR off. The profile turns VSync off for this launch without changing the game's saved VSync setting.
+
+Start with a working Stereo profile containing only the corresponding mod. These commands copy its display selection, stereo controls and other profile settings. The copy shares in-game settings and saves. It has its own version pin and Quiver overrides. The original profile and Steam selection stay unchanged. Skip the first command if the specified version is already installed.
+
+**Part I**
+
+```sh
+quiver mods steam:1888930 version add firefly build-latest/firefly/package --label 0.6.0 --no-update
+quiver profiles steam:1888930 create "Firefly Stereo MFG" --from "Firefly Stereo" --shared-settings --mods firefly@0.6.0
+quiver mods steam:1888930 options set firefly dlss.prepare_mfg=true dlss.mfg_hz=165 --profile "Firefly Stereo MFG" --no-live
+quiver tweaks set steam:1888930 sync.vsync=off dlss.sr.scale=dlaa dlss.sr.model=K dlss.fg.frames=4x --profile "Firefly Stereo MFG" --all-displays
+quiver tweaks plan steam:1888930 --profile "Firefly Stereo MFG"
+```
+
+**Part II**
+
+```sh
+quiver mods steam:2531310 version add jackson build-sl214/jackson/package --label 0.6.0 --no-update
+quiver profiles steam:2531310 create "Jackson Stereo MFG" --from "Jackson Stereo" --shared-settings --mods jackson@0.6.0
+quiver mods steam:2531310 options set jackson dlss.prepare_mfg=true dlss.mfg_hz=165 --profile "Jackson Stereo MFG" --no-live
+quiver tweaks set steam:2531310 sync.vsync=off dlss.sr.scale=dlaa dlss.sr.model=M dlss.fg.frames=4x --profile "Jackson Stereo MFG" --all-displays
+quiver tweaks plan steam:2531310 --profile "Jackson Stereo MFG"
+```
+
+Check the plan for the mod providing the DLSS scale, preset and multiplier. If a setting is blocked, check the copy for explicit [mod overrides](#optional-dlss-overrides). Confirm **Independent cameras** and **Half side-by-side 3D**, then [select the new profile](#select-the-profile) and launch. Preparation requires a restart. Check **Presents per frame/pair** for the measured multiplier during gameplay. A 165 Hz cap at 4× permits at most 41.25 new camera pairs per second. Try 3× if movement feels sluggish.
+
+To stop generation live, choose **Game's choice** for the frame multiplier in Tweaks with in-game generation off. For example, run
+
+```sh
+quiver tweaks set steam:1888930 dlss.fg.frames=app --profile "Firefly Stereo MFG" --all-displays
+quiver tweaks set steam:2531310 dlss.fg.frames=app --profile "Jackson Stereo MFG" --all-displays
+```
+
+Run only the line for your game. Return to the original Stereo profile at the next launch to remove preparation and the VSync override.
+
 ## Try the custom scale preview
 
 Version 0.5.0 includes [custom DLSS render percentages](settings.md#quiver-tweaks-and-dlss). The instructions here reproduce the older [v0.4.0-preview](https://github.com/AndrewGaspar/firefly/tree/v0.4.0-preview), which uses depth reprojection only. To keep the Stereo profile intact, first check which versions are installed in Quiver.

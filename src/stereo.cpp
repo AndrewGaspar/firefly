@@ -199,7 +199,7 @@ struct Frame {
     Texture colour, depth, scene, readback, firstEye, secondEye, delivered;
     Texture recordedScene, recordedFinal;
     UINT64 submitted{};
-    bool sampled = false;
+    bool sampled = false, newPair = false;
     UINT64 traceSerial{};
     UINT traceBuffer{};
     eyes::Frame expected{};
@@ -262,6 +262,7 @@ struct Renderer {
     ComPtr<ID3D12PipelineState> generatedPipelines[generatedSlots];
     static_assert(count >= 3); // current render and both previous views
     ComPtr<ID3D12Device> device;
+    ComPtr<ID3D12CommandQueue> submissionQueue;
     ComPtr<ID3D12Fence> fence;
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> pso;
@@ -301,7 +302,7 @@ struct Renderer {
     Frame* lastPair() {
         if (!serial || failed) return nullptr;
         auto& f = frames[(serial - 1) % count];
-        return f.sampled && f.traceSerial + 1 == serial && f.expected.stereo &&
+        return f.sampled && f.newPair && f.traceSerial + 1 == serial && f.expected.stereo &&
                f.expected.eye == 1 && f.firstEye && f.secondEye ? &f : nullptr;
     }
 
@@ -328,6 +329,19 @@ struct Renderer {
         if (!fence && !ok(device->CreateFence(0, D3D12_FENCE_FLAG_NONE,
             IID_PPV_ARGS(&fence)), "create fence")) return false;
         return marker.init(device.Get());
+    }
+
+    bool bindQueue(ID3D12CommandQueue* queue) {
+        if (submissionQueue.Get() == queue) return true;
+        // A higher fence value on a second queue says nothing about the
+        // first queue's work. Never cross-signal or reuse a recorded game
+        // capture across this boundary.
+        if (submissionQueue) {
+            if (recorded || colourRecorded || !complete(serial)) return false;
+            stopCapture();
+        }
+        submissionQueue = queue;
+        return true;
     }
 
     bool signature() {
@@ -404,6 +418,13 @@ struct Renderer {
             return false;
         UINT w = UINT(d.Width), h = d.Height;
         Frame& f = frame();
+        const auto& previous = frames[(serial + count - 1) % count];
+        // Repeating through one suppressed right eye and the following
+        // left can span all four slots. Preserve the old image while the
+        // new left is recorded. The last display references retire it.
+        if (camera && camera->eye == 0 && f.colour &&
+            (f.colour == previous.firstEye || f.colour == previous.secondEye))
+            f.colour.Reset();
         if (!pipeline(d.Format) || !texture(device.Get(), f.colour, w, h, d.Format,
                                             D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) ||
             !f.prepare(device.Get(), pso.Get())) return false;
@@ -425,13 +446,16 @@ struct Renderer {
         if (consume) {
             output = pairing.next(*camera);
             if (output.action != Action::flat) {
-                // Frame n always contains a full-resolution, pre-pack copy
-                // of game render n. Repeating the preceding pair reads
-                // n-2 and n-1. These references survive until this slot's
-                // fence, even if a resize replaces an earlier slot.
-                unsigned back = unsigned(output.action == Action::repeat);
-                f.firstEye = frames[(serial + count - back - 1) % count].colour;
-                f.secondEye = frames[(serial + count - back) % count].colour;
+                // A repeat references the last displayed pair in its
+                // original display order, even across a suppressed frame.
+                if (output.action == Action::repeat) {
+                    f.firstEye = previous.firstEye;
+                    f.secondEye = previous.secondEye;
+                } else {
+                    f.firstEye = previous.colour;
+                    f.secondEye = f.colour;
+                    if (output.swap) f.firstEye.Swap(f.secondEye);
+                }
                 auto compatible = [&](const Texture& eye) {
                     if (!eye) return false;
                     auto s = eye->GetDesc();
@@ -440,7 +464,7 @@ struct Renderer {
                 if (!compatible(f.firstEye) || !compatible(f.secondEye)) {
                     pairing.clear();
                     output = {};
-                } else if (output.swap) f.firstEye.Swap(f.secondEye);
+                }
             }
         }
         const bool paired = output.action != Action::flat;
@@ -570,7 +594,7 @@ struct Renderer {
         colours(read, dest);
         if (!hold) {
 #ifdef QUIVER_PAIR_BURST
-            if (paired) burst::stamp(list, rtv, w, h, camera->pair - unsigned(output.action == Action::repeat), output.swap, 0);
+            if (paired) burst::stamp(list, rtv, w, h, output.pair, output.swap, 0);
             if (camera && burst::requested(serial)) {
                 transition(list, back.Get(), target, source);
                 f.shot.record(device.Get(), list, back.Get(), serial);
@@ -585,6 +609,7 @@ struct Renderer {
         ID3D12CommandList* lists[]{list};
         queue->ExecuteCommandLists(1, lists);
         f.sampled = true;
+        f.newPair = output.action == Action::pair;
         f.expected = camera ? *camera : eyes::Frame{};
         f.traceSerial = serial;
         f.traceBuffer = bufferIndex;
@@ -598,7 +623,8 @@ struct Renderer {
             repeats += output.action == Action::repeat;
             flats += output.action == Action::flat;
             held += hold;
-            if (trace || cameraFrames <= 12 || (paired && pairs <= 6) || cameraFrames % 600 == 0)
+            if (trace || cameraFrames <= 12 || (cameraFrames <= 600 && paired && pairs <= 6) ||
+                cameraFrames % 600 == 0)
                 modLog("stereo: camera serial=%llu frame=%llu pair=%llu eye=%u reset=%u action=%s left=%llu right=%llu swap=%u held=%u requested=%u",
                        serial, camera->number, camera->pair, camera->eye, unsigned(camera->reset),
                        output.action == Action::pair ? "pair" : paired ? "repeat" : "flat",
@@ -779,7 +805,7 @@ Presentation present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float sep
         if (!(separation > 0) && !r.recorded && !r.colourRecorded) return {};
     }
     if (r.serial == 0) modLog("stereo: first Present chain=%p queue=%p", chain, queue);
-    if (!r.ready(queue) || !r.complete(f.submitted)) {
+    if (!r.ready(queue) || !r.bindQueue(queue) || !r.complete(f.submitted)) {
         r.pairing.clear();
         return {};
     }
@@ -934,5 +960,6 @@ void resize() {
         r.scene.Reset();
         r.delivered.Reset();
     }
+    if (!r.recorded && !r.colourRecorded) r.submissionQueue.Reset();
 }
 }

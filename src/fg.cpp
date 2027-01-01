@@ -141,6 +141,9 @@ struct Frame {
     UINT64 id{}, order{};
     ComPtr<ID3D12CommandQueue> owner;
 
+    void trimOutputs(unsigned keep) {
+        for (unsigned i = keep; i < std::size(generated); ++i) generated[i].Reset();
+    }
     bool prepare(ID3D12Device* device) {
         if (!allocator && FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
                                                                 IID_PPV_ARGS(&allocator)))) return false;
@@ -167,6 +170,7 @@ std::atomic<UINT> pendingDrops, busyDrops, lockDrops;
 struct Generator {
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12Fence> fence;
+    ComPtr<ID3D12CommandQueue> timeline;
     Frame frames[6]; // three in-flight pairs of guide captures
     UINT64 packedFence[3]{}, pairId{};
     unsigned nextDescriptor{};
@@ -182,7 +186,7 @@ struct Generator {
     double totalMs{};
     UINT gaps{}, window{};
     UINT64 windowStart{};
-    bool reset = true, warnedUnstable{}, signalFailed{};
+    bool reset = true, warnedUnstable{}, signalFailed{}, outputsInUse{};
     Clock::time_point last{};
 
     // Workers can record more than one evaluation before a queue submission.
@@ -214,6 +218,27 @@ struct Generator {
         for (auto& f : frames)
             if (f.owner && (!oldest || f.order < oldest->order)) oldest = &f;
         return oldest;
+    }
+
+    // Explicitly switching generation off can otherwise leave almost a
+    // gigabyte of 4K outputs resident. Never block for outstanding work.
+    void trimIdle() {
+        if (!outputsInUse || !fence || signalFailed) return;
+        const UINT64 done = fence->GetCompletedValue();
+        if (done == UINT64_MAX) {
+            stop("device removed");
+            return;
+        }
+        outputsInUse = false;
+        for (auto& f : frames) {
+            if (f.id || done < f.serial) {
+                outputsInUse = true;
+                continue;
+            }
+            f.trimOutputs(0);
+            f.colors[0].Reset();
+            f.colors[1].Reset();
+        }
     }
 
     void observe() {
@@ -303,10 +328,7 @@ struct Generator {
         }
         if (!f.submit(queue)) return stop("creation submission");
         modLog(MOD_NAME " %s creation submitted", label());
-        if (FAILED(queue->Signal(fence.Get(), ++serial))) {
-            signalFailed = true;
-            return stop("creation signal");
-        }
+        if (!signal(queue)) return false;
         f.serial = serial;
         if (!wait(serial) || result != 1 || !handle || (format.paired && !companion) || !f.next()) return stop("feature creation");
         modLog(MOD_NAME " %s creation completed", label());
@@ -451,10 +473,9 @@ struct Generator {
         const UINT outputs = std::max(count, 1u);
         // Both slots passed reserve's reuse fence. A lower live multiplier
         // can now give the unused full-resolution textures back to D3D12.
-        for (UINT i = outputs; i < std::size(f.generated); ++i) {
-            f.generated[i].Reset();
-            if (left) left->generated[i].Reset();
-        }
+        outputsInUse = true;
+        f.trimOutputs(outputs);
+        if (left) left->trimOutputs(outputs);
         for (UINT i = 0; i < outputs; ++i) {
             if (!ensure(device.Get(), f.generated[i], format.width, format.height, d.Format, write) ||
                 (left && !ensure(device.Get(), left->generated[i], format.width, format.height, d.Format, write))) {
@@ -571,12 +592,23 @@ struct Generator {
         reset = interrupted;
     }
 
-    void finish(ID3D12CommandQueue* q, Frame& f) {
+    bool signal(ID3D12CommandQueue* q) {
+        if (signalFailed) return false;
+        // Even a discarded capture has recorded copies. A higher value
+        // signalled by a different queue must never retire those copies.
+        if (timeline && timeline.Get() != q) {
+            signalFailed = true;
+            return stop("multiple guide queues");
+        }
+        if (!timeline) timeline = q;
         if (FAILED(q->Signal(fence.Get(), ++serial))) {
             signalFailed = true;
-            stop("queue signal");
+            return stop("queue signal");
         }
-        f.serial = serial;
+        return true;
+    }
+    void finish(ID3D12CommandQueue* q, Frame& f) {
+        if (signal(q)) f.serial = serial;
     }
     void clear() {
         // No later queue signal can prove lifetime for an unsignalled
@@ -919,6 +951,7 @@ void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
         retired[i]->owner.Reset();
         retired[i]->id = 0;
     }
+    if (requested() && options.mfg <= 1) g.trimIdle();
 }
 
 void resize() {
