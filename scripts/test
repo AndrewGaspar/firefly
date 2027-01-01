@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Build the stock mods and run the tests that do not need a game or a GPU.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if (( $# > 1 )) || [[ $# == 1 && $1 != --wine ]]; then
+    echo "usage: scripts/test [--wine]" >&2
+    exit 2
+fi
+scripts/build
+scripts/check-package
+tests/stereo
+tests/dlss
+if [[ ${1-} == --wine ]]; then
+    tests/settings
+fi
+echo "All requested tests passed."

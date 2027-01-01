@@ -15,6 +15,10 @@ Use `scripts/build firefly` or `scripts/build jackson` to build one mod. Pass th
 | `build/jackson/package` | Installable Quiver mod for Part II Remastered |
 | `build/firefly/mod` and `build/jackson/mod` | Flat overlays for `quiver lab launch --mod` |
 
+## Local tests
+
+Run `scripts/test` to build and check both stock packages and exercise the projection math and DLSS controls with a native C++20 compiler. Use `scripts/test --wine` to also exercise the Windows SDK and configuration reloads for both runtime variants in a temporary Wine prefix. These checks require no game, GPU, or NVIDIA runtime download.
+
 ## Optional NVIDIA runtime overrides
 
 The default build leaves the game's DLSS DLLs in place. To test the pinned NVIDIA 310.9.16 release, use a separate build.
