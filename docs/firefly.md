@@ -110,3 +110,18 @@ vertical offset of one pixel. Mono gave 30 matches and a full-width view.
 These checks cover the game output in the lab, without testing display
 hardware or comfort. The effect is depth reprojection, so occluded surfaces
 and reflections can appear wrong. Menus and subtitles need visual review.
+
+## Preset M at 4K
+
+With commit `5c67e2e` built using `scripts/build --latest-dlss`, the
+Hometown run used stereo from startup, separation and near limit 0.020,
+convergence 3, DLAA and preset M. The only driver override was
+`DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE=off`. This lets the mod request the
+preset through NGX. Native-resolution DLAA produced 3840×2160 depth and
+the NGX creation call succeeded. The gameplay capture had 254 matching
+patches with horizontal 5th, median and 95th percentiles of −13.66, +0.83
+and +23.38 pixels per eye. The 95th-percentile absolute vertical offset
+was one pixel. The GPU depth flag was set in all 600 frames of a sample
+that included 67 overlapping CPU recordings. That measurement applies
+to this interval of 3D rendering. A loading screen or video may have no
+depth at all.

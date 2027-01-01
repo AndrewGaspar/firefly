@@ -43,6 +43,37 @@ workaround for that configuration. The lab also has a fresh prefix,
 gamescope and a separate shader cache, so it doesn't isolate the cause
 or verify the desktop launch.
 
+## Stereo validation
+
+Jackson commit `5c67e2e` with the optional NVIDIA 310.9.16 runtimes
+started in half side-by-side mode and reached horseback gameplay in
+**Jackson → Patrol**. This test used the same 4K lab configuration with
+the descriptor buffer workaround. The game still showed dynamic DLSS,
+with frame generation off. Jackson had `enabled=1`, `dlaa=1`, `model=13`,
+and otherwise default settings. The only NVIDIA DRS override in the lab
+was `DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE=off`.
+
+NGX reported a 3840×2160 input and output, DLAA, and application preset M.
+The game supplied a 3840×2160 depth texture. The compositor reported
+fresh depth in all 600 frames of one continuous gameplay sample. Two
+captures at different points on horseback gave the following results
+with [the disparity test](../tests/disparity.py). Horizontal values are
+percentages of one packed eye's width.
+
+| Capture | Matches | 5th | Median | 95th | 95th absolute vertical offset |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stream crossing | 415 | −1.812% | −1.422% | −0.254% | 0 px |
+| Farther along the trail | 342 | −1.758% | −1.412% | −0.315% | 1 px |
+
+The images show some stretching at the outer edges. This test covers
+the packed game image in the lab. A physical stereo display still needs
+an eye-order and comfort check.
+
+In a separate run on the same scene, switching eye order changed median
+disparity from −1.193% to +1.208%. With the driver override absent,
+changing the INI preset from M to K and back to M changed the corresponding
+NGX creation log entries during the same process.
+
 ## Chapter checks
 
 On a completed original playthrough, **Story → Original → Chapters** offers

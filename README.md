@@ -11,6 +11,8 @@ Two experimental [Quiver](https://github.com/AndrewGaspar/quiver) mods for the S
 
 [Build and check the packages](docs/build.md) with `scripts/build` and `scripts/check-package`. The optional `--latest-dlss` build uses pinned NVIDIA runtimes. [Create a Quiver stereo profile](docs/install.md) to switch between the mod and vanilla. Use a licensed installation of each game. Keep game binaries, screenshots, private save fixtures and crash logs outside source control.
 
+The [4K lab checkpoint](https://github.com/AndrewGaspar/firefly/tree/5c67e2e) used the optional runtime build, DLAA and preset M. Main includes newer experimental features.
+
 For the first stereo test, enable DLSS Quality in the game and leave frame generation off. In Quiver, enable **Half side-by-side 3D** and set the display or viewer to expand each eye to full width. Start with low separation and use **Swap eyes** if depth looks reversed. Set separation to zero for mono.
 
 ## Lab results
