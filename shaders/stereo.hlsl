@@ -40,6 +40,13 @@ float4 displaced(Texture2D<float4> image, float2 uv, float neighbour) {
 }
 
 float4 ps(float4 position : SV_Position) : SV_Target {
+    // The game can rotate its buffers independently of DXGI. Preserve
+    // this render at full resolution before consuming either pair.
+    [branch] if (useScene == 3) {
+        int3 pixel = int3(position.xy, 0);
+        if (fresh.Load(24) == 1) return scene.Load(pixel);
+        return colour.Load(pixel);
+    }
     float2 uv = position.xy * invDisplay;
     int eye = uv.x < 0.5 ? 1 : -1;
     uv.x = frac(uv.x * 2);

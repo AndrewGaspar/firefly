@@ -1,6 +1,121 @@
-# Part I camera research
+# Independent camera rendering
 
-The [lab probe](../research/camera) rendered Part I's main menu geometry from two different viewpoints within the same update. **This is an experiment with visible lighting and post-processing errors.** Full per-eye rendering and gameplay remain unverified. The [default stereo path](stereo.md) uses depth reprojection.
+See [Stereo 3D](stereo.md) for player controls. Both games use the same
+[camera implementation](../src/eyes.cpp), [lens math](../src/eye_camera.h)
+and [clock hold](../src/clock_pair.cpp). Each eye receives a full engine
+render. The old menu experiment below is separate research.
+
+## Validated locations
+
+Addresses are executable-relative. The installer checks the PE timestamp,
+image size, complete function checksums and both Streamline camera
+call targets. Missing checks disable camera pairing. A build update needs
+new checks and a repeat of the lab calibration before enabling the hooks.
+
+| Property | Part I | Part II |
+| --- | --- | --- |
+| Executable | `tlou-i.exe` | `tlou-ii.exe` |
+| Timestamp | `685bebe1` | `687df976` |
+| Image size | `8451000` | `9a68000` |
+| Clock update | `200d410` | `156fa00` |
+| Camera setter | `1f0d9e0` | `13920a0` |
+| Camera rebuild | `1f0b070` | `138ea80` |
+| Frame preparation | `11c4ecc` | `2a1440` |
+| Main camera pointer in frame | `+13758` | `+13530` |
+| Global shader constants | `1ef0604` | `132baf0` |
+| Previous camera array | `65821e0` | `824c3a0` |
+| Active render job frame | `3b3e44` | `12d5680` |
+| Streamline current camera call returns to | `1f28d8e` | `1346de7` |
+| Streamline previous camera call returns to | `1f28d96` | `1346def` |
+
+## Timing and history
+
+The first clock update assigns the frame number, pair ID, eye, settings
+and reset state. During the second render the clock hook passes zero
+elapsed time to all ten clock updates. It verifies the observed times and
+the two frame clocks before accepting the second view. The skipped interval
+is applied on the next update. Each render retains its own increasing engine
+frame number, job record and command lists. See [render scheduling](render-scheduling.md)
+for the frame dependencies. UI, asynchronous effects and non-clock-driven
+work can still change between the two renders.
+
+The camera setter stores the original main camera on the left and reuses
+that pose and jitter on the right. A missing partner or camera cut between
+views discards the pair. A large change in position, direction or zoom
+before a new left view resets both eye histories. Native DLSS reset flags
+also propagate through the temporal integration. Each eye's previous
+camera comes from two render iterations back. The global shader constants
+carry the corresponding previous eye position at byte offset `3d0`.
+
+The next view can already be in the global camera array while Streamline
+is requesting the current view. Both Streamline camera getters therefore
+use the active render job and a snapshot of its own current and previous
+poses. The presenter keeps its own queue, including pending mono renders
+during a live switch. Its ordering is separate from the temporal callbacks.
+
+## Lens calibration
+
+The engine stores a scale and offset vector at `Camera + 380` in the
+`3d0`-byte structure shared by the two games. Its projection builders
+negate the horizontal offset at `+388`. Set that field before rebuilding
+each camera, then adjust the unjittered projection and corresponding
+world and relative matrices. Editing only the post-build matrices left
+the rasterized scene unshifted in a title-screen control.
+
+For signed clip shift `s`, move the camera along its local X axis by
+`s * convergence / projection[0]`. The measured horizontal scale is
+negative. The left view uses `s = -separation`. Both optical axes remain
+parallel. A point at depth `z` has left-minus-right disparity
+`separation * (convergence / z - 1)` in units of one eye width. The
+near and far planes remain game-controlled. The host test exercises
+the screen plane, signed disparity, zero offset, invalid input and cuts.
+
+```sh
+c++ -std=c++20 -Wall -Wextra -Werror tests/camera_lens.cpp -o /tmp/camera-lens
+/tmp/camera-lens
+```
+
+At 1920×1080 half-SBS, separation `0.020` and convergence `3.0`,
+adding the native lens offset moved the median Part I title disparity
+from about +51 to +31 packed pixels and the bedroom disparity from
+about +19 to zero. The expected change was −19.2 pixels. In the
+3840×2160 Part II Patrol test, distant trees moved from about +5 to
+−34 pixels and Ellie from +30 to −8, close to the expected −38.4.
+
+The Part I close-up control used separation `0.006`, convergence `3.0`
+and a packed width of 960 pixels per eye. In one couch shot, the face
+region had 637 reciprocal patch matches. Median horizontal disparity
+was +7 pixels and its 95th percentile was +8. Five opening shots had
+95th percentile absolute disparities between 5 and 16 pixels. In the
+bedroom the nearby lamp reached 17 pixels at the 95th percentile,
+compared with 51 at separation `0.020`. These samples describe the
+tested views. Objects very close to the lens can exceed these values.
+
+## Verifying a lab build
+
+Enable `QUIVER_PAIR_TRACE=1` in Quiver Lab. Check camera, clock, render,
+Streamline, NGX, GPU and presentation records together with
+[the trace checker](../tests/pair_trace.py). In a build compiled with
+`QUIVER_PAIR_BURST`, keep camera pairing enabled at a positive separation
+and choose only one of these optional controls.
+
+| Lab variable | Control |
+| --- | --- |
+| `QUIVER_PAIR_ZERO=1` | Render both eyes at the original pose and lens. Check the pair during a pan. |
+| `QUIVER_PAIR_SHIFT=1` | Apply only the lens offset. The scene should move uniformly while flat UI stays in place. |
+| `QUIVER_PAIR_PULSE=1` | Move 0.032 units on engine frame numbers congruent to 1 modulo 4. All other frames keep the original pose. |
+
+Use [pulse.py](../research/pairs/pulse.py) with a stationary raw burst.
+A camera pulse must appear in the intended physical image. Matching
+evaluation tags alone missed a launch where the logical game buffer
+was one image ahead of the swapchain index.
+
+## Historical Part I menu experiment
+
+The following notes describe a standalone geometry experiment from before
+the independent camera implementation. It reached the curtain menu only
+with visible lighting and post-processing errors. The experiment and
+its descriptor mirroring are absent from the packaged mods.
 
 ## Reproduce the probe
 
@@ -43,7 +158,7 @@ All addresses are RVAs for `tlou-i.exe`, timestamp `685bebe1`, image size `08451
 | `1ef0604` | Global shader constant setup, takes the frame as its second argument, consumes slot 0 |
 | `20124d4` | Conditional use of slot 1 at `201254f`, in a path that otherwise builds a reflection camera |
 
-The camera's view-to-world, world-to-view and projection matrices start at `0`, `40` and `80`. The orientation vectors are at `310`, `320`, `330`, the eye position at `340`, and inverse aspect, zoom, near and far planes at `350` through `35c`. The frame starts with a 64-bit number. In the prepare job the engine compares current and previous directions, position delta and zoom before setting the flag at `15a87`. That flag is a candidate indicator of temporal continuity.
+The camera's view-to-world, world-to-view and projection matrices start at `0`, `40` and `80`. The orientation vectors are at `310`, `320`, `330`, the eye position at `340`, and inverse aspect, zoom, near and far planes at `350` through `35c`. The frame starts with a 64-bit number. In the prepare job the engine compares current and previous directions, position delta and zoom before setting the flag at `15a87`. The comparison detects a nearly stationary camera. It cannot reliably identify all camera cuts.
 
 ## Measurements
 
@@ -134,6 +249,6 @@ mkdir -p build/camera/wine
 WINEPREFIX="$PWD/build/camera/wine" wine build/camera/pair_test.exe
 ```
 
-## What to try next
+## Original experiment constraints
 
 Keep pose and prior pose per eye and share one jitter sequence. Separate DLSS viewports, TAA, motion, fog, ambient occlusion and reflection histories. Keep world updates, culling queues, streaming and UI advancement to one per simulation. Widen the central culling frustum to cover both off-axis projections. Correlate jobs by frame number, since a single thread-local eye state cannot cover the observed workers. Before accepting a pair, test zero separation with replay forced on, camera cuts, lateral motion and visibility around foreground edges.

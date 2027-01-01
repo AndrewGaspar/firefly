@@ -13,9 +13,9 @@
 #include <cstdint>
 #include <wrl/client.h>
 #include "hud.h"
+#include "game_buffer.h"
 #ifdef QUIVER_PAIR_BURST
 #include "../research/pairs/burst.h"
-#include "../research/pairs/target.h"
 #endif
 #ifdef QUIVER_NATIVE_DEPTH
 #include "../research/depth/native.h"
@@ -95,10 +95,11 @@ void copy(ID3D12GraphicsCommandList* list, ID3D12Resource* dst, ID3D12Resource* 
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
 }
 
-bool texture(ID3D12Device* device, Texture& out, UINT width, UINT height, DXGI_FORMAT format) {
+bool texture(ID3D12Device* device, Texture& out, UINT width, UINT height, DXGI_FORMAT format,
+             D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE) {
     if (out) {
         auto old = out->GetDesc();
-        if (old.Width == width && old.Height == height && old.Format == format) return true;
+        if (old.Width == width && old.Height == height && old.Format == format && old.Flags == flags) return true;
     }
     D3D12_RESOURCE_DESC d{};
     d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -106,6 +107,7 @@ bool texture(ID3D12Device* device, Texture& out, UINT width, UINT height, DXGI_F
     d.Height = height;
     d.DepthOrArraySize = d.MipLevels = d.SampleDesc.Count = 1;
     d.Format = format;
+    d.Flags = flags;
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     heap.CreationNodeMask = heap.VisibleNodeMask = 1;
@@ -148,7 +150,7 @@ bool traceEnabled() {
 }
 
 bool buffer(ID3D12Device* device, Texture& resource, D3D12_HEAP_TYPE type,
-            D3D12_RESOURCE_STATES initial, UINT bytes = 24) {
+            D3D12_RESOURCE_STATES initial, UINT bytes = 32) {
     D3D12_RESOURCE_DESC d{};
     d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
     d.Width = bytes;
@@ -191,7 +193,7 @@ struct Frame {
     ComPtr<ID3D12GraphicsCommandList> list;
     ComPtr<ID3D12DescriptorHeap> views, rtv;
     ComPtr<ID3D12PipelineState> pipeline;
-    Texture colour, depth, scene, readback, firstEye, secondEye;
+    Texture colour, depth, scene, readback, firstEye, secondEye, delivered;
     UINT64 submitted{};
     bool sampled = false;
     UINT64 traceSerial{};
@@ -231,10 +233,10 @@ struct Frame {
             IID_PPV_ARGS(&allocator)), "create allocator")) return false;
         D3D12_DESCRIPTOR_HEAP_DESC h{};
         h.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-        h.NumDescriptors = 1;
+        h.NumDescriptors = 2;
         if (!rtv && !ok(device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&rtv)), "RTV heap")) return false;
         h.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        h.NumDescriptors = 3;
+        h.NumDescriptors = 6;
         h.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         if (!views && !ok(device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&views)), "SRV heap")) return false;
         if (!readback && !buffer(device, readback, D3D12_HEAP_TYPE_READBACK, dest)) return false;
@@ -247,6 +249,7 @@ struct Frame {
 };
 
 void captureScene(hud::List*, ID3D12Resource*, hud::Barriers, D3D12_RESOURCE_STATES);
+void captureFinal(game_buffer::List*, ID3D12Resource*, UINT, game_buffer::Barriers);
 
 struct Renderer {
     static constexpr unsigned count = 4;
@@ -269,7 +272,8 @@ struct Renderer {
     }();
 
     Marker marker;
-    Texture depth, scene;
+    Texture depth, scene, delivered;
+    bool following{}, finalRecorded{};
     unsigned hudFrames = 0;
     DXGI_FORMAT srv{};
     Projection projection{};
@@ -375,7 +379,8 @@ struct Renderer {
             return false;
         UINT w = UINT(d.Width), h = d.Height;
         Frame& f = frame();
-        if (!pipeline(d.Format) || !texture(device.Get(), f.colour, w, h, d.Format) ||
+        if (!pipeline(d.Format) || !texture(device.Get(), f.colour, w, h, d.Format,
+                                            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) ||
             !f.prepare(device.Get(), pso.Get())) return false;
 
         if (serial == 0) modLog("stereo: prepared, creating views");
@@ -383,7 +388,16 @@ struct Renderer {
         Output output{};
         f.firstEye.Reset();
         f.secondEye.Reset();
-        if (camera) {
+        auto list = f.list.Get();
+        const bool follow = camera && !(d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) &&
+                            game_buffer::label(list, sc.Get(), back.Get(), captureFinal) &&
+                            texture(device.Get(), delivered, w, h, d.Format);
+        const bool consume = follow && following;
+        game_buffer::enabled.store(follow, std::memory_order_relaxed);
+        following = follow;
+        f.delivered = delivered;
+        if (!consume) pairing.clear();
+        if (consume) {
             output = pairing.next(*camera);
             if (output.action != Action::flat) {
                 // Frame n always contains a full-resolution, pre-pack copy
@@ -433,11 +447,6 @@ struct Renderer {
         // Ignore any marker left by a previously recorded game list.
         constants.useScene = paired ? 2 : UINT(useScene && sceneBound);
         sceneBound = false;
-        auto list = f.list.Get();
-#ifdef QUIVER_PAIR_BURST
-        if (trace && camera)
-            target_trace::label(list, sc.Get(), back.Get(), marker.words.Get(), marker.flag.Get());
-#endif
 #ifdef QUIVER_NATIVE_DEPTH
         if (camera) native_depth::disable();
         else native_depth::arm(list, w, h, options, sdr.load(std::memory_order_relaxed));
@@ -462,9 +471,49 @@ struct Renderer {
 #ifdef QUIVER_DEPTH_PROBE
         depth_probe::arm(list);
 #endif
-        transition(list, back.Get(), display, source);
-        copy(list, f.colour.Get(), back.Get());
-        transition(list, back.Get(), source, hold ? display : target);
+        D3D12_VIEWPORT viewport{0, 0, float(w), float(h), 0, 1};
+        D3D12_RECT rect{0, 0, LONG(w), LONG(h)};
+        list->RSSetViewports(1, &viewport);
+        list->RSSetScissorRects(1, &rect);
+        list->SetGraphicsRootSignature(root.Get());
+        ID3D12DescriptorHeap* heaps[]{f.views.Get()};
+        list->SetDescriptorHeaps(1, heaps);
+        list->SetGraphicsRootShaderResourceView(2, marker.flag->GetGPUVirtualAddress());
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        auto markerRead = read | source;
+        transition(list, marker.flag.Get(), D3D12_RESOURCE_STATE_COMMON, markerRead);
+        if (consume) {
+            // Vulkan conditional rendering doesn't apply to transfer
+            // operations. Select the queue-ordered game copy in a draw.
+            const auto step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            auto gpu = f.views->GetGPUDescriptorHandleForHeapStart();
+            gpu.ptr += 3 * step;
+            cpu.ptr += step;
+            view(device.Get(), back.Get(), d.Format, cpu);
+            cpu.ptr += step;
+            view(device.Get(), nullptr, DXGI_FORMAT_R32_FLOAT, cpu);
+            cpu.ptr += step;
+            view(device.Get(), delivered.Get(), d.Format, cpu);
+            auto captureTarget = rtv;
+            captureTarget.ptr += device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            device->CreateRenderTargetView(f.colour.Get(), nullptr, captureTarget);
+            transition(list, back.Get(), display, read);
+            transition(list, delivered.Get(), dest, read);
+            transition(list, f.colour.Get(), dest, target);
+            auto select = constants;
+            select.useScene = 3;
+            list->OMSetRenderTargets(1, &captureTarget, FALSE, nullptr);
+            list->SetGraphicsRootDescriptorTable(0, gpu);
+            list->SetGraphicsRoot32BitConstants(1, 10, &select, 0);
+            list->DrawInstanced(3, 1, 0, 0);
+            transition(list, f.colour.Get(), target, dest);
+            transition(list, delivered.Get(), read, dest);
+            transition(list, back.Get(), read, hold ? display : target);
+        } else {
+            transition(list, back.Get(), display, source);
+            copy(list, f.colour.Get(), back.Get());
+            transition(list, back.Get(), source, hold ? display : target);
+        }
         auto colours = [&](D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
             if (hold) return;
             if (paired) {
@@ -475,21 +524,10 @@ struct Renderer {
         colours(dest, read);
         if (active) transition(list, depth.Get(), dest, read);
         if (useScene) transition(list, f.scene.Get(), dest, read);
-        auto markerRead = read | source;
-        transition(list, marker.flag.Get(), D3D12_RESOURCE_STATE_COMMON, markerRead);
 
-        D3D12_VIEWPORT viewport{0, 0, float(w), float(h), 0, 1};
-        D3D12_RECT rect{0, 0, LONG(w), LONG(h)};
-        list->RSSetViewports(1, &viewport);
-        list->RSSetScissorRects(1, &rect);
         if (!hold) list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-        list->SetGraphicsRootSignature(root.Get());
-        ID3D12DescriptorHeap* heaps[]{f.views.Get()};
-        list->SetDescriptorHeaps(1, heaps);
         list->SetGraphicsRootDescriptorTable(0, f.views->GetGPUDescriptorHandleForHeapStart());
         list->SetGraphicsRoot32BitConstants(1, 10, &constants, 0);
-        list->SetGraphicsRootShaderResourceView(2, marker.flag->GetGPUVirtualAddress());
-        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         if (!hold) list->DrawInstanced(3, 1, 0, 0);
 
         list->CopyBufferRegion(f.readback.Get(), 0, marker.flag.Get(), 0, trace ? 24 : 8);
@@ -498,6 +536,10 @@ struct Renderer {
         marker.write(list, false, 4);
         if (trace) marker.write(list, false, 16);
         if (trace) marker.write(list, false, 20);
+        if (camera) {
+            marker.write(list, false, 24);
+            marker.write(list, false, 28);
+        }
         if (active) transition(list, depth.Get(), read, dest);
         if (useScene) transition(list, f.scene.Get(), read, dest);
         colours(read, dest);
@@ -565,6 +607,24 @@ struct Renderer {
 Renderer& renderer() {
     static auto* r = new Renderer;
     return *r;
+}
+
+void captureFinal(game_buffer::List* list, ID3D12Resource* back, UINT index, game_buffer::Barriers original) {
+    Guard guard;
+    auto& r = renderer();
+    if (!r.following || !r.delivered || r.failed) return;
+    auto d = back->GetDesc(), s = r.delivered->GetDesc();
+    if (d.Width != s.Width || d.Height != s.Height || d.Format != s.Format) return;
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition = {back, 0, display, source};
+    original(list, 1, &b);
+    copy(list, r.delivered.Get(), back);
+    r.finalRecorded = true;
+    r.marker.write(list, true, 24);
+    if (r.trace) list->CopyBufferRegion(r.marker.flag.Get(), 20, r.marker.words.Get(), index * 4, 4);
+    std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+    original(list, 1, &b);
 }
 
 void captureScene(hud::List* list, ID3D12Resource* scene, hud::Barriers original,
@@ -671,7 +731,11 @@ Presentation present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float sep
     Guard guard;
     auto& r = renderer();
     Frame& f = r.frame();
-    if (!camera || !(separation > 0)) r.pairing.clear();
+    if (!camera || !(separation > 0)) {
+        r.pairing.clear();
+        r.following = false;
+        game_buffer::enabled.store(false, std::memory_order_relaxed);
+    }
     if (camera || !(separation > 0)) {
         hud::disable();
 #ifdef QUIVER_NATIVE_DEPTH
@@ -679,7 +743,7 @@ Presentation present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float sep
 #endif
         latestDepth.store(false, std::memory_order_relaxed);
         r.active = r.sceneBound = false;
-        if (!(separation > 0) && !r.recorded) return {};
+        if (!(separation > 0) && !r.recorded && !r.finalRecorded) return {};
     }
     if (r.serial == 0) modLog("stereo: first Present chain=%p queue=%p", chain, queue);
     if (!r.ready(queue) || !r.complete(f.submitted)) {
@@ -687,6 +751,7 @@ Presentation present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float sep
         return {};
     }
     f.depth = r.depth; // Keep the shared surface alive through its last use.
+    f.delivered = r.delivered;
 #ifdef QUIVER_PAIR_BURST
     f.shot.save();
 #endif
@@ -696,8 +761,8 @@ Presentation present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float sep
     if (!result.packed) r.pairing.clear();
     // Even a toggle to mono can leave a depth copy outstanding on the game
     // list. Retire it with the same fence as a successful composition.
-    if (result.packed || r.recorded) {
-        r.recorded = false;
+    if (result.packed || r.recorded || r.finalRecorded) {
+        r.recorded = r.finalRecorded = false;
         f.submitted = ++r.serial;
         r.failed = !ok(queue->Signal(r.fence.Get(), f.submitted), "signal fence");
     }
@@ -717,6 +782,8 @@ void resize() {
     latestDepth.store(false, std::memory_order_relaxed);
     auto& r = renderer();
     r.pairing.clear();
+    r.following = false;
+    game_buffer::enabled.store(false, std::memory_order_relaxed);
     r.active = r.sceneBound = false;
     if (!r.complete(r.serial)) modLog("stereo: resize fence timed out");
 }

@@ -213,8 +213,10 @@ void capture(ID3D12GraphicsCommandList* list, UINT viewport, const Depth* local,
     const auto options = settings::get();
     if (options.independent && evaluation && pairTrace() && viewport == 0)
         stereo::tag(list, p.camera, p.sign);
-    if (options.independent || !list || !d.texture || d.viewport != viewport || p.viewport != viewport ||
-        !wantsStereo(options)) return;
+    // A live switch to depth may arrive after the engine queued an offset
+    // camera. Wait for a mono projection before applying depth separation.
+    if (options.independent || p.camera.stereo || !list || !d.texture ||
+        d.viewport != viewport || p.viewport != viewport || !wantsStereo(options)) return;
     stereo::capture(list, d.texture, D3D12_RESOURCE_STATES(d.state),
                     d.extent.width, d.extent.height, p.inverted, p.nearZ, p.farZ);
 }

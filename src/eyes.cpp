@@ -25,17 +25,28 @@ constexpr size_t capacity = 32;
 std::mutex mutex;
 std::atomic<bool> installed;
 std::atomic<const char *> problem{"Camera hooks unavailable on this game build"};
-bool trace, zeroPair, shiftOnly, pulse, self;
+bool trace;
+#ifdef QUIVER_PAIR_BURST
+bool zeroPair, shiftOnly, pulse;
+#else
+constexpr bool zeroPair = false, shiftOnly = false, pulse = false;
+#endif
 struct Tags {
     std::array<Frame, capacity> ring{}, pending{};
     uint64_t nextPair{};
     Frame last{};
     size_t head{}, size{};
-    bool published{};
+    bool published{}, active{};
     uint64_t publishedNumber{};
-    void clear() {
+    void disable() {
+        active = false;
         last = {};
         ring = {};
+        for (auto &pendingFrame : pending)
+            pendingFrame.stereo = false;
+    }
+    void clear() {
+        disable();
         pending = {};
         size = head = 0;
         published = false;
@@ -128,8 +139,13 @@ struct Pose {
     Camera camera{};
 };
 std::mutex cameraMutex;
-Pose center, history[2];
+Pose center;
 std::array<Pose, capacity> poses{};
+// All consumers use the same prior pose for their eye. Requires cameraMutex.
+const Pose *previousPose(const Frame &f) {
+    const auto &p = poses[(f.number - 2) % capacity];
+    return !f.reset && p.number + 2 == f.number && p.pair + 1 == f.pair ? &p : nullptr;
+}
 // The global camera can already refer to the next frame when the renderer
 // asks for Streamline transforms. Snapshot both transforms for this job.
 using Getter = const Camera *(*)();
@@ -140,20 +156,17 @@ const Camera *getCurrent() {
     if (__builtin_return_address(0) == image + layout.currentCall) {
         slReady = false;
         auto f = render();
-        if (trace && installed) {
-            auto job = reinterpret_cast<const RenderFrame *(*)()>(image + layout.job.rva)();
-            modLog("pair-job frame=%llu source=%llu", f.number, job ? job->number : UINT64_MAX);
+        if (trace) {
+            std::lock_guard lock(mutex);
+            modLog("pair-job frame=%llu source=%llu", tags.publishedNumber, f.number);
         }
         if (f.stereo) {
             std::lock_guard lock(cameraMutex);
             const auto &pose = poses[f.number % capacity];
             if (pose.number == f.number && pose.pair == f.pair) {
-                const auto &prev = poses[(f.number - 2) % capacity];
+                const auto *prev = previousPose(f);
                 slCurrent = pose.camera;
-                slPrevious =
-                    (!self && !f.reset && prev.number + 2 == f.number && prev.pair + 1 == f.pair)
-                        ? prev.camera
-                        : slCurrent;
+                slPrevious = prev ? prev->camera : slCurrent;
                 slReady = true;
                 return &slCurrent;
             }
@@ -179,6 +192,10 @@ void setCamera(unsigned slot, const Camera *source) {
     auto f = frame(number);
     if (!f.stereo)
         return setter(slot, source);
+    if (!valid(*source)) {
+        invalidate(number, "Waiting for a perspective camera.");
+        return setter(slot, source);
+    }
     Camera original;
     bool cut, wrong;
     {
@@ -212,15 +229,21 @@ void setCamera(unsigned slot, const Camera *source) {
     // Setter updates the published camera arrays. Replace its cross-eye
     // previous pose before frame preparation consumes it.
     setter(slot, &shifted);
+    if (trace && number % 120 < 5) {
+        auto &post =
+            *reinterpret_cast<const Camera *>(image + layout.previous - (partOne ? 0xc20 : 0x7c0));
+        modLog("pair-set frame=%llu pre=%.8g post=%.8g ref=%.8g,%.8g,%.8g", number,
+               shifted.otherProjection[8], post.otherProjection[8], post.reference.x, post.reference.y,
+               post.reference.z);
+    }
     uint64_t previous = 0;
     {
         std::lock_guard lock(cameraMutex);
-        auto &prior = history[f.eye];
-        bool continuous = !self && !f.reset && prior.pair + 1 == f.pair && prior.number + 2 == number;
-        *reinterpret_cast<Camera *>(image + layout.previous) = continuous ? prior.camera : shifted;
-        if (continuous)
-            previous = prior.number;
-        poses[number % capacity] = prior = {number, f.pair, shifted};
+        const auto *prev = previousPose(f);
+        *reinterpret_cast<Camera *>(image + layout.previous) = prev ? prev->camera : shifted;
+        if (prev)
+            previous = prev->number;
+        poses[number % capacity] = {number, f.pair, shifted};
     }
     if (trace || f.pair <= 3 || !(number % 600)) {
         modLog("pair-camera frame=%llu pair=%llu eye=%u reset=%u center=%.8g,%.8g,%.8g "
@@ -250,6 +273,10 @@ void prepareFrame(RenderFrame *record) {
         invalidate(f.number, "Eye camera unavailable during preparation");
         return;
     }
+    if (trace && f.number % 120 < 5)
+        modLog("pair-prepare frame=%llu p20=%.8g other=%.8g ref=%.8g,%.8g,%.8g", f.number,
+               camera->projection[8], camera->otherProjection[8], camera->reference.x,
+               camera->reference.y, camera->reference.z);
     // Use the engine's private frame copy, preserving any non-matrix state
     // added by preparation. Restore the lens shift if a rebuild replaced it.
     if (camera->projection[8] != pose.camera.projection[8] ||
@@ -260,10 +287,25 @@ void prepareFrame(RenderFrame *record) {
         shear(camera->worldToClip, dx, dy);
         shear(camera->relativeToClip, dx, dy);
     }
+    // Preparation updates the reference origin and rebuilds the unjittered
+    // projection from an identity lens. Restore its off-axis component too.
+    const float delta = pose.camera.otherProjection[8] - camera->otherProjection[8];
+    if (delta != 0) {
+        shear(camera->otherProjection, delta, 0);
+        shear(camera->otherWorldToClip, delta, 0);
+        shear(camera->otherRelativeToClip, delta, 0);
+    }
+    pose.camera = *camera;
 }
 void setup(void *dst, const RenderFrame *record, void *a, void *b, void *c) {
-    if (record)
+    if (record) {
         publish(record->number);
+        if (trace && record->number % 120 < 5 && record->camera[0])
+            modLog("pair-setup frame=%llu p20=%.8g other=%.8g ref=%.8g,%.8g,%.8g", record->number,
+                   record->camera[0]->projection[8], record->camera[0]->otherProjection[8],
+                   record->camera[0]->reference.x, record->camera[0]->reference.y,
+                   record->camera[0]->reference.z);
+    }
     constants(dst, record, a, b, c);
     if (!record || !installed)
         return;
@@ -271,11 +313,9 @@ void setup(void *dst, const RenderFrame *record, void *a, void *b, void *c) {
     if (!f.stereo || !record->camera[0] || !dst)
         return;
     std::lock_guard lock(cameraMutex);
-    auto &prev = poses[(f.number - 2) % capacity];
-    auto &now = *record->camera[0];
-    const auto &old = (!self && !f.reset && prev.number + 2 == f.number && prev.pair + 1 == f.pair)
-                          ? prev.camera
-                          : now;
+    const auto *prev = previousPose(f);
+    const auto &now = *record->camera[0];
+    const auto &old = prev ? prev->camera : now;
     std::memcpy(static_cast<BYTE *>(dst) + 0x3d0, &old.position, sizeof(Vec));
     if (trace)
         modLog("pair-constants frame=%llu eye=%u origin=%.7g,%.7g,%.7g p20=%.8g stable=%.8g other=%.8g "
@@ -292,26 +332,6 @@ template <typename F> bool hook(Site site, F replacement, F &original) {
     if (status != MH_OK)
         modLog("camera hook %x: %s", site.rva, MH_StatusToString(status));
     return status == MH_OK;
-}
-// Lab only: trace the per-pass view and projection matrices as they are
-// bound to material constant buffers, independently of the scene camera.
-using Material = void (*)(uint64_t, uint64_t, unsigned, unsigned, const BYTE *, unsigned, unsigned,
-                          uint8_t);
-Material material;
-void writeMaterial(uint64_t flags, uint64_t dst, unsigned slot, unsigned size, const BYTE *src,
-                   unsigned offset, unsigned stride, uint8_t kind) {
-    if (!kind && size >= 64 && src && (slot == 64 || slot == 1488)) {
-        float m[16];
-        std::memcpy(m, src + offset, sizeof(m));
-        if (std::abs(m[0]) > .01f && m[15] != 1.f) {
-            auto job = reinterpret_cast<const RenderFrame *(*)()>(image + layout.job.rva)();
-            if (job && job->number % 120 < 5)
-                modLog(
-                    "pair-material frame=%llu slot=%u offset=%u bytes=%u x=%.8g,%.8g,%.8g,%.8g p20=%.8g",
-                    job->number, slot, offset, size, m[0], m[1], m[2], m[3], m[8]);
-        }
-    }
-    material(flags, dst, slot, size, src, offset, stride, kind);
 }
 bool installCameras() {
     image = reinterpret_cast<BYTE *>(GetModuleHandleW(nullptr));
@@ -335,11 +355,6 @@ bool installCameras() {
     if (!calls(layout.currentCall, layout.current) || !calls(layout.priorCall, layout.prior))
         return false;
     rebuild = reinterpret_cast<Rebuild>(image + layout.rebuild.rva);
-    if (trace && partOne) {
-        constexpr Site pass{0x1efe95c, 0xd0, 0xd752db01};
-        if (pass.matches())
-            hook(pass, writeMaterial, material);
-    }
     return hook(layout.setter, setCamera, setter) && hook(layout.prepare, prepareFrame, prepare) &&
            hook(layout.constants, setup, constants) && hook(layout.current, getCurrent, current) &&
            hook(layout.prior, getPrior, prior);
@@ -353,10 +368,11 @@ bool labFlag(const char *name) {
 
 void init() {
     trace = labFlag("QUIVER_PAIR_TRACE");
+#ifdef QUIVER_PAIR_BURST
     zeroPair = labFlag("QUIVER_PAIR_ZERO");
     shiftOnly = labFlag("QUIVER_PAIR_SHIFT");
     pulse = labFlag("QUIVER_PAIR_PULSE");
-    self = labFlag("QUIVER_PAIR_SELF");
+#endif
     auto status = MH_Initialize();
     if ((status == MH_OK || status == MH_ERROR_ALREADY_INITIALIZED) && installCameras()) {
         if constexpr (partOne)
@@ -375,8 +391,8 @@ Frame begin(uint64_t number) {
     auto s = settings::get();
     std::lock_guard lock(mutex);
     if (!enabled(s)) {
-        if (tags.last.stereo)
-            tags.clear();
+        if (tags.active)
+            tags.disable();
         return {number};
     }
     if (tags.last.stereo && tags.last.number == number)
@@ -391,6 +407,7 @@ Frame begin(uint64_t number) {
         f = {number, ++tags.nextPair, 0, true, reset, s.swapEyes, separation, s.convergence};
     }
     f.number = number;
+    tags.active = true;
     tags.ring[number % capacity] = tags.last = f;
     return f;
 }
@@ -406,31 +423,31 @@ void publish(uint64_t number) {
     tags.published = true;
     tags.publishedNumber = number;
     auto f = tags.lookup(number);
-    if (!f.stereo && !tags.size)
-        return;
+    // Mono records also occupy the queue. A user may enable stereo while
+    // an earlier mono Present is pending. Do not let it consume a left eye.
     if (tags.size == capacity) {
         tags.clear();
         problem = "Render and Present out of sync";
         return;
     }
     tags.pending[(tags.head + tags.size++) % capacity] = f;
-    if (trace)
+    if (trace && f.stereo)
         modLog("pair-render frame=%llu pair=%llu eye=%u reset=%u", f.number, f.pair, f.eye,
                unsigned(f.reset));
 }
 Frame render() {
-    // Render setup for the next job can precede Present for the last job.
-    std::lock_guard lock(mutex);
-    return tags.size ? tags.lookup(tags.publishedNumber) : Frame{};
+    // The active render job owns this identity, independently of Present.
+    // The same engine getter supplies the frame ID for Streamline.
+    if (!installed)
+        return {};
+    auto job = reinterpret_cast<const RenderFrame *(*)()>(image + layout.job.rva)();
+    return job ? frame(job->number) : Frame{};
 }
 Frame present() {
     auto s = settings::get();
     std::lock_guard lock(mutex);
-    if (!enabled(s)) {
-        if (tags.size || tags.last.stereo)
-            tags.clear();
-        return {};
-    }
+    if (!enabled(s) && tags.active)
+        tags.disable();
     if (!tags.size)
         return {};
     auto f = tags.pending[tags.head];
@@ -438,7 +455,7 @@ Frame present() {
     --tags.size;
     if (f.stereo && f.eye)
         problem = nullptr;
-    if (trace)
+    if (trace && f.stereo)
         modLog("pair-present frame=%llu pair=%llu eye=%u queued=%zu", f.number, f.pair, f.eye,
                tags.size);
     return f;

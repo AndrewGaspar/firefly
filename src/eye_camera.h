@@ -67,7 +67,10 @@ inline bool offset(Camera &c, const Frame &f, Rebuild rebuild, Lens move) {
     c.position.x += move.distance * c.axisX.x;
     c.position.y += move.distance * c.axisX.y;
     c.position.z += move.distance * c.axisX.z;
-    rebuild(&c, nullptr);
+    // A null reference would select the previously published global camera
+    // (the opposite eye). The prepared main view uses its own origin.
+    const auto reference = c.position;
+    rebuild(&c, &reference);
     if (!valid(c))
         return false;
     // The native rebuild can pick a new temporal sample on the second
@@ -78,8 +81,8 @@ inline bool offset(Camera &c, const Frame &f, Rebuild rebuild, Lens move) {
     shear(c.projection, dx, dy);
     shear(c.worldToClip, dx, dy);
     shear(c.relativeToClip, dx, dy);
-    // The stable and Streamline matrices are built with the identity
-    // lens transform, bypassing both the jitter and the off-axis shift.
+    // The alternate depth projection can carry jitter, while the unjittered
+    // Streamline projection uses an identity lens. Match each independently.
     const auto stable = stableX + move.shift - c.stableProjection[8];
     const auto other = otherX + move.shift - c.otherProjection[8];
     shear(c.stableProjection, stable, 0);

@@ -6,8 +6,10 @@
 namespace {
 using namespace eyes;
 
-void rebuild(Camera *c, const Vec *) {
+void rebuild(Camera *c, const Vec *reference) {
     // Identity pose looking down +Z, with subpixel jitter.
+    if (reference)
+        c->reference = *reference;
     c->projection[0] = -c->zoom;
     c->projection[5] = c->zoom / c->aspect;
     c->projection[8] = -c->lensTransform.z;
@@ -45,6 +47,7 @@ void lensTest(float separation, float convergence, float zoom) {
         assert(offset(c, f, rebuild, m));
         assert(c.nearZ == original.nearZ && c.farZ == original.farZ);
         assert(c.position.y == 0 && c.position.z == 0);
+        assert(c.reference.x == c.position.x);
         assert(close(c.projection[8], original.projection[8] + m.shift));
         assert(c.projection[9] == original.projection[9]);
         assert(close(c.otherProjection[8], m.shift));

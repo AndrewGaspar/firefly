@@ -1,13 +1,15 @@
-# Depth-based stereo
+# Stereo 3D
 
-Enable DLSS in the game's display settings and turn on **Half side-by-side 3D**
-in Quiver. The swapchain keeps its normal resolution. A stereo display or viewer
-must expand each half to the full width. The left eye comes first unless
-**Swap eyes** is on.
+Disable frame generation in the game and turn on **Half side-by-side 3D** in
+Quiver. Choose **Independent cameras** under **Stereo method** for two game
+renders per pair. **Legacy depth reprojection** uses one render and its DLSS
+depth buffer. The stereo display or viewer must expand each half to the full
+width. The left eye comes first unless **Swap eyes** is on.
 
-Start with **Eye separation** at `0.020`. A distant background point then
-moves by up to 2% of the image width between eyes. Lower it if the effect is
-too strong. A separation of zero restores the original mono image.
+**Eye separation** sets the target distant disparity. The default `0.006`
+means 0.6% of an eye's width. Close-ups can produce much larger disparities.
+Start low and check the intro and in-game menus before increasing it.
+A separation of zero restores the original mono image.
 **Convergence distance** places the screen plane in game units. Points closer
 than that appear in front of the display. Moving the plane farther away
 brings more of the scene forward.
@@ -18,7 +20,51 @@ weapon next to the rider's pack against bright snow is a useful check.
 These effects can move colour outside a silhouette even when the geometry
 and its depth are sharp.
 
-## How the two views are made
+## Independent cameras
+
+With `stereo.method=cameras`, the game runs a left render and a right render
+with the same source pose and simulation time. The game clock defers the
+second interval to the next left render. Each eye has a separate view
+origin and off-axis projection. See [render scheduling](render-scheduling.md)
+for the clock and camera hooks. Streamline constants carry the eye identity
+through evaluation. **Eye pair** in Quiver reports whether DLSS history
+is split or a reset was requested.
+
+The game's final image can rotate one or two slots ahead of the active
+DXGI buffer. The mod recognizes the game's transition to PRESENT and
+copies the finished image on that command list. A GPU flag travels
+with the image. A full-resolution shader pass selects the new image or
+the physical backbuffer if there was no copy. The D3D12 presenter keeps
+the renders in four fenced texture slots.
+
+An adjacent left and right with matching pair ID,
+settings and reset state form a new pair. The pixel shader samples the two
+colour images directly, with no depth warp or hole filling. The game's
+interface is already in each render. **Keep HUD at screen depth** and
+**Near depth limit** apply only to legacy reprojection. Animated overlays,
+world-space indicators and effects with their own clocks can still differ
+between independent views.
+
+The swapchain normally flips once per game render. When the next left eye
+arrives the presenter displays the preceding complete pair again, preserving
+the original backbuffer sequence. This gives 60 new pairs per second at
+120 game renders per second. A complete pair must wait for its second
+render. A high physical refresh count alone cannot establish latency,
+matching simulation time or eye alignment. Only a fully virtualized Part I
+chain can safely hold the physical flip while advancing its logical index.
+
+After a resize, camera cut or missing partner, the presenter drops stale
+views and shows the current image in both halves until another pair is
+available. The **Stereo output** and **Eye pair** readouts distinguish a
+flat image from a completed pair. Loading screens, movies and two-dimensional
+interfaces may have no view-dependent content even with a completed pair.
+Camera hooks require a recognized game build. Check the output status if
+the game updates.
+
+## Legacy depth reprojection
+
+For `stereo.method=depth`, enable DLSS or DLAA in the game. This is the
+method used in the 0.3.0 release.
 
 The proxy observes the game's Streamline depth tags and camera constants. At
 DLSS evaluation it copies plane zero of the depth texture while it is valid,
@@ -62,7 +108,7 @@ without fresh depth is duplicated into both halves. This keeps menus,
 loading screens and video visible without reusing a previous scene's depth.
 The compositor doesn't generate per-eye motion vectors for frame generation.
 
-## HUD and menu depth
+### Legacy HUD and menu depth
 
 With **Keep HUD at screen depth** on (`stereo.protect_hud=1`), the mod
 looks for a copy of the scene before the game draws its interface.
@@ -91,12 +137,18 @@ different paths.
 
 For the full sequence of checks, see the [stereo test plan](stereo-test-plan.md).
 
-Run `tests/stereo` on the development host. It compiles the same horizontal
+Run `tests/stereo` on the development host. It verifies pair order, eye
+swap, reset and missing-frame handling. It also compiles the same horizontal
 search used by the pixel shader as native C++ and checks normal and reversed
 depth, the screen plane, maximum near disparity, foreground occlusion and
 background gap filling. `scripts/build` compiles the shaders with DXC.
 
-For a lab run, inspect the mod log for the evaluation list and presentation
+In camera mode, `stereo: camera frames=600` reports new pairs, repeated
+pairs, flat frames and physical flips held. A steady sequence has 300 new
+pairs in 600 game renders. See [the pair diagnostics](../research/pairs)
+for checking individual renders and actual displayed buffers in the lab.
+
+For a legacy lab run, inspect the mod log for the evaluation list and presentation
 queues, camera near and far planes, depth format and active extent. The
 `stereo: HSBS` lines include the most recently retired GPU depth flag, the
 number of depth frames in the reporting window, the number of CPU recordings
@@ -138,7 +190,12 @@ at least 10 matching RGB pixels with a colour difference greater than
 stationary scenes separately. Menus and broad flat colours can also
 create these runs.
 
-## Early lab measurements
+## Historical measurements for the legacy depth method
+
+The following results cover development through 0.3.0. They measure
+single-camera reconstruction. Independent cameras require separate checks.
+
+### Early lab measurements
 
 On the RTX 5090, the first Part I and Part II builds used a 2% far disparity,
 a 3% near limit and convergence at 3 game units. These results predate the
@@ -160,7 +217,7 @@ matching patches from 217 to 34. Match confidence varies with image content.
 The measurements establish depth variation and eye order in screenshots.
 Viewing comfort on a physical stereo display remains unverified.
 
-## Queue ordering verification
+### Queue ordering verification
 
 The Steam builds submitted the Streamline evaluation list on the presentation
 queue. A wrapper changed the pointer value, but D3D12 private data set on the
@@ -174,7 +231,7 @@ separation (0.012) and convergence (2.0), 233 matches gave −0.69 / −0.41 /
 +0.64%. These windows test the synchronization mechanism. They don't imply
 continuous depth during loads or videos.
 
-## Screen edges and HUD checks
+### Screen edges and HUD checks
 
 With the taper active, repeated inner-edge rows in Part II's 4K Patrol
 scene dropped from 1,718 of 2,057 to 0 of 2,063 in the left eye, and
@@ -204,7 +261,7 @@ edges still had zero repeated rows. The newer frame had 250 matches at
 three rows flagged respectively. These counts measure one symptom of
 missing scene detail and do not establish reconstruction accuracy.
 
-## 0.3.0 pause and subtitle checks
+### 0.3.0 pause and subtitle checks
 
 These 4K SDR measurements used the alternate scene capture in the lab.
 The figures are offsets between the centres of bright pixels in the

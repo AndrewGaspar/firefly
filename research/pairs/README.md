@@ -1,0 +1,76 @@
+# Independent camera validation
+
+Keep these captures and logs private. Use an isolated Quiver Lab install.
+A complete pair should contain two images of the same simulation step.
+Queue ordering, camera pose and what was actually written to each image
+are different checks.
+
+## Build and collect
+
+After preparing the normal dependencies, build an instrumented proxy.
+
+```sh
+cmake -S . -B build-camera-lab -G Ninja --toolchain cmake/mingw-w64.cmake \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-DQUIVER_PAIR_BURST -DLATEST_DLSS=ON
+cmake --build build-camera-lab --target firefly jackson
+```
+
+Start a lab run with stereo enabled, method `cameras`, frame generation
+disabled and a fixed DLSS or DLAA mode. Set `env.QUIVER_PAIR_TRACE=1`
+and `env.QUIVER_PAIR_BURST=1`. Touch `pair.capture` in the run directory
+when the scene is ready. Each change of timestamp requests ten packed
+backbuffer copies. The probe reads them after the existing frame fence
+retires. A burst uses about 80 MiB at 1080p or 317 MiB at 4K. File I/O can
+distort timing, so measure throughput in a separate run without tracing
+or bursts. Use 16:9 SDR and keep each burst in a separate private folder.
+
+The trace and screenshot filenames share the presenter's serial number.
+A new pair combines two consecutive game render numbers. A repeat displays
+the preceding completed pair, including its original eye order. Verify the
+reported serials and compare repeated frames byte for byte.
+
+```sh
+research/pairs/check.py game.log burst/pair-*.raw
+python3 research/pairs/unpack.py burst/pair-*.raw
+```
+
+## Verify scheduling and GPU submission
+
+Choose a steady gameplay interval with no loading screen or settings
+changes. The last four serials may still be in flight. For example, if
+pairs 500 through 600 fall inside such an interval, run
+
+```sh
+tests/pair_trace.py game.log --gpu --first 500 --last 600
+```
+
+The `GPU eye` result records the frame number, eye and projection sign
+that traveled on the actual DLSS command list. The presenter samples
+and clears the marker in queue order. The `acquired` and `written`
+fields independently identify the physical DXGI image and the last game
+image transitioned to PRESENT. These indices can differ, even when all
+the DLSS identities agree. The game image is copied before the application
+hands it off. Presentation consumes that copy on the direct queue.
+
+## Verify the displayed camera
+
+For a separate stationary control run set `env.QUIVER_PAIR_PULSE=1`.
+This moves only the camera on render numbers congruent to 1 modulo 4.
+It has no off-axis shift. Keep both the camera and scene as still as
+possible. Look for a unique peak at phase 1 in both title and gameplay.
+A moving object or first-person camera animation can obscure the signal.
+
+```sh
+research/pairs/pulse.py game.log burst/pair-*.raw
+```
+
+For the motion control use `env.QUIVER_PAIR_ZERO=1` instead, keeping
+separation positive in settings to leave both camera renders enabled.
+Record a burst during a slow camera pan. Use `tests/pair_trace.py --zero`
+and `tests/pair_views.py` to compare motion within a pair to motion
+between successive pairs. Pass only distinct completed pairs to the
+motion test. An adjacent repeat has identical pixels by design.
+
+The lab flags and capture files are independent of Quiver's stereo
+controls. The burst file trigger and readback allocation are excluded
+from ordinary builds.
