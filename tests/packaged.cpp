@@ -93,8 +93,14 @@ int main(int argc, char** argv) {
     auto ack = receive();
     assert(ack.find("\"rejected\":{\"stereo.convergence\"") != std::string::npos);
     report(true);
+    const auto started = GetTickCount64();
     auto layout = receive();
-    assert(layout.find("hsbs") != std::string::npos && layout.find("\"right_first\":true") != std::string::npos);
+    // Eye order and packing have separate SDK setters. The writer can
+    // publish the new order with the final blocked Auto probe's old layout.
+    if (autoStereo && layout == R"({"t":"stereo","layout":"mono","code":"stereo-blocked","text":"Camera hook unavailable","right_first":true})")
+        layout = receive();
+    assert(GetTickCount64() - started < 3000);
+    assert(layout == R"({"t":"stereo","layout":"hsbs","right_first":true})");
     send(R"({"t":"set","seq":2,"values":{"stereo.swap_eyes":{"text":"0"}}})");
     assert(receive().find("rejected") == std::string::npos);
     report(true);
