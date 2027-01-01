@@ -1,7 +1,8 @@
 [option."dlss.mfg"]
 type = "enum"
 label = "Frame generation multiplier"
-help = "Enable DLSS Frame Generation in the game first. Multipliers above 2× require Multi Frame Generation support."
+help = "@MFG_HELP@"
+@MFG_CONDITION@
 values = [
   { value = "0", label = "Game setting" },
   { value = "1", label = "Off" },
@@ -19,5 +20,6 @@ label = "Frame generation request"
 
 [metric.presented]
 kind = "gauge"
-label = "Presents per query"
-help = "Last count from Streamline. Query intervals can vary."
+label = "Presents per frame"
+unit = "x"
+help = "Average presents per rendered frame over 30 frames. Zero means unavailable."

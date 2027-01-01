@@ -4,6 +4,11 @@ separation=0.02
 convergence=3
 max_crossed=0.02
 swap_eyes=0
+protect_hud=1
+
+[comfort]
+camera_shake=1
+fov_scale=1
 
 [dlss]
 dlaa=0
@@ -21,3 +26,6 @@ dynamic_shadows=-1
 reflections=-1
 cloud_reflections=-1
 half_res_bloom=-1
+
+[audio]
+@AUDIO_INI@

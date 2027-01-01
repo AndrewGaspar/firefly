@@ -12,11 +12,10 @@ bool freeLegacyResources();
 bool configuredDlaa();
 int configuredModel();
 // Successful Streamline options and application hints. The driver can
-// still override a preset. The count is since the game's previous query.
+// still override a preset.
 bool superResolutionActive();
 bool appliedDlaa();
 int appliedModel();
-unsigned lastPresentedCount();
 float presentationRatio(); // physical DXGI calls per DLSS evaluation
 bool gameFrameGenerationEnabled();
 unsigned maxFrameMultiplier(); // 0 until the runtime reports its limit

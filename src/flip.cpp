@@ -1,10 +1,10 @@
 #include "flip.h"
+#include "fg.h"
 #include "log.h"
 #include <wrl/client.h>
 #include <algorithm>
 #include <mutex>
 #include <new>
-#include <string_view>
 
 namespace flip {
 namespace {
@@ -113,18 +113,7 @@ void clear() {
 }
 
 bool requested() {
-#ifdef LATEST_DLSS
-    static const bool enabled = [] {
-        char value[4]{};
-        return std::string_view(MOD_ID) == "firefly" &&
-               GetEnvironmentVariableA("QUIVER_LAB", nullptr, 0) &&
-               GetEnvironmentVariableA("QUIVER_LAB_RUN_DIR", nullptr, 0) &&
-               GetEnvironmentVariableA("FIREFLY_FG_PROXY", value, sizeof value) == 1 && value[0] == '1';
-    }();
-    return enabled;
-#else
-    return false;
-#endif
+    return fg::requested();
 }
 
 void track(IDXGISwapChain3* chain) {

@@ -23,7 +23,12 @@ label = "Graphics hook"
 [[page]]
 id = "stereo"
 title = "Stereoscopic 3D"
-options = ["stereo.enabled", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.swap_eyes"]
+options = ["stereo.enabled", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.swap_eyes", "stereo.protect_hud"]
+
+[[page]]
+id = "comfort"
+title = "Camera comfort"
+options = ["comfort.camera_shake", "comfort.fov_scale"]
 
 [[page]]
 id = "dlss"
@@ -47,11 +52,17 @@ options = [
   "graphics.half_res_bloom",
 ]
 
+[[page]]
+id = "audio"
+title = "Audio"
+options = [@AUDIO_IDS@]
+
+@AUDIO_OPTIONS@
 [option."stereo.enabled"]
 type = "bool"
 stereo = { off = false, hsbs = true }
 label = "Half side-by-side 3D"
-help = "Enable DLSS in the game for depth. Menus and scenes without depth appear flat in both eyes."
+help = "Enable DLSS for depth and turn off FSR frame generation in the game. Menus and scenes without depth appear flat in both eyes."
 default = false
 experimental = true
 apply = "live"
@@ -96,13 +107,48 @@ help = "Show the right eye on the left half of the screen."
 default = false
 apply = "live"
 
+[option."stereo.protect_hud"]
+type = "bool"
+label = "Keep HUD at screen depth"
+help = "Keep interface elements flat when a matching scene without the HUD is available."
+default = true
+experimental = true
+when = { "stereo.enabled" = true }
+apply = "live"
+
+[option."comfort.camera_shake"]
+type = "float"
+label = "Camera shake"
+help = "Scale the game's camera shake. At 0.50, movement is half as strong."
+min = 0
+max = 1
+step = 0.05
+precision = 2
+special = [{ value = 0, label = "Off" }, { value = 1, label = "Game setting" }]
+default = 1
+experimental = true
+apply = "live"
+
+[option."comfort.fov_scale"]
+type = "float"
+label = "Field of view multiplier"
+help = "Scale the camera's field of view. Explicit per-camera overrides still take precedence."
+min = 0.9
+max = 1.15
+step = 0.01
+precision = 2
+special = [{ value = 1, label = "Game setting" }]
+default = 1
+experimental = true
+apply = "live"
+
 [option."dlss.dlaa"]
 type = "bool"
 label = "Force DLAA"
 help = "Render at native resolution with DLSS enabled. Select a fixed DLSS quality in the game."
 default = false
 experimental = true
-apply = "restart"
+apply = "@DLAA_APPLY@"
 
 @DLSS_OPTIONS@
 

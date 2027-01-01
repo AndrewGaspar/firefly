@@ -1,50 +1,66 @@
 # DLSS controls
 
-Use a fixed DLSS quality mode in the game. The overrides modify an existing DLSS session and leave other upscalers alone. To test different presets, clear any forced SR preset in Quiver Tweaks first. A driver override can take priority over the mod's request.
+Choose a fixed DLSS quality mode in the game. The overrides modify an existing DLSS session and leave other upscalers alone. Clear any forced SR preset in Quiver Tweaks before comparing models. A driver override can take priority over the mod's request.
 
 | Quiver control | Firefly | Jackson |
 | --- | --- | --- |
-| Force DLAA | Restart | Restart |
-| DLSS model | Restart with the optional runtime | Live with DLSS active |
-| Frame generation multiplier | Lab experiment, see below | Live when the game enables NVIDIA frame generation |
+| Force DLAA | Live on supported game builds | Restart |
+| DLSS model | Live with the optional runtime | Live with DLSS active |
+| Frame generation multiplier | Live 2–4× after optional startup preparation | Live 2–4× or up to 6× with newer Streamline |
+| Frame generation cap | Live while prepared | Game and Streamline handle pacing |
+| DLSS 5 neural rendering | Private build experiment | Private build experiment |
 
-These are experimental paths. A log confirming that Streamline accepted a request does not establish which network the driver ran, how many frames reached the display, or that a particular scene renders correctly.
+**Use a mono profile for frame generation.** Both mods suspend NVIDIA generation while stereo has nonzero separation. Jackson restores the requested multiplier on returning to mono. Interpolating a packed stereo image with mono guides can produce alternating flat and stereo frames. If the game uses FSR frame generation, turn it off before using stereo.
 
 ## Choosing a runtime
 
-The inspected Steam builds contain Streamline 1.4.7 and DLSS 3.1.2 in Part I, Streamline 2.7.2 and DLSS/G 310.1.0 in Part II. The default build preserves those files. For both games, [build with the optional 310.9.16 runtimes](build.md) to request J, K, L or M. The fetch script verifies the SHA-256 digest of each DLL. The games keep their own Streamline plugins.
+The inspected Steam builds contain Streamline 1.4.7 and DLSS 3.1.2 in Part I, Streamline 2.7.2 and DLSS/G 310.1.0 in Part II. The default build preserves those files. For both games, [build with the optional 310.9.16 runtimes](build.md) to request presets J, K, L or M. Jackson also exposes J and K with the original runtime.
 
-The [NVIDIA SDK](https://github.com/NVIDIA/DLSS/blob/v310.9.16/include/nvsdk_ngx_defs.h) recommends K for DLAA, Quality and Balanced, L for Ultra Performance and M for Performance. J trades less ghosting in some scenes for more flicker. Selecting **Game setting** restores the application's requests. Jackson also exposes J and K on its original runtime.
+The [NVIDIA SDK](https://github.com/NVIDIA/DLSS/blob/v310.9.16/include/nvsdk_ngx_defs.h) recommends K for DLAA, Quality and Balanced, L for Ultra Performance and M for Performance. J trades less ghosting in some scenes for more flicker. Selecting **Game setting** restores the application's requests.
 
-## How it works
+For Jackson with a compatible GPU, `scripts/build --latest-dlss --streamline jackson` stages the six matching production plugins from [Streamline 2.14.16](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16). These unlock the runtime's higher frame generation limit on the RTX 5090. The script verifies the SDK archive and each DLL. See the [build instructions](build.md) for the isolated output path.
 
-* **DLAA** requests Streamline mode 6 for both optimal render size and evaluation settings. A change to the render size requires the game to reallocate its buffers. Check the mod log for matching input and output sizes and confirm the tagged depth extent during gameplay.
-* **Firefly** intercepts the legacy settings and constants queries. Its Streamline version lacks the newer preset fields, so on an explicit model override it supplies the six preset hints during NGX Super Sampling creation. Check the log for a successful hook (status 0) and NGX creation (result 1).
-* **Jackson** wraps functions returned by [Streamline 2.7.2](https://github.com/NVIDIA-RTX/Streamline/tree/v2.7.2/include). It retains the last unmodified options for the scene viewport and reapplies a changed preset at DLSS evaluation. Unknown structure versions and chained extensions pass through.
-* **Jackson frame generation** requires enabling DLSS Frame Generation in the game first. The game owns Reflex, tagged buffers, swapchain setup and temporary pauses. The mod can suppress generation or request a fixed multiplier up to the maximum the runtime reports. A 4× request generates three images for each real frame. The original game's limit may remain in force with newer DLLs. Jackson suppresses NVIDIA generation while stereo has nonzero separation and restores the request when returning to mono. In a lab run combining the two, generated frames could alternate between two identical views and a stereo pair.
+## Setting up frame generation
 
-## Firefly frame generation experiment
+### Firefly
 
-Part I includes FSR 3.1 frame generation. Its original Streamline installation lacks DLSS-G. The optional build has a separate experimental D3D12 path via the game's NGX session. **This experiment is restricted to Quiver Lab.** An early RTX 5090 test stalled after NGX successfully created the frame generation feature. Desktop launches ignore the experimental INI key.
+Part I includes FSR 3.1 frame generation. Its original Streamline installation lacks DLSS-G. Firefly's optional build uses the game's NGX session and a separate D3D12 presentation path. This is experimental.
 
-For a disposable lab run, disable stereo, HDR, VSync and the game's own frame generation. Enable fixed-quality DLSS. Start with `FIREFLY_FG_PROXY=1` in the environment and change `mfg=2` under `[dlss]` in `firefly.ini` during gameplay. Set it back to 0 to suspend generation. The game uses a three-buffer rotation even when additional frames advance the physical swapchain. The proxy keeps those indices independent. Without the proxy, the experiment can add only a complete rotation, equivalent to a 4× request.
+1. Use the `--latest-dlss` build. Select **Prepare DLSS frame generation** before launch. The corresponding INI key is `prepare_mfg=1` under `[dlss]`.
+2. Use fixed-quality DLSS with stereo, HDR, VSync and the game's own frame generation off. The game may restore VSync on startup. Check the display menu if the multiplier stays unavailable.
+3. Once the scene is running, select 2×, 3× or 4×. **Off** and **Game setting** both stop Firefly from generating frames. Turn off preparation at the next launch to remove the virtual buffers and their extra copy.
+4. Set a cap for the combined output if desired. The live `mfg_hz` value accepts 60–480 Hz or 0 for uncapped. On a 165 Hz display, try 165 with 2× first. The cap runs on the game's presentation thread. At 4× and 165 Hz the maximum real-frame rate is about 41 fps.
 
-The implementation copies the tagged depth and motion vectors at DLSS evaluation and checks that the command list reached the presenting queue. It saves the real image and requests intermediate frames from NGX at presentation time. Menus without new DLSS inputs pass through. It needs regular Present calls with interval zero. There is no separate HUD layer or dedicated pacing thread. The optional `FIREFLY_FG_HZ` cap accepts 60–480 physical presents per second. It runs on the game's presentation thread and reduces the real frame rate at high multipliers. Set `FIREFLY_FG_METRICS=1` for timing and small patch comparisons against each real image. Check `Firefly DLSS-G` log lines for capability, creation, evaluation and successful extra Present counts.
+The game uses a three-buffer rotation even when additional frames advance the physical swapchain. Firefly keeps those indices independent. It captures depth and motion at DLSS evaluation, checks that the command list reached the presenting queue, saves the real image and requests intermediate frames at presentation time. Menus without new DLSS inputs pass through. There is no separate HUD layer for interpolation.
 
-In a later 1080p lab run using the presenting queue's device and the virtual buffers, NGX reported support for up to five generated images per real frame. Live 2× produced 1,495 successful extra presents over the first 1,500 evaluated frames. A stable 300-frame interval at 3× produced 600 extra presents. After separating guide capture from presentation, a stable 4× interval produced 900 extra presents over 300 evaluated frames. At 5× and 6× the first revision missed some captures when several command lists were in flight. The patch samples at 4× showed successively smaller mean absolute differences from the real image, consistent with temporal interpolation. These counters record calls accepted by DXGI. They cannot establish screen cadence or interpolation quality.
+### Jackson
 
-## Testing and remaining work
+Enable DLSS Frame Generation in the game first. The game controls Reflex, tagged buffers, swapchain setup and temporary pauses. The mod can suppress generation or request a fixed multiplier up to the runtime's reported maximum. A 4× request adds three images per real frame. Select **Game setting** to restore the multiplier last requested by the game.
 
-On an RTX 5090 with the optional runtimes, Firefly logged mode 6, input, depth and output all at 3840×2160 and successful Super Sampling creation with hint K. Jackson's NGX log confirmed DLAA at 3840×2160 and a live switch from preset M to K in mono. Jackson reported a maximum of three generated frames (4×) even with the optional runtime. In 4K Patrol gameplay with preset M, DLAA and stereo off, Quiver's measured median ratios were 1.001×, 2.000×, 3.006× and 4.015× for the four live overrides. Restoring game settings returned to 2.012×.
+## Live model and DLAA changes
 
-For a separate Jackson lab experiment, `scripts/lab-streamline` copies the latest-runtime build into a temporary directory and adds the six matching production plugins from [Streamline 2.14.16](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16). It verifies the SDK archive hash and prints the path to pass to `quiver lab launch ... --mod`. Use `STREAMLINE_ARCHIVE` to supply the original ZIP locally. The script leaves the game, packages and build outputs untouched.
+DLAA requests Streamline mode 6 for both optimal render size and evaluation. A change to render size requires buffer reallocation. Check the mod log for matching input and output sizes and confirm the tagged depth extent during gameplay.
 
-Run `tests/dlss` with a local C++20 compiler. The tests use stub Streamline functions and check the two API generations, stock and optional runtimes, disabled paths, live restoration of game values and frame count limits. They do not exercise the GPU.
+* **Firefly** intercepts the legacy settings and constants queries. Its Streamline version lacks preset fields, so it supplies six preset hints during NGX Super Sampling creation. For live DLAA or model changes, turn off frame generation and keep DLSS active. Firefly asks the engine to drain its queue, release Streamline resources and recalculate the render size. On an RTX 5090 this took about 38–54 ms during stereo gameplay. A brief hitch is normal.
+* **Jackson** wraps the functions the game obtains through [Streamline](https://github.com/NVIDIA-RTX/Streamline/tree/v2.7.2/include). It retains the original scene options and reapplies a changed preset at DLSS evaluation. Unknown structure versions and chained extensions pass through.
+
+## Lab evidence
+
+Both games confirmed DLAA at 3840×2160 with the optional runtimes. Firefly created Super Sampling with hint K. Jackson's NGX log confirmed changes between M and K. Quiver recorded these ratios during 4K Patrol gameplay on an RTX 5090 with DLAA and stereo off.
+
+| Jackson Streamline | 2× | 3× | 4× | 5× | 6× | Game setting restored |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2.7.2 | 2.000 | 3.006 | 4.015 | — | — | 2.012 |
+| 2.14.16 | 1.989 | 3.012 | 4.021 | 5.000 | 6.000 | 2.000 |
+
+At 1080p, Firefly produced 1,495 successful extra presents over 1,500 evaluated frames at 2×. Stable 300-frame intervals at 3× and 4× produced 600 and 900 extra presents. Patch samples at 4× showed successively smaller differences from the real frame, consistent with temporal interpolation. An early prototype stalled during creation. Subsequent tests used the presenting queue's native device. The first 5× and 6× trials missed overlapping captures. With a separate queue of pending captures, a 6× trial at a 240 Hz cap produced 2,995 extra presents over 600 real frames. Higher Firefly multipliers remain limited to Quiver Lab. The counters record presentation calls and cannot establish monitor cadence or interpolation quality.
+
+In the lab, set `FIREFLY_FG_METRICS=1` for timing and patch differences. `FIREFLY_FG_VSYNC=1` tests interval-one presents with flags zero and bypasses the software cap. Run `tests/dlss` for host-side checks of the two API generations, model restoration, stereo suppression, feature unload and multiplier guardrails.
 
 ## DLSS 5 lab experiment
 
-DLSS 5 neural rendering is a separate feature. [NVIDIA's public SDK releases](https://github.com/NVIDIA/DLSS/releases) do not include it. The [Pharos experiment](https://github.com/AndrewGaspar/ac-dlss/blob/main/docs/DLSS5.md) used a separate, locally supplied runtime. Neither mod distributes a neural rendering library.
+[NVIDIA's public SDK releases](https://github.com/NVIDIA/DLSS/releases) omit neural rendering. Like the [Pharos experiment](https://github.com/AndrewGaspar/ac-dlss/blob/main/docs/DLSS5.md), this path uses an owner-supplied runtime. Neither mod downloads or distributes it. See [private build instructions](build.md#private-neural-rendering-builds).
 
-The RTX 5090 lab reported `DLSSNR.Available=1` in Part I when the owner supplied the feature library privately. Firefly borrows the game's NGX session and never supplies its own application ID. With the optional build, stereo, built-in frame generation, HDR and VSync off and `mfg=0`, `FIREFLY_DLSSNR=1` measures offscreen inference via GPU timestamps. Mode 2 allows the output to reach the back buffer. The experiment processes the full SDR image including any HUD and menus.
+Use the private variant with fixed-quality DLSS and stereo, frame generation preparation, in-game frame generation, HDR and VSync off. The `dlss.neural` control is off by default. Live use is under lab verification. The mods borrow the game's NGX session and use its existing application identity. The experiment processes the full SDR image, including any HUD and menus.
 
-At 1920×1080 with 1280×720 depth and motion guides, the RTX 5090 recorded 2,040 successful offscreen samples averaging 3.623 ms of GPU inference. This excludes the input copies and the optional output copy. Sampled room patches differed from the original by about 2.8 levels per 8-bit RGB channel.
+In Quiver Lab, `FIREFLY_DLSSNR=1` or `JACKSON_DLSSNR=1` measures offscreen inference via GPU timestamps. Mode 2 allows the output to reach the back buffer. At 1920×1080 with 1280×720 depth and motion guides, Firefly recorded 2,040 successful offscreen samples averaging 3.623 ms on the RTX 5090. A second run showing the result reached 3,360 samples at 1.735 ms mean GPU time. These times exclude input and output copies. Concurrent GPU work varied between runs.

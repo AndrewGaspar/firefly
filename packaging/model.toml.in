@@ -9,4 +9,4 @@ values = [
 @EXTRA_PRESETS@]
 default = "0"
 experimental = true
-apply = "@MODEL_APPLY@"
+apply = "live"

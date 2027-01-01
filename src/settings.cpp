@@ -1,5 +1,8 @@
 #include "settings.h"
+#include "audio.h"
+#include "comfort.h"
 #include "dlss.h"
+#include "fg.h"
 #include "graphics.h"
 #include "log.h"
 #include "stereo.h"
@@ -61,11 +64,24 @@ constexpr bool latest = true;
 #else
 constexpr bool latest = false;
 #endif
+#ifdef STREAMLINE_214
+constexpr bool streamline214 = true;
+#else
+constexpr bool streamline214 = false;
+#endif
+#ifdef LOCAL_DLSSNR
+quiver_metric neural;
+#endif
 constexpr auto options = [] {
     constexpr const char* basic[] = {
-        "stereo.enabled", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.swap_eyes",
+        "stereo.enabled", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.swap_eyes", "stereo.protect_hud",
         "graphics.film_grain", "graphics.chromatic_aberration", "graphics.lens_dirt",
-        "dlss.dlaa", "dlss.model", "dlss.mfg"
+        "dlss.dlaa", "dlss.model", "dlss.mfg", "dlss.prepare_mfg", "dlss.mfg_hz",
+        "comfort.camera_shake", "comfort.fov_scale",
+#ifdef LOCAL_DLSSNR
+        "dlss.neural",
+#endif
+        "audio.master", "audio.sfx", "audio.music", "audio.dialog", "audio.movie"
     };
     std::array<const char*, std::size(basic) + std::size(graphics::renderOptions)> ids{};
     size_t i = 0;
@@ -74,8 +90,14 @@ constexpr auto options = [] {
     return ids;
 }();
 bool live(string_view id) {
-    return id.starts_with("stereo.") || id.starts_with("graphics.") ||
-           (jackson && (id == "dlss.model" || id == "dlss.mfg"));
+#ifdef LOCAL_DLSSNR
+    if (id == "dlss.neural") return true;
+#endif
+    return id.starts_with("stereo.") || id.starts_with("graphics.") || id.starts_with("comfort.") ||
+           id.starts_with("audio.") ||
+           (id == "dlss.mfg_hz" && !jackson && latest) ||
+           (id == "dlss.model" && (jackson || latest)) ||
+           (id == "dlss.mfg" && (jackson || latest)) || (id == "dlss.dlaa" && !jackson);
 }
 
 quiver_mod* sdk;
@@ -91,6 +113,7 @@ void publish(const Settings& s, const char* source) {
     active = s;
     active.graphicsRevision = revision;
     ReleaseSRWLockExclusive(&valueLock);
+    audio::setGains(s.audioMaster, s.audioSfx, s.audioMusic, s.audioDialog, s.audioMovie);
     modLog("%s: enabled=%d separation=%.4f convergence=%.2f max_crossed=%.4f swap_eyes=%d dlaa=%d model=%d mfg=%d",
            source, s.enabled, s.separation, s.convergence, s.maxCrossed, s.swapEyes, s.dlaa, s.model, s.mfg);
 }
@@ -126,6 +149,14 @@ bool set(Settings& s, string_view id, string_view value) {
     if (id == "stereo.convergence") return number(value, 0.1f, 50.f, s.convergence);
     if (id == "stereo.max_crossed") return number(value, 0.005f, 0.05f, s.maxCrossed);
     if (id == "stereo.swap_eyes") return toggle(value, s.swapEyes);
+    if (id == "stereo.protect_hud") return toggle(value, s.protectHud);
+    if (id == "comfort.camera_shake") return number(value, 0.f, 1.f, s.cameraShake);
+    if (id == "comfort.fov_scale") return number(value, 0.9f, 1.15f, s.fovScale);
+    if (id == "audio.master") return number(value, 0.f, 1.f, s.audioMaster);
+    if (id == "audio.sfx") return number(value, 0.f, 1.f, s.audioSfx);
+    if (id == "audio.music") return number(value, 0.f, 1.f, s.audioMusic);
+    if (id == "audio.dialog") return number(value, 0.f, 1.f, s.audioDialog);
+    if (id == "audio.movie") return number(value, 0.f, 1.f, s.audioMovie);
     if (id == "graphics.film_grain") return effect(value, s.filmGrain);
     if (id == "graphics.chromatic_aberration") return effect(value, s.chromaticAberration);
     if (id == "graphics.lens_dirt") return effect(value, s.lensDirt);
@@ -134,12 +165,64 @@ bool set(Settings& s, string_view id, string_view value) {
         if (id == entry.id) return number(value, -1, entry.maximum, s.render[i]);
     }
     if (id == "dlss.dlaa") return toggle(value, s.dlaa);
+#ifdef LOCAL_DLSSNR
+    if (id == "dlss.neural") return toggle(value, s.neural);
+#endif
+    if (id == "dlss.prepare_mfg") return !jackson && latest && toggle(value, s.prepareMfg);
+    if (id == "dlss.mfg_hz" && !jackson && latest) {
+        if (value == "0") { s.mfgHz = 0; return true; }
+        return number(value, 60, 480, s.mfgHz);
+    }
     if (id == "dlss.model") {
         if (value == "0") { s.model = 0; return true; }
         return (latest || jackson) && number(value, 10, latest ? 13 : 11, s.model);
     }
-    // The Firefly prototype is INI-only pending validation in the lab.
     return id == "dlss.mfg" && number(value, 0, latest ? 6 : jackson ? 4 : 0, s.mfg);
+}
+
+unsigned frameLimit() {
+    return jackson ? dlss::maxFrameMultiplier() : fg::maxMultiplier();
+}
+
+const char* unavailable(string_view id, const Settings& s) {
+#ifdef LOCAL_DLSSNR
+    if (id == "dlss.neural" && s.neural) {
+        if (s.prepareMfg || s.mfg > 1 || !graphics::nativeFgDisabled() || dlss::gameFrameGenerationEnabled())
+            return "Turn off frame generation and preparation first.";
+        if (!fg::neuralAvailable())
+            return "Enable fixed-quality DLSS and check your local neural rendering runtime.";
+    }
+#endif
+    if (id.starts_with("graphics.") && !graphics::available())
+        return "This game build has no compatible graphics hook.";
+    if (id == "comfort.camera_shake" && !comfort::available())
+        return "Camera shake control is unavailable on this game build.";
+    if (id == "comfort.fov_scale" && !comfort::fovAvailable())
+        return "Field of view control is unavailable on this game build.";
+    if (id.starts_with("audio.") && !audio::available())
+        return "Audio control is unavailable on this game build.";
+    if (id == "dlss.mfg_hz" && s.mfgHz && !fg::prepared())
+        return "Enable frame generation preparation and restart before setting a cap.";
+    if (!jackson && (id == "dlss.model" || id == "dlss.dlaa")) {
+        if (!graphics::canRefreshDlss() || !graphics::canRefreshDlaa())
+            return "This game build cannot refresh DLSS during play.";
+        if (!graphics::nativeFgDisabled() || s.mfg > 1)
+            return "Turn off frame generation before changing DLSS.";
+    }
+    if (id == "dlss.mfg" && s.mfg > 1) {
+        if (s.neural) return "Turn off neural rendering first.";
+        if (s.mfg > 4 && !streamline214)
+            return "This build supports multipliers up to 4x.";
+        if (jackson && !dlss::gameFrameGenerationEnabled())
+            return "Enable DLSS Frame Generation in the game first.";
+        if (!jackson && !fg::prepared())
+            return "Enable frame generation preparation and restart before requesting a multiplier.";
+        if (!jackson && !graphics::nativeFgDisabled())
+            return "Turn off in-game frame generation first.";
+        if (static_cast<unsigned>(s.mfg) > frameLimit())
+            return "The active DLSS runtime has not reported support for this multiplier.";
+    }
+    return nullptr;
 }
 
 int onValues(void*, const quiver_value* data, int n) {
@@ -149,13 +232,8 @@ int onValues(void*, const quiver_value* data, int n) {
         Settings candidate = next;
         if (!live(v.id) || !v.text || !set(candidate, v.id, v.text))
             quiver_reject(sdk, v.id, "This build cannot apply that value during play.");
-        else if (string_view(v.id).starts_with("graphics.") && !graphics::available())
-            quiver_reject(sdk, v.id, "This game build has no compatible graphics hook.");
-        else if (string_view(v.id) == "dlss.mfg" && candidate.mfg > 1 && !dlss::gameFrameGenerationEnabled())
-            quiver_reject(sdk, v.id, "Enable DLSS Frame Generation in the game first.");
-        else if (string_view(v.id) == "dlss.mfg" && candidate.mfg > 1 &&
-                 static_cast<unsigned>(candidate.mfg) > dlss::maxFrameMultiplier())
-            quiver_reject(sdk, v.id, "The active DLSS runtime has not reported support for this multiplier.");
+        else if (auto reason = unavailable(v.id, candidate))
+            quiver_reject(sdk, v.id, reason);
         else
             next = candidate;
     }
@@ -228,6 +306,14 @@ void readIni(bool startup) {
         if (parsed.convergence != previous.convergence) next.convergence = parsed.convergence;
         if (parsed.maxCrossed != previous.maxCrossed) next.maxCrossed = parsed.maxCrossed;
         if (parsed.swapEyes != previous.swapEyes) next.swapEyes = parsed.swapEyes;
+        if (parsed.protectHud != previous.protectHud) next.protectHud = parsed.protectHud;
+        if (parsed.cameraShake != previous.cameraShake) next.cameraShake = parsed.cameraShake;
+        if (parsed.fovScale != previous.fovScale) next.fovScale = parsed.fovScale;
+        if (parsed.audioMaster != previous.audioMaster) next.audioMaster = parsed.audioMaster;
+        if (parsed.audioSfx != previous.audioSfx) next.audioSfx = parsed.audioSfx;
+        if (parsed.audioMusic != previous.audioMusic) next.audioMusic = parsed.audioMusic;
+        if (parsed.audioDialog != previous.audioDialog) next.audioDialog = parsed.audioDialog;
+        if (parsed.audioMovie != previous.audioMovie) next.audioMovie = parsed.audioMovie;
         if (parsed.filmGrain != previous.filmGrain) next.filmGrain = parsed.filmGrain;
         if (parsed.chromaticAberration != previous.chromaticAberration) next.chromaticAberration = parsed.chromaticAberration;
         if (parsed.lensDirt != previous.lensDirt) next.lensDirt = parsed.lensDirt;
@@ -238,6 +324,8 @@ void readIni(bool startup) {
         if (graphics::canRefreshDlaa() && parsed.dlaa != previous.dlaa)
             next.dlaa = parsed.dlaa;
         if (parsed.mfg != previous.mfg) next.mfg = parsed.mfg;
+        if (parsed.mfgHz != previous.mfgHz) next.mfgHz = parsed.mfgHz;
+        if (parsed.neural != previous.neural) next.neural = parsed.neural;
     }
     previous = parsed;
     publish(next, startup ? "settings loaded" : "settings reloaded");
@@ -255,10 +343,13 @@ void init() {
         packing = quiver_metric_declare(sdk, "output", QUIVER_TEXT, R"({"label":"Stereo output"})");
         scaling = quiver_metric_declare(sdk, "dlss", QUIVER_TEXT, R"({"label":"DLSS request"})");
         renderSettings = quiver_metric_declare(sdk, "graphics", QUIVER_TEXT, R"({"label":"Graphics hook"})");
-        if constexpr (jackson) {
+#ifdef LOCAL_DLSSNR
+        neural = quiver_metric_declare(sdk, "neural", QUIVER_TEXT, R"({"label":"Neural rendering"})");
+#endif
+        if constexpr (jackson || latest) {
             frameGeneration = quiver_metric_declare(sdk, "generation", QUIVER_TEXT, R"({"label":"Frame generation request"})");
             presented = quiver_metric_declare(sdk, "presented", QUIVER_GAUGE,
-                R"({"label":"Presents per query","help":"Last count from Streamline. Query intervals can vary."})");
+                R"({"label":"Presents per frame","unit":"x","help":"Average presents per rendered frame over 30 frames. Zero means unavailable."})");
         }
         modLog(MOD_NAME " " MOD_VERSION " initialized");
     });
@@ -278,6 +369,7 @@ void poll() {
     if (now >= nextRead) {
         nextRead = now + 250;
         readIni(false);
+        audio::report();
     }
     quiver_poll(sdk);
     ReleaseSRWLockExclusive(&pollLock);
@@ -295,9 +387,17 @@ void report(bool stereoActive) {
     if (now < nextUpdate || !quiver_connected(sdk)) return;
     nextUpdate = now + 100;
     const bool wantsStereo = s.enabled && s.separation > 0;
+    const char* pending = graphics::fsrFrameGeneration() ? "Disable FSR frame generation" : "Waiting for stereo output";
     quiver_text(sdk, packing, stereoActive ? (stereo::hasDepth() ? "Half SBS, depth" : "Half SBS, flat")
-                                           : (wantsStereo ? "Waiting for stereo output" : "Mono"));
+                                           : (wantsStereo ? pending : "Mono"));
     quiver_text(sdk, renderSettings, graphics::available() ? "Render snapshot active" : "No render snapshot");
+#ifdef LOCAL_DLSSNR
+    const char* neuralStatus = !s.neural ? "Off" : wantsStereo ? "Off during stereo" :
+        (s.prepareMfg || s.mfg > 1 || !graphics::nativeFgDisabled() || dlss::gameFrameGenerationEnabled()) ?
+        "Disable frame generation" : !fg::neuralAvailable() ? "Waiting for runtime" :
+        fg::neuralActive() ? "Active" : "Waiting for eligible frame";
+    quiver_text(sdk, neural, neuralStatus);
+#endif
 
     char text[96];
     if (!dlss::superResolutionActive()) {
@@ -315,10 +415,18 @@ void report(bool stereoActive) {
             std::snprintf(text, sizeof text, "%s, game preset", mode);
         quiver_text(sdk, scaling, text);
     }
-    if constexpr (jackson) {
-        unsigned limit = dlss::maxFrameMultiplier();
-        if (s.mfg == 1) quiver_text(sdk, frameGeneration, "Off");
-        else if (!dlss::gameFrameGenerationEnabled())
+    if constexpr (jackson || latest) {
+        unsigned limit = frameLimit();
+        if (wantsStereo) quiver_text(sdk, frameGeneration, "Off during stereo");
+        else if (s.mfg == 1) quiver_text(sdk, frameGeneration, "Off");
+        else if (!jackson && !s.mfg) quiver_text(sdk, frameGeneration, "Game setting");
+        else if (!jackson && !fg::requested())
+            quiver_text(sdk, frameGeneration, "Enable preparation and restart");
+        else if (!jackson && !fg::prepared())
+            quiver_text(sdk, frameGeneration, "Waiting for virtual back buffers");
+        else if (!jackson && !graphics::nativeFgDisabled())
+            quiver_text(sdk, frameGeneration, "Disable in-game frame generation");
+        else if (jackson && !dlss::gameFrameGenerationEnabled())
             quiver_text(sdk, frameGeneration, s.mfg ? "Enable DLSS frame generation in game" : "Inactive");
         else if (s.mfg && !limit) quiver_text(sdk, frameGeneration, "Waiting for runtime capabilities");
         else {
@@ -327,7 +435,7 @@ void report(bool stereoActive) {
             else std::snprintf(text, sizeof text, "%dx requested, limit %ux", s.mfg, limit);
             quiver_text(sdk, frameGeneration, text);
         }
-        quiver_gauge(sdk, presented, dlss::lastPresentedCount());
+        quiver_gauge(sdk, presented, jackson ? dlss::presentationRatio() : fg::presentationRatio());
     }
 }
 }

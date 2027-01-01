@@ -11,6 +11,14 @@ quiver mods steam:1888930 options set firefly graphics.film_grain=-1 graphics.mo
 
 For Part II, substitute `steam:2531310`, `jackson` and `"Jackson Stereo"`. Omit `--live-only` to save the change.
 
+## Camera comfort
+
+Both controls apply during play. Use `comfort.camera_shake=0` to suppress shake, or choose a fraction such as 0.5 for half the strength. Adjust `comfort.fov_scale` from 0.90 to 1.15 to narrow or widen the field of view. The game can still override the view for a specific camera. Return either control to 1 for the game's normal behavior.
+
+## Audio
+
+Lower all sound with `audio.master`, or adjust `audio.sfx`, `audio.music`, `audio.dialog` and `audio.movie` individually. A multiplier of 0 mutes a channel and 1 restores the current in-game setting. These controls affect the game's mixer during play and leave the volume sliders in the game menu alone.
+
 ## Graphics
 
 The mod changes the renderer's copy of the display settings each frame. The in-game menu still shows your original values. Select **Game setting** (`-1`) to use the current value from the game, even if you changed it after applying the override.
@@ -37,8 +45,11 @@ An accepted change can still depend on a game setting or a frame with valid dept
 | `output` | **Half SBS, depth** indicates recent valid depth. **Half SBS, flat** keeps the display in 3D mode with a flat image. Depth detection lags by a few frames. **Waiting for stereo output** means the requested packing hasn't started. |
 | `graphics` | **Render snapshot active** means the mod has seen a compatible render settings copy. |
 | `dlss` | Reports the DLSS or DLAA request and preset hint submitted to the runtime. **Waiting for DLSS** means the game hasn't evaluated DLSS recently. Driver overrides may change the final model. |
-| `generation` (Jackson) | Reports the frame generation request and the runtime limit. Enable DLSS Frame Generation in the game first. Quiver rejects live requests above the reported limit. |
-| `presented` (Jackson) | Streamline's last count of presents between two game queries. The game can vary the query interval, so this count cannot establish the actual multiplier. |
+| `generation` | Reports the frame generation request and the runtime limit. Quiver rejects live requests above the supported limit. Stereo pauses generation until you return to mono. |
+| `presented` | Average DXGI presents per rendered frame over a 30-frame window. Zero means no recent measurement. |
+| `neural` (local neural builds only) | Indicates whether neural rendering is active or waiting for the runtime or an eligible frame. |
+
+The generation metrics appear in Jackson and the optional NVIDIA runtime build of Firefly. In Jackson, enable DLSS Frame Generation in the game first. In Firefly, select **Prepare DLSS frame generation** and restart with fixed-quality DLSS, VSync off, HDR off and native frame generation off. You can then change the multiplier and output cap while playing.
 
 For stereo, select a fixed DLSS quality level in the game and start with frame generation off. See [stereo tuning](stereo.md) and [DLSS controls](dlss.md) for runtime differences between games and builds.
 

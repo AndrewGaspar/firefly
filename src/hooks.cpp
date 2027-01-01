@@ -13,6 +13,8 @@
 #include <utility>
 
 #include "hooks.h"
+#include "comfort.h"
+#include "audio.h"
 #include "graphics.h"
 #include "dlss.h"
 #include "fg.h"
@@ -45,7 +47,8 @@ struct Resource {
 struct Camera {
     float transforms[5][16], jitter[2], mvScale[2], pinhole[2], basis[4][3];
     float nearZ, farZ, fov, aspect, invalidMotion;
-    unsigned char inverted;
+    // SL 2 omits the paused flag that follows reset in SL 1.
+    unsigned char inverted, motion, motion3D, reset, flags[4];
 };
 struct Resource2 { Header header; Resource value; };
 struct Constants2 { Header header; Camera value; };
@@ -58,7 +61,7 @@ struct Tag {
 };
 static_assert(sizeof(Header) == 32 && sizeof(Tag) == 64);
 static_assert(offsetof(Resource, native) == 8 && offsetof(Resource, state) == 32);
-static_assert(offsetof(Camera, nearZ) == 392 && offsetof(Camera, inverted) == 412);
+static_assert(offsetof(Camera, nearZ) == 392 && offsetof(Camera, inverted) == 412 && sizeof(Camera) == 420);
 
 constexpr UINT dlssFeature = 0, depthTag = 0;
 constexpr GUID tagType{0x4c6a5aad,0xb445,0x496c,{0x87,0xff,0x1a,0xf3,0x84,0x5b,0xe6,0x53}};
@@ -131,6 +134,10 @@ void setDepth(Depth d) {
     if (old.texture) old.texture->Release();
 }
 
+bool wantsStereo(const settings::Settings& s) {
+    return s.enabled && s.separation > 0 && !graphics::fsrFrameGeneration();
+}
+
 void capture(ID3D12GraphicsCommandList* list, UINT viewport, const Depth* local = nullptr) {
     Depth d;
     Projection p;
@@ -153,7 +160,7 @@ void capture(ID3D12GraphicsCommandList* list, UINT viewport, const Depth* local 
         }
     }
     if (!list || !d.texture || d.viewport != viewport || p.viewport != viewport ||
-        !settings::get().enabled) return;
+        !wantsStereo(settings::get())) return;
     stereo::capture(list, d.texture, D3D12_RESOURCE_STATES(d.state),
                     d.extent.width, d.extent.height, p.inverted, p.nearZ, p.farZ);
 }
@@ -214,7 +221,10 @@ int tag2(const Viewport* view, const Tag* tags, UINT count, ID3D12GraphicsComman
     return result;
 }
 int camera2(const Constants2* camera, const void* frame, const Viewport* view) {
-    if (camera && view) setCamera(&camera->value, view->id);
+    if (camera && view) {
+        setCamera(&camera->value, view->id);
+        fg::camera(&camera->value, view->id, true);
+    }
     return originalCamera2(camera, frame, view);
 }
 int eval2(UINT feature, const void* frame, const Header** inputs, UINT count,
@@ -222,6 +232,7 @@ int eval2(UINT feature, const void* frame, const Header** inputs, UINT count,
     if (feature == dlssFeature) {
         dlss::beforeEvaluate();
         const Tag* local = nullptr;
+        const Tag* motion = nullptr;
         UINT viewport = 0;
         for (UINT i = 0; inputs && i < count; ++i) {
             const Header* h = inputs[i];
@@ -232,10 +243,19 @@ int eval2(UINT feature, const void* frame, const Header** inputs, UINT count,
                 if (tag->resource) traceTag(tag->type, &tag->resource->value, tag->extent,
                                             viewport, tag->lifetime, "local");
                 if (tag->type == depthTag) local = tag;
+                if (tag->type == 1) motion = tag;
             }
         }
         Depth d = local ? depthOf(*local, viewport) : Depth{};
         capture(list, viewport, local ? &d : nullptr);
+        // Both tags must be supplied on this evaluation. Do not mix in
+        // earlier global resources or guides from another viewport.
+        if (local && motion) {
+            auto mv = depthOf(*motion, viewport);
+            fg::tag(0, d.texture, d.state, d.extent.width, d.extent.height, viewport);
+            fg::tag(1, mv.texture, mv.state, mv.extent.width, mv.extent.height, viewport);
+            fg::capture(list, viewport);
+        }
     }
     return originalEval2(feature, frame, inputs, count, list);
 }
@@ -309,7 +329,7 @@ void STDMETHODCALLTYPE execute(ID3D12CommandQueue* queue, UINT count, ID3D12Comm
         }
     }
     originalExecute(queue, count, lists);
-    if constexpr (firefly) fg::submitted(queue, count, lists);
+    fg::submitted(queue, count, lists);
 }
 
 ComPtr<ID3D12CommandQueue> presentingQueue(IDXGISwapChain* chain) {
@@ -349,17 +369,21 @@ void beforePresent(IDXGISwapChain* chain, UINT interval, UINT flags, fg::Present
     settings::poll();
     dlss::beforePresent();
     auto s = settings::get();
-    bool virtualized = firefly && flip::requested() && flip::blit(chain, queue.Get());
-    settings::report(stereo::present(chain, queue.Get(), s.enabled ? s.separation : 0.0f,
+    const bool expectsProxy = firefly && flip::requested();
+    const bool virtualized = expectsProxy && flip::blit(chain, queue.Get());
+    const bool packed = wantsStereo(s);
+    settings::report(stereo::present(chain, queue.Get(), packed ? s.separation : 0.0f,
                                      s.convergence, s.swapEyes));
-    if constexpr (firefly)
-        fg::present(chain, queue.Get(), interval, flags, s.enabled ? nullptr : real, virtualized);
+    // Drain outstanding captures, but never rotate a partially virtualized
+    // swap chain or write interpolated output over a stereo pair.
+    const bool suppressGeneration = packed || (expectsProxy && !virtualized);
+    fg::present(chain, queue.Get(), interval, flags, suppressGeneration ? nullptr : real, virtualized);
 }
 
 void beforeResize(IDXGISwapChain* chain) {
     if (!presentingQueue(chain)) return;
     setDepth({});
-    if constexpr (firefly) fg::resize();
+    fg::resize();
     if (firefly && flip::requested()) flip::resize(chain);
     stereo::resize();
 }
@@ -369,6 +393,16 @@ HRESULT (STDMETHODCALLTYPE *originalPresent1)(IDXGISwapChain1*, UINT, UINT, cons
 HRESULT (STDMETHODCALLTYPE *originalResize)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
 HRESULT (STDMETHODCALLTYPE *originalResize1)(IDXGISwapChain3*, UINT, UINT, UINT, DXGI_FORMAT, UINT,
                                              const UINT*, IUnknown* const*);
+HRESULT (STDMETHODCALLTYPE *originalColorSpace)(IDXGISwapChain3*, DXGI_COLOR_SPACE_TYPE);
+
+HRESULT STDMETHODCALLTYPE colorSpace(IDXGISwapChain3* chain, DXGI_COLOR_SPACE_TYPE value) {
+    auto hr = originalColorSpace(chain, value);
+    if (SUCCEEDED(hr) && presentingQueue(chain)) {
+        stereo::colorSpace(value);
+        fg::colorSpace(value);
+    }
+    return hr;
+}
 
 HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT flags) {
     if (inPresent) return originalPresent(chain, interval, flags);
@@ -408,11 +442,14 @@ void track(IUnknown* device, IDXGISwapChain* chain) {
     if (FAILED(sc->SetPrivateDataInterface(queueKey, queue.Get()))) return;
     modLog("Tracking swap chain %p on queue %p", sc.Get(), queue.Get());
     stereo::initialize(queue.Get());
-    if constexpr (firefly) fg::initialize(queue.Get());
-    if (labRun()) patch(queue.Get(), 10, originalExecute, execute);
+    stereo::colorSpace(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+    fg::initialize(queue.Get());
+    fg::colorSpace(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+    if (labRun() || fg::tracking()) patch(queue.Get(), 10, originalExecute, execute);
     patch(sc.Get(), 8, originalPresent, present);
     patch(sc.Get(), 22, originalPresent1, present1);
     patch(sc.Get(), 13, originalResize, resize);
+    patch(sc.Get(), 38, originalColorSpace, colorSpace);
     patch(sc.Get(), 39, originalResize1, resize1);
     if (firefly && flip::requested() && originalPresent && originalResize) {
         patch(sc.Get(), 36, originalIndex, currentIndex);
@@ -471,6 +508,8 @@ void initialize() {
         modLog(MOD_ID ": dxgi loaded, redirected %u imports", imported);
         graphics::init();
         settings::init();
+        comfort::init();
+        audio::init();
     });
 }
 

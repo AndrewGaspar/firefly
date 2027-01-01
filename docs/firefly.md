@@ -111,6 +111,31 @@ These checks cover the game output in the lab, without testing display
 hardware or comfort. The effect is depth reprojection, so occluded surfaces
 and reflections can appear wrong. Menus and subtitles need visual review.
 
+## Check HUD alignment
+
+On the English 1920×1080 SDR title screen, the **Press any key** text
+appeared over a dark patch of wall. Toggle protection without moving
+the pointer into the crop.
+
+```bash
+lab shot firefly /tmp/protected.png
+lab set firefly 'mod:[stereo]protect_hud=0' --wait
+lab shot firefly /tmp/unprotected.png
+lab set firefly 'mod:[stereo]protect_hud=1' --wait
+lab shot firefly /tmp/restored.png
+for image in /tmp/protected.png /tmp/unprotected.png /tmp/restored.png; do
+    python3 tests/disparity.py "$image" --hud-crop 20 420 200 90
+done
+```
+
+The rectangle is X, Y, width, height in one packed eye. The optional
+check subtracts the right centroid of pixels brighter than 160/255 from
+the left centroid. It omits offsets for empty or clipped text. Inspect
+the crop first. Bright scenery or different glyphs invalidate the test.
+In a 1080p DLAA preset M run, the horizontal text offset was −0.05 pixels
+with protection, +17.60 without, and 0 after restoring it. The median
+scene disparity stayed near +12 pixels throughout.
+
 ## Preset M at 4K
 
 With commit `5c67e2e` built using `scripts/build --latest-dlss`, the

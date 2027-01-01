@@ -22,11 +22,20 @@ with tempfile.TemporaryDirectory(prefix="firefly-test-") as tmp:
         "cmake", "-S", ".", "-B", latest_dir, "-G", "Ninja",
         "--toolchain", "cmake/mingw-w64.cmake", "-DLATEST_DLSS=ON",
     ], cwd=root, check=True)
-    for mod, latest in product(["firefly", "jackson"], [False, True]):
+    for mod, variant in product(["firefly", "jackson"], ["stock", "latest", "local"]):
+        latest = variant != "stock"
+        # Local-only feature tests use the same protocol peer and stubbed
+        # capability queries. No proprietary libraries are loaded.
+        extra = []
+        if variant == "local":
+            extra.append("-DLOCAL_DLSSNR=1")
+            if mod == "jackson":
+                extra.append("-DSTREAMLINE_214=1")
         subprocess.run([
             "x86_64-w64-mingw32-g++", "-std=c++20", "-static", "-Isrc", "-Ithird_party",
             f'-DMOD_ID="{mod}"', f'-DMOD_NAME="{mod.title()}"', '-DMOD_VERSION="test"',
             "-DLATEST_DLSS=1" if latest else "-ULATEST_DLSS",
+            *extra,
             "src/settings.cpp", "tests/settings.cpp", "-o", f"{tmp}/{mod}.exe",
         ], cwd=root, check=True)
         ini = f"{mod}.ini"

@@ -28,6 +28,24 @@ def repeated_edges(path):
             "right_inner": repeat(right), "right_outer": repeat(right[:, ::-1])}
 
 
+def hud_offset(image, crop):
+    """Compare bright lettering on a dark background, using packed eye coordinates."""
+    x, y, width, height = crop
+    counts, centers = [], []
+    clipped = False
+    for eye in np.hsplit(image, 2):
+        mask = eye[y:y + height, x:x + width] > 160
+        rows, cols = np.nonzero(mask)
+        counts.append(int(rows.size))
+        if rows.size:
+            centers.append(np.array([cols.mean(), rows.mean()]))
+            clipped |= bool(mask[[0, -1], :].any() or mask[:, [0, -1]].any())
+    result = {"bright_pixels": counts, "touches_boundary": clipped}
+    if len(centers) == 2 and not clipped:
+        result["centroid_dx_dy_px"] = (centers[0] - centers[1]).round(3).tolist()
+    return result
+
+
 def measure(left, right, radius):
     """Compare a grid of textured patches. Positive is in front of the screen."""
     h, w = right.shape
@@ -66,6 +84,8 @@ def main():
     parser.add_argument("--swapped", help="Another capture of this scene with swap_eyes toggled")
     parser.add_argument("--mono", help="Another capture of this scene with stereo off")
     parser.add_argument("--edges", action="store_true", help="Check for stretched eye boundaries")
+    parser.add_argument("--hud-crop", nargs=4, type=int, metavar=("X", "Y", "W", "H"),
+                        help="Compare bright HUD text in the same rectangle within each eye")
     args = parser.parse_args()
 
     def frame(path):
@@ -79,6 +99,10 @@ def main():
     radius = args.radius if args.radius is not None else max(4, round(w * 0.05))
     if radius < 2 or radius * 2 >= w:
         parser.error("Invalid search radius")
+    if args.hud_crop:
+        x, y, width, height = args.hud_crop
+        if min(x, y) < 0 or min(width, height) < 1 or x + width > w or y + height > h:
+            parser.error("HUD crop must fit in one eye")
 
     def summary(image):
         if image.shape != first.shape:
@@ -97,6 +121,8 @@ def main():
     report = {"eye_width": w, "height": h, **summary(first)}
     if args.edges:
         report["edges"] = repeated_edges(args.image)
+    if args.hud_crop:
+        report["hud"] = hud_offset(first, args.hud_crop)
     if args.swapped:
         swapped = summary(frame(args.swapped))
         report["swapped"] = swapped

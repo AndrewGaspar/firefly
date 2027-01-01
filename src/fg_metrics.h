@@ -82,7 +82,7 @@ struct Patches {
         }
         D3D12_RANGE empty{};
         readback->Unmap(0, &empty);
-        modLog("Firefly NGX patch delta count=%u meanAbsRGB8=[%.3f %.3f %.3f %.3f %.3f]", n,
+        modLog(MOD_NAME " NGX patch delta count=%u meanAbsRGB8=[%.3f %.3f %.3f %.3f %.3f]", n,
                differences[0], differences[1], differences[2], differences[3], differences[4]);
     }
 };

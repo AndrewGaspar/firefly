@@ -1,7 +1,10 @@
 // Exercise the Windows SDK against a local, in-process Quiver protocol peer.
 #include "settings.h"
+#include "audio.h"
+#include "comfort.h"
 #include "dlss.h"
 #include "graphics.h"
+#include "fg.h"
 
 #include <windows.h>
 #include <cassert>
@@ -18,15 +21,42 @@ bool gameFrameGenerationEnabled() { return fgEnabled; }
 bool superResolutionActive() { return false; }
 bool appliedDlaa() { return false; }
 int appliedModel() { return 0; }
-unsigned lastPresentedCount() { return 0; }
+float presentationRatio() { return 0; }
 }
 namespace stereo { bool hasDepth() { return false; } }
+namespace fg {
+bool ready;
+bool neural;
+bool neuralAvailable() { return neural; }
+bool neuralActive() { return false; }
+bool requested() { return ready; }
+bool prepared() { return ready; }
+unsigned maxMultiplier() { return 4; }
+float presentationRatio() { return 0; }
+}
+namespace audio {
+bool supported;
+bool available() { return supported; }
+float master, sfx, music, dialog, movie;
+void setGains(float a, float b, float c, float d, float e) {
+    master = a; sfx = b; music = c; dialog = d; movie = e;
+}
+void report() {}
+}
+namespace comfort {
+bool supported;
+bool available() { return supported; }
+bool fovAvailable() { return supported; }
+}
 
 namespace graphics {
 bool supported;
 bool available() { return supported; }
-bool canRefreshDlss() { return false; }
-bool canRefreshDlaa() { return false; }
+bool canRefresh;
+bool canRefreshDlss() { return canRefresh; }
+bool canRefreshDlaa() { return canRefresh; }
+bool nativeFgDisabled() { return !dlss::fgEnabled; }
+bool fsrFrameGeneration() { return false; }
 }
 
 namespace {
@@ -80,6 +110,11 @@ void rewrite(const char* text) {
 }
 
 int main() {
+#ifdef LOCAL_DLSSNR
+    const bool neural = true;
+#else
+    const bool neural = false;
+#endif
 #ifdef LATEST_DLSS
     const bool latest = true;
 #else
@@ -102,9 +137,12 @@ int main() {
     send(R"({"t":"welcome","proto":3,"caps":["options","metrics"],"values":{}})");
     auto ids = receive();
     assert(ids.find("stereo.enabled") != std::string::npos);
-    assert(ids.find("dlss.dlaa") == std::string::npos);
-    assert((ids.find("dlss.model") != std::string::npos) == jackson);
-    assert((ids.find("dlss.mfg") != std::string::npos) == jackson);
+    assert((ids.find("dlss.dlaa") != std::string::npos) == !jackson);
+    assert((ids.find("dlss.model") != std::string::npos) == (jackson || latest));
+    assert(ids.find("audio.master") != std::string::npos);
+    assert((ids.find("dlss.mfg") != std::string::npos) == (jackson || latest));
+    assert((ids.find("dlss.neural") != std::string::npos) == neural);
+    assert(ids.find("dlss.prepare_mfg") == std::string::npos);
     auto metrics = receive();
     constexpr std::string_view label = R"("label":")";
     unsigned count = 0;
@@ -113,10 +151,10 @@ int main() {
         pos += label.size();
         assert(metrics.find('"', pos) - pos <= 24);
     }
-    assert(count == (jackson ? 5u : 3u));
+    assert(count == (jackson || latest ? 5u : 3u) + neural);
     assert(metrics.find(MOD_ID ".output") != std::string::npos);
     assert(metrics.find(MOD_ID ".graphics") != std::string::npos);
-    assert((metrics.find(MOD_ID ".generation") != std::string::npos) == jackson);
+    assert((metrics.find(MOD_ID ".generation") != std::string::npos) == (jackson || latest));
 
     send(R"({"t":"set","seq":1,"values":{"stereo.enabled":{"text":"1"},"stereo.swap_eyes":{"text":"1"},"stereo.convergence":{"text":"NaN"}}})");
     auto ack = receive();
@@ -134,6 +172,49 @@ int main() {
     send(R"({"t":"set","seq":6,"values":{"graphics.film_grain":{"text":"0"},"stereo.max_crossed":{"text":"0.015"}}})");
     assert(receive().find("rejected") == std::string::npos);
     assert(settings::get().filmGrain == 0.f && settings::get().maxCrossed == 0.015f);
+    send(R"({"t":"set","seq":7,"values":{"comfort.camera_shake":{"text":"0"},"comfort.fov_scale":{"text":"1.1"}}})");
+    assert(receive().find("rejected") != std::string::npos);
+    assert(settings::get().cameraShake == 1.f && settings::get().fovScale == 1.f);
+    comfort::supported = true;
+    send(R"({"t":"set","seq":8,"values":{"comfort.camera_shake":{"text":"0"},"comfort.fov_scale":{"text":"1.1"}}})");
+    assert(receive().find("rejected") == std::string::npos);
+    assert(settings::get().cameraShake == 0.f && settings::get().fovScale == 1.1f);
+    assert(settings::get().protectHud);
+    send(R"({"t":"set","seq":9,"values":{"stereo.protect_hud":{"text":"0"}}})");
+    assert(receive().find("rejected") == std::string::npos && !settings::get().protectHud);
+    if (neural) {
+        send(R"({"t":"set","seq":16,"values":{"dlss.neural":{"text":"1"}}})");
+        assert(receive().find("rejected") != std::string::npos && !settings::get().neural);
+        fg::neural = true;
+        send(R"({"t":"set","seq":17,"values":{"dlss.neural":{"text":"1"}}})");
+        assert(receive().find("rejected") == std::string::npos && settings::get().neural);
+        send(R"({"t":"set","seq":18,"values":{"dlss.neural":{"text":"0"}}})");
+        assert(receive().find("rejected") == std::string::npos && !settings::get().neural);
+    }
+    if (!jackson) {
+        send(R"({"t":"set","seq":10,"values":{"dlss.dlaa":{"text":"1"},"audio.master":{"text":"0.4"}}})");
+        assert(receive().find("rejected") != std::string::npos && !settings::get().dlaa && audio::master == 1.f);
+        audio::supported = graphics::canRefresh = true;
+        send(R"({"t":"set","seq":11,"values":{"dlss.dlaa":{"text":"1"},"audio.master":{"text":"0.4"},"audio.music":{"text":"0.75"},"audio.sfx":{"text":"0.25"},"audio.dialog":{"text":"0.8"},"audio.movie":{"text":"0"}}})");
+        assert(receive().find("rejected") == std::string::npos && settings::get().dlaa);
+        assert(audio::master == 0.4f && audio::music == 0.75f && audio::sfx == 0.25f && audio::dialog == 0.8f && audio::movie == 0.f);
+        send(R"({"t":"set","seq":12,"values":{"dlss.dlaa":{"text":"0"}}})");
+        assert(receive().find("rejected") == std::string::npos && !settings::get().dlaa);
+        graphics::canRefresh = false;
+        if (latest) {
+            send(R"({"t":"set","seq":13,"values":{"dlss.mfg":{"text":"3"}}})");
+            assert(receive().find("rejected") != std::string::npos && !settings::get().mfg);
+            fg::ready = true;
+            send(R"({"t":"set","seq":21,"values":{"dlss.mfg_hz":{"text":"59"}}})");
+            assert(receive().find("rejected") != std::string::npos && !settings::get().mfgHz);
+            send(R"({"t":"set","seq":22,"values":{"dlss.mfg_hz":{"text":"240"}}})");
+            assert(receive().find("rejected") == std::string::npos && settings::get().mfgHz == 240);
+            send(R"({"t":"set","seq":14,"values":{"dlss.mfg":{"text":"4"}}})");
+            assert(receive().find("rejected") == std::string::npos && settings::get().mfg == 4);
+            send(R"({"t":"set","seq":15,"values":{"dlss.mfg":{"text":"0"}}})");
+            assert(receive().find("rejected") == std::string::npos && !settings::get().mfg);
+        }
+    }
 
     if (jackson) {
         send(R"({"t":"set","seq":2,"values":{"dlss.mfg":{"text":"4"},"dlss.model":{"text":"13"}}})");
@@ -141,6 +222,15 @@ int main() {
         assert(rejected.find("dlss.mfg") != std::string::npos && settings::get().mfg == 0);
         assert(settings::get().model == (latest ? 13 : 0));
         dlss::fgEnabled = true;
+        dlss::limit = 6;
+        send(R"({"t":"set","seq":19,"values":{"dlss.mfg":{"text":"6"}}})");
+#ifdef STREAMLINE_214
+        assert(receive().find("rejected") == std::string::npos && settings::get().mfg == 6);
+        send(R"({"t":"set","seq":20,"values":{"dlss.mfg":{"text":"0"}}})");
+        assert(receive().find("rejected") == std::string::npos && !settings::get().mfg);
+#else
+        assert(receive().find("rejected") != std::string::npos && !settings::get().mfg);
+#endif
         dlss::limit = 3;
         send(R"({"t":"set","seq":3,"values":{"dlss.mfg":{"text":"4"}}})");
         assert(receive().find("rejected") != std::string::npos && settings::get().mfg == 0);

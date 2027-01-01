@@ -102,9 +102,7 @@ int main(int argc, char**) {
     FgState state{};
     state.header.type = 0xcc8ac8e1;
     state.header.version = 3;
-    state.presented = 4;
     assert(getG(&v, &state, nullptr) == 0 && maxFrameMultiplier() == 4);
-    assert(lastPresentedCount() == 4);
     beforePresent();
     beforePresent();
     assert(fgCalls == 2 && generated.count == 3 && g.count == 1);

@@ -1,0 +1,7 @@
+[option."dlss.prepare_mfg"]
+type = "bool"
+label = "Prepare DLSS frame generation"
+help = "Prepare virtual back buffers for a mono profile at launch. Select fixed-quality DLSS and turn off VSync, HDR and in-game frame generation."
+default = false
+experimental = true
+apply = "restart"

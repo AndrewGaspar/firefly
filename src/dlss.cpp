@@ -72,7 +72,7 @@ std::atomic<SetFg> submitFg;
 std::atomic<GetFg> queryFg;
 std::atomic<Load> loadFeature;
 std::atomic<Shutdown> shutdown;
-std::atomic<U> mode, presented, presentSerial, evaluatedAt{UINT32_MAX - 16};
+std::atomic<U> mode, presentSerial, evaluatedAt{UINT32_MAX - 16};
 std::atomic<float> presentRatio;
 std::atomic<int> requestedModel;
 
@@ -282,13 +282,6 @@ int getFg(const Viewport* view, FgState* state, const FgOptions* options) {
     int result = queryFg(view, state, options);
     if (!result && state && state->header.type == 0xcc8ac8e1 && state->header.version >= 2) {
         U maximum = state->maxGenerated;
-        presented = state->presented;
-        if (fgRequested.load()) {
-            static std::atomic<U> samples;
-            U sample = samples.fetch_add(1);
-            if (sample < 3 || sample % 300 == 0)
-                modLog("DLSS-G sample=%u presentedSinceQuery=%u status=%u", sample, state->presented, state->status);
-        }
         if (maximum <= 5 && maxGenerated.exchange(maximum) != maximum)
             modLog("DLSS-G capability maxGenerated=%u status=%u", maximum, state->status);
     }
@@ -327,7 +320,6 @@ int setFg(const Viewport* view, const FgOptions* data) {
         fg.save(view, *data, multiplier);
         fgRequested = fg.valid;
     }
-    if (!fg.valid) presented = 0;
     return result;
 }
 
@@ -344,7 +336,6 @@ void forget(U feature) {
         fg.valid = false;
         fgRequested = false;
         maxGenerated = 0;
-        presented = 0;
     }
 }
 int setLoaded(U feature, bool loaded) {
@@ -420,7 +411,6 @@ bool superResolutionActive() {
 }
 bool appliedDlaa() { return mode == dlaaMode; }
 int appliedModel() { return requestedModel; }
-unsigned lastPresentedCount() { return presented; }
 float presentationRatio() { return superResolutionActive() ? presentRatio.load() : 0; }
 bool gameFrameGenerationEnabled() { return fgRequested.load(); }
 

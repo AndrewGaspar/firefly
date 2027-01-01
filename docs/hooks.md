@@ -26,6 +26,13 @@ first evaluation can precede the first presentation. Creating the renderer
 from this evaluation list stalled one startup with stereo enabled. Acquiring
 the device from the queue at swapchain creation allowed stereo from launch.
 
+The same queue hook tracks guide submission for optional frame generation
+and neural rendering. Part II forwards the local motion and depth tags from
+one evaluation and accounts for the missing legacy camera pause flag. The
+swapchain starts in SDR. Successful `SetColorSpace1` calls update the HUD
+and NGX paths. FSR frame generation suspends stereo. When either stereo is
+off or separation is zero, the renderer still retires pending stereo work.
+
 ## Game settings
 
 The render job copies display settings into a frame-local object. The hook
@@ -55,14 +62,17 @@ rotate DXGI to a different image from the one the engine writes. A 4×
 multiplier happens to add one complete rotation.
 
 For a dedicated lab run with the optional DLSS runtimes, set
-`env.FIREFLY_FG_PROXY=1` on the instance **before launch**. Start in mono
+`prepare_mfg=1` under `[dlss]` in `firefly.ini` **before launch**. Start in mono
 with frame generation off. Check the first three virtual frames, the acquired
 mask (0x7 means all three images), then check movement and transitions. The
 game receives three committed textures through GetBuffer. Before presentation
 the mod copies the logical image to DXGI's actual current buffer on the direct
 queue. Internal buffer requests access the physical images. Only the final
 successful game presentation advances the logical index. A resize discards
-the virtual chain after its copies finish.
+the virtual chain after its copies finish. Generation waits until all three
+images have been acquired and the current copy has succeeded. During stereo
+the logical image still reaches DXGI, then stereo packs both eyes into that
+physical buffer while generation stays suspended.
 
 At 1920×1080 on the RTX 5090 the first three virtual indices followed the
 physical indices through splash and menu. After enabling 2× in the intro
@@ -71,5 +81,17 @@ through 6× and back to disabled preserved movement and the pause screen.
 These checks verify the engine's buffer rotation. See the [DLSS test
 notes](dlss.md) for generation counts and pacing limitations.
 
-This path is disabled outside Quiver Lab. Remove the instance override with
-`quiver lab edit INSTANCE env.FIREFLY_FG_PROXY=` before other experiments.
+The lab override `env.FIREFLY_FG_PROXY=1` can also activate this path. Remove
+it with `quiver lab edit INSTANCE env.FIREFLY_FG_PROXY=` and turn off
+`prepare_mfg` before testing normal buffer behavior on a new launch.
+
+### Choosing the presentation rate
+
+For mono frame generation, start with the active display rate. The
+[Odyssey 3D G90XF](https://www.samsung.com/uk/support/displays/how-to-use-3d-on-the-odyssey-3d-gaming-monitor/)
+supports 165 Hz. At that rate, a cap of 165 presentations per second leaves
+82.5, 55 or 41.25 real frames per second at 2×, 3× or 4× respectively. Start
+with 2× for responsiveness. At 120 Hz, use 120 as the target instead. The
+240 Hz probe measured submission timing in the lab. It cannot establish
+monitor cadence. With [DXGI sync interval zero](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-present),
+newer frames can displace queued images before they reach the screen.

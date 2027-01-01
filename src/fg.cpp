@@ -1,5 +1,6 @@
 #include "fg.h"
 #include "fg_metrics.h"
+#include "dlss.h"
 
 #include "log.h"
 #include "graphics.h"
@@ -15,6 +16,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <string_view>
 #include <utility>
 
 namespace fg {
@@ -30,14 +32,30 @@ constexpr State source = D3D12_RESOURCE_STATE_COPY_SOURCE;
 constexpr State dest = D3D12_RESOURCE_STATE_COPY_DEST;
 constexpr State display = D3D12_RESOURCE_STATE_PRESENT;
 constexpr UINT frameGeneration = 11;
+constexpr bool firefly = std::string_view(MOD_ID) == "firefly";
 
 // Read once at launch so a handle always belongs to the same feature.
 // Mode 1 measures an offscreen result. Mode 2 copies it to the real buffer.
-int neuralMode() {
+bool isolated();
+
+int testMode() {
     static int mode = [] {
+        if (!isolated()) return 0;
         wchar_t value[2]{};
-        if (GetEnvironmentVariableW(L"FIREFLY_DLSSNR", value, 2) != 1) return 0;
+        if (GetEnvironmentVariableW(firefly ? L"FIREFLY_DLSSNR" : L"JACKSON_DLSSNR", value, 2) != 1) return 0;
         return value[0] == L'1' ? 1 : value[0] == L'2' ? 2 : 0;
+    }();
+    return mode;
+}
+
+int neuralMode() {
+    static const int mode = [] {
+        if (int labMode = testMode()) return labMode;
+#if defined(LOCAL_DLSSNR) && defined(LATEST_DLSS)
+        // Guard the new owner-supplied variant until verified in each title.
+        if (isolated() && !(firefly && settings::get().prepareMfg)) return 2;
+#endif
+        return 0;
     }();
     return mode;
 }
@@ -138,6 +156,10 @@ struct Frame {
 };
 
 std::atomic<bool> failed;
+std::atomic<bool> proxyReady;
+std::atomic<bool> sdr{true}, compatiblePresent, neuralSupported, neuralVisible;
+std::atomic<UINT> limit;
+std::atomic<float> measured;
 std::atomic<UINT> pendingDrops, busyDrops, lockDrops;
 
 // Optional cap in physical presents/sec. Schedule from Present *entry*, so
@@ -147,8 +169,10 @@ struct Pacer {
     Clock::time_point previous{};
     UINT intervals{}, late{};
     double sumMs{}, sumSquares{};
-    static int target() {
-        static int hz = [] {
+    int hz{};
+    void configure(int cap) {
+        static const int labRate = [] {
+            if (!isolated()) return 0;
             char value[8]{};
             DWORD n = GetEnvironmentVariableA("FIREFLY_FG_HZ", value, sizeof value);
             if (!n || n >= sizeof value) return 0;
@@ -157,11 +181,15 @@ struct Pacer {
             if (error != std::errc{} || end != value + n || rate < 60 || rate > 480) return 0;
             return rate;
         }();
-        return hz;
+        if (cap == 0) cap = labRate;
+        if (cap < 60 || cap > 480) cap = 0;
+        if (hz == cap) return;
+        *this = {};
+        hz = cap;
+        modLog("Firefly DLSS-G cap=%d Hz", hz);
     }
     void present() {
         using namespace std::chrono;
-        const int hz = target();
         if (!hz && !metrics::requested()) return;
         auto now = Clock::now();
         if (previous != Clock::time_point{} && now - previous < milliseconds(80)) {
@@ -182,7 +210,7 @@ struct Pacer {
             if (++intervals == 600) {
                 auto mean = sumMs / intervals;
                 auto sigma = std::sqrt(std::max(0., sumSquares / intervals - mean * mean));
-                modLog("Firefly DLSS-G pacing targetHz=%d callsHz=%.1f meanMs=%.3f stddevMs=%.3f late=%u",
+                modLog(MOD_NAME " DLSS-G pacing targetHz=%d callsHz=%.1f meanMs=%.3f stddevMs=%.3f late=%u",
                        hz, 1000. / mean, mean, sigma, late);
                 intervals = late = 0;
                 sumMs = sumSquares = 0;
@@ -204,7 +232,8 @@ struct Generator {
     Format previous{};
     UINT maximum{}, samples{};
     double totalMs{};
-    UINT gaps{};
+    UINT gaps{}, window{};
+    UINT64 windowStart{};
     bool reset = true;
     Clock::time_point last{};
 
@@ -230,8 +259,15 @@ struct Generator {
         return oldest;
     }
 
+    void observe() {
+        if (++window < 30) return;
+        measured = 1.f + float(extraCount - windowStart) / window;
+        windowStart = extraCount;
+        window = 0;
+    }
+
     bool stop(const char* where) {
-        if (!failed.exchange(true)) modLog("Firefly %s suspended at %s", label(), where);
+        if (!failed.exchange(true)) modLog(MOD_NAME " %s suspended at %s", label(), where);
         return false;
     }
     bool wait(UINT64 value) {
@@ -250,9 +286,12 @@ struct Generator {
         ngx::Params caps;
         if (!api.resolve() || api.caps(&caps.object) != 1 || !caps.object) return stop("NGX capability query");
         auto available = caps.available(neuralMode() ? "DLSSNR.Available" : "FrameGeneration.Available");
-        if (!neuralMode()) maximum = std::clamp(caps.limit("DLSSG.MultiFrameCountMax"), 1u, 5u);
+        if (!neuralMode()) {
+            maximum = std::clamp(caps.limit("DLSSG.MultiFrameCountMax"), 1u, 5u);
+            limit = available == 1 ? maximum + 1 : 0;
+        }
         api.destroy(caps.object);
-        modLog("Firefly %s available=%d maxGenerated=%u", label(), available, maximum);
+        modLog(MOD_NAME " %s available=%d maxGenerated=%u", label(), available, maximum);
         if (available != 1) return stop("feature unavailable");
         if (api.alloc(&creation.object) != 1 || api.alloc(&params.object) != 1) return stop("parameter allocation");
         return true;
@@ -279,14 +318,14 @@ struct Generator {
         }
         const UINT feature = neuralMode() ? neural::feature : frameGeneration;
         UINT result = api.create(f.list.Get(), feature, creation.object, &handle);
-        modLog("Firefly %s create %ux%u -> %ux%u fmt=%u result=0x%x", label(), format.rw, format.rh,
+        modLog(MOD_NAME " %s create %ux%u -> %ux%u fmt=%u result=0x%x", label(), format.rw, format.rh,
                format.width, format.height, format.format, result);
         if (!f.submit(queue)) return stop("creation submission");
-        modLog("Firefly %s creation submitted", label());
+        modLog(MOD_NAME " %s creation submitted", label());
         if (FAILED(queue->Signal(fence.Get(), ++serial))) return stop("creation signal");
         f.serial = serial;
         if (!wait(serial) || result != 1 || !handle || !f.next()) return stop("feature creation");
-        modLog("Firefly %s creation completed", label());
+        modLog(MOD_NAME " %s creation completed", label());
         previous = format;
         reset = true;
         return true;
@@ -359,7 +398,7 @@ struct Generator {
         if (ms >= 0) {
             totalMs += ms;
             if (++samples <= 3 || samples % 120 == 0)
-                modLog("Firefly DLSS-NR samples=%u gpuMs=%.3f meanMs=%.3f visible=%d", samples, ms,
+                modLog(MOD_NAME " DLSS-NR samples=%u gpuMs=%.3f meanMs=%.3f visible=%d", samples, ms,
                        totalMs / samples, int(neuralMode() == 2));
         }
         auto* output = f.generated[0].Get();
@@ -370,7 +409,7 @@ struct Generator {
         f.timer.start(list);
         UINT result = api.evaluate(list, handle, params.object, nullptr);
         if (realCount == 1 || result != 1)
-            modLog("Firefly DLSS-NR evaluation result=%#x", result);
+            modLog(MOD_NAME " DLSS-NR evaluation result=%#x", result);
         if (result != 1) {
             list->Close();
             stop("evaluation");
@@ -380,11 +419,12 @@ struct Generator {
         sample(f, 1);
         if (neuralMode() == 2) copyBack(list, output, write, back);
         if (!f.submit(q)) stop("inference submission");
+        else neuralVisible = neuralMode() == 2;
         reset = false;
     }
 
     void render(Frame& f, IDXGISwapChain* chain, ID3D12CommandQueue* q,
-                UINT flags, Present original, UINT count, bool virtualBuffers) {
+                UINT interval, UINT flags, Present original, UINT count, bool virtualBuffers) {
         ComPtr<IDXGISwapChain3> swap;
         Texture back;
         if (FAILED(chain->QueryInterface(IID_PPV_ARGS(&swap))) ||
@@ -394,13 +434,9 @@ struct Generator {
         }
         DXGI_SWAP_CHAIN_DESC1 desc{};
         if (FAILED(swap->GetDesc1(&desc)) || !desc.BufferCount) return;
-        // The game uses frame % 3 during play. Without virtualizing that
-        // index only insert whole rotations of the real flip chain.
-        if (!virtualBuffers && count % desc.BufferCount) {
-            static UINT warning;
-            if (warning != count) modLog("Firefly DLSS-G needs a multiple of %u extra presents, requested %u",
-                                         desc.BufferCount, count);
-            warning = count;
+        // The game uses frame % 3 during play. Only a fully virtualized
+        // chain can tolerate interrupted sequences of extra presents.
+        if (!virtualBuffers && count) {
             reset = true;
             return;
         }
@@ -412,7 +448,7 @@ struct Generator {
         const Format format{UINT(d.Width), d.Height, f.rw, f.rh, d.Format};
         if (!start()) return;
         if (count > maximum) {
-            stop("multiplier exceeds hardware limit");
+            reset = true;
             return;
         }
         if (!ensure(device.Get(), f.real, format.width, format.height, d.Format, read) ||
@@ -433,7 +469,7 @@ struct Generator {
         last = now;
         if (period > std::chrono::milliseconds(80) || f.camera.reset == 1) reset = true;
         ++realCount;
-        if (realCount == 1) modLog("Firefly %s preparing first evaluation", label());
+        if (realCount == 1) modLog(MOD_NAME " %s preparing first evaluation", label());
         auto* list = f.list.Get();
         transition(list, back.Get(), display, source);
         transition(list, f.real.Get(), read, dest);
@@ -442,6 +478,7 @@ struct Generator {
         transition(list, f.real.Get(), dest, read);
 
         if (neuralMode()) { infer(f, back.Get(), q); return; }
+        pacer.configure(interval ? -1 : settings::get().mfgHz);
         inputs(f, count);
         // Keep the real frame aside while Present advances the swapchain.
         // Warm the motion history without showing generated images after cuts.
@@ -449,11 +486,11 @@ struct Generator {
         for (UINT i = 1; i <= count; ++i) {
             params.number("DLSSG.MultiFrameIndex", i);
             params.resource("DLSSG.OutputInterpolated", f.generated[i - 1].Get());
-            if (realCount == 1) modLog("Firefly DLSS-G first evaluation %u/%u", i, count);
+            if (realCount == 1) modLog(MOD_NAME " DLSS-G first evaluation %u/%u", i, count);
             UINT result = api.evaluate(list, handle, params.object, nullptr);
-            if (realCount == 1) modLog("Firefly DLSS-G first evaluation %u result=%#x", i, result);
+            if (realCount == 1) modLog(MOD_NAME " DLSS-G first evaluation %u result=%#x", i, result);
             if (result != 1) {
-                modLog("Firefly DLSS-G evaluation index=%u result=0x%x", i, result);
+                modLog(MOD_NAME " DLSS-G evaluation index=%u result=0x%x", i, result);
                 stop("evaluation");
                 // No generated frame is shown until every index succeeds.
                 list->Close();
@@ -466,7 +503,7 @@ struct Generator {
             if (!f.submit(q)) { stop("generated submission"); return; }
             changed = true;
             pacer.present();
-            HRESULT hr = original(chain, 0, flags);
+            HRESULT hr = original(chain, interval, flags);
             if (hr == S_OK) ++extraCount;
             if (!f.next() || FAILED(swap->GetBuffer(swap->GetCurrentBackBufferIndex(),
                                                        IID_PPV_ARGS(&back)))) {
@@ -480,7 +517,7 @@ struct Generator {
         else if (changed && !interrupted) pacer.present();
         else pacer.previous = {};
         if (realCount <= 3 || realCount % 300 == 0)
-            modLog("Firefly DLSS-G real=%llu generated=%llu count=%u reset=%d gaps=%u pending=%u busy=%u overlap=%u",
+            modLog(MOD_NAME " DLSS-G real=%llu generated=%llu count=%u reset=%d gaps=%u pending=%u busy=%u overlap=%u",
                    realCount, extraCount, count, int(reset), gaps, pendingDrops.load(), busyDrops.load(), lockDrops.load());
         reset = interrupted;
     }
@@ -514,26 +551,53 @@ constexpr GUID captureKey{0x3e4f87e5,0x969e,0x41b7,{0x8d,0x10,0x32,0x58,0x25,0xf
 std::atomic<UINT> awaiting;
 UINT64 nextId, nextOrder;
 
-bool lab() {
+bool isolated() {
 #ifdef LATEST_DLSS
-    static const bool isolated = GetEnvironmentVariableW(L"QUIVER_LAB", nullptr, 0) &&
-                                 GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", nullptr, 0);
-    return isolated;
+    static const bool lab = GetEnvironmentVariableW(L"QUIVER_LAB", nullptr, 0) &&
+                            GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", nullptr, 0);
+    return lab;
 #else
     return false;
 #endif
 }
 
+bool active() { return requested() || neuralMode(); }
+
 bool enabled() {
-    if (!lab()) return false;
+    if (!active() || !sdr || !compatiblePresent || failed) return false;
     auto options = settings::get();
     if ((options.enabled && options.separation > 0) || !graphics::nativeFgDisabled()) return false;
-    return neuralMode() ? options.mfg == 0 : options.mfg >= 2 && options.mfg <= 6;
+    if (neuralMode()) return (testMode() || options.neural) && neuralSupported &&
+                              options.mfg <= 1 && !dlss::gameFrameGenerationEnabled();
+    return firefly && options.mfg >= 2 && options.mfg <= (isolated() ? 6 : 4);
 }
 } // namespace
 
+bool requested() {
+    static const bool enabled = [] {
+        if (!firefly || neuralMode()) return false;
+#ifdef LATEST_DLSS
+        if (settings::get().prepareMfg) return true;
+#endif
+        if (!isolated()) return false;
+        char value[2]{};
+        return GetEnvironmentVariableA("FIREFLY_FG_PROXY", value, sizeof value) == 1 && value[0] == '1';
+    }();
+    return enabled;
+}
+bool tracking() { return active(); }
+void colorSpace(DXGI_COLOR_SPACE_TYPE value) {
+    sdr = value == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 ||
+          value == DXGI_COLOR_SPACE_RGB_STUDIO_G22_NONE_P709;
+}
+bool neuralAvailable() { return neuralSupported && !failed && sdr && compatiblePresent; }
+bool neuralActive() { return neuralAvailable() && neuralVisible; }
+bool prepared() { return proxyReady && !failed && sdr && compatiblePresent; }
+unsigned maxMultiplier() { return std::min(limit.load(), isolated() ? 6u : 4u); }
+float presentationRatio() { return prepared() ? measured.load() : 0; }
+
 void initialize(ID3D12CommandQueue* queue) {
-    if (!lab() || !queue) return;
+    if (!active() || !queue) return;
     std::scoped_lock lock(presentMutex, captureMutex);
     auto& g = generator();
     ComPtr<ID3D12Device> device;
@@ -548,14 +612,43 @@ void tag(UINT type, ID3D12Resource* resource, UINT state, UINT width, UINT heigh
     guides[type] = {resource, State(state), width, height, viewport};
 }
 
-void camera(const void* legacy, UINT viewport) {
-    if (!legacy || !enabled()) return;
+void camera(const void* constants, UINT viewport, bool modern) {
+    if (!constants || !enabled()) return;
     std::lock_guard lock(tagsMutex);
-    std::memcpy(&latestView, legacy, sizeof(latestView));
+    if (modern) {
+        // SL2 removed the paused flag. The prefix through reset is unchanged.
+        constexpr auto prefix = offsetof(Camera, paused);
+        static_assert(prefix == 416);
+        const auto* bytes = static_cast<const unsigned char*>(constants);
+        std::memcpy(&latestView, bytes, prefix);
+        latestView.paused = 0;
+        latestView.ortho = bytes[prefix];
+        latestView.dilated = bytes[prefix + 1];
+        latestView.jittered = bytes[prefix + 2];
+    } else {
+        std::memcpy(&latestView, constants, sizeof(latestView));
+    }
     cameraViewport = viewport;
 }
 
 void capture(List* list, UINT viewport) {
+    if ((requested() && prepared() && !limit.load()) || (neuralMode() && !neuralSupported)) {
+        static std::once_flag once;
+        std::call_once(once, [] {
+            ngx::Api api{};
+            ngx::Params caps;
+            if (!api.resolve() || api.caps(&caps.object) != 1 || !caps.object) return;
+            if (neuralMode()) {
+                neuralSupported = caps.available("DLSSNR.Available") == 1;
+                modLog(MOD_NAME " DLSS-NR supported=%d", int(neuralSupported.load()));
+            } else {
+                if (caps.available("FrameGeneration.Available") == 1)
+                    limit = 1 + std::clamp(caps.limit("DLSSG.MultiFrameCountMax"), 1u, 5u);
+                modLog("Firefly DLSS-G prepared maxMultiplier=%u", limit.load());
+            }
+            api.destroy(caps.object);
+        });
+    }
     if (!enabled()) return;
     Tag depth, mv;
     Camera view;
@@ -579,7 +672,7 @@ void capture(List* list, UINT viewport) {
     UINT height = depth.height ? depth.height : d.Height;
     static bool logged;
     if (!logged) {
-        modLog("Firefly %s depth %ux%u fmt=%u mv %ux%u fmt=%u scale=%g,%g motion=%u reset=%u paused=%u",
+        modLog(MOD_NAME " %s depth %ux%u fmt=%u mv %ux%u fmt=%u scale=%g,%g motion=%u reset=%u paused=%u",
                label(), width, height, d.Format, mv.width, mv.height, m.Format, view.scale[0], view.scale[1],
                view.motion, view.reset, view.paused);
         logged = true;
@@ -635,12 +728,21 @@ void submitted(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* 
 
 void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
              UINT flags, Present original, bool virtualBuffers) {
-    if (!lab()) return;
+    if (!active()) return;
     std::lock_guard lock(presentMutex);
     auto& g = generator();
+    static const bool testVsync = [] {
+        char value[2]{};
+        return isolated() && GetEnvironmentVariableA("FIREFLY_FG_VSYNC", value, sizeof value) == 1 &&
+               value[0] == '1';
+    }();
+    compatiblePresent = (interval == 0 && !(flags & ~UINT(DXGI_PRESENT_ALLOW_TEARING))) ||
+                        (testVsync && requested() && interval == 1 && flags == 0);
+    if (requested()) proxyReady = virtualBuffers;
     // Tagging/recording may overlap the previous frame's Present. Only
     // consume captures known to have reached the queue, even across toggles.
     if (!enabled()) {
+        neuralVisible = false;
         std::lock_guard lockTags(tagsMutex);
         guides[0] = guides[1] = {};
         cameraViewport = UINT_MAX;
@@ -650,28 +752,47 @@ void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
         std::lock_guard handoff(captureMutex);
         rendering = g.submittedFrame();
         if (!rendering) {
-            if (g.realCount && enabled()) ++g.gaps;
+            neuralVisible = false;
+            if (enabled()) {
+                if (g.realCount) ++g.gaps;
+                else if (nextId) {
+                    static unsigned missing;
+                    if (++missing == 120)
+                        modLog(MOD_NAME " %s waiting for submissions outstanding=%u pendingDrops=%u busyDrops=%u",
+                               label(), awaiting.load(), pendingDrops.load(), busyDrops.load());
+                }
+            }
+            g.observe();
             g.reset = true;
             return;
         }
     }
     Frame& f = *rendering;
-    if (queue == f.owner.Get() && original && !failed && enabled() && interval == 0 &&
-        !(flags & ~UINT(DXGI_PRESENT_ALLOW_TEARING))) {
+    if (queue == f.owner.Get() && original && !failed && enabled()) {
         UINT count = neuralMode() ? 0u : UINT(settings::get().mfg - 1);
-        g.render(f, chain, queue, flags, original, count, virtualBuffers);
+        g.render(f, chain, queue, interval, flags, original, count, virtualBuffers);
     } else {
+        static unsigned skips;
+        if (enabled() && !failed && skips++ < 3)
+            modLog(MOD_NAME " %s bypassed queueMatch=%d present=%d interval=%u flags=%#x proxy=%d",
+                   label(), int(queue == f.owner.Get()), int(original != nullptr), interval, flags,
+                   int(virtualBuffers));
         g.reset = true;
     }
     g.finish(f.owner.Get(), f);
+    g.observe();
     std::lock_guard handoff(captureMutex);
     f.owner.Reset();
     f.id = 0;
 }
 
 void resize() {
-    if (!lab()) return;
+    if (!active()) return;
     std::scoped_lock lock(presentMutex, captureMutex, tagsMutex);
+    proxyReady = false;
+    compatiblePresent = false;
+    neuralVisible = false;
+    measured = 0.f;
     guides[0] = guides[1] = {};
     cameraViewport = UINT_MAX;
     auto& g = generator();

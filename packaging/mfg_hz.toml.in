@@ -1,0 +1,12 @@
+[option."dlss.mfg_hz"]
+type = "int"
+label = "Frame generation output cap"
+help = "Limit the total frame rate including generated frames. Choose your display's refresh rate in Hz."
+min = 60
+max = 480
+step = 1
+default = 0
+special = [{ value = 0, label = "Uncapped" }]
+when = { "dlss.prepare_mfg" = true }
+experimental = true
+apply = "live"

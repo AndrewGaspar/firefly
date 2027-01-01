@@ -1,14 +1,10 @@
 # Part I native options research
 
-These are **static findings** from the Steam x64 `tlou-i.exe` 1.1.5.0
-in the private lab. The names below are native serialization keys. See
-[settings](settings.md) for actual Quiver controls. None of the proposed
-camera, input, audio or accessibility overrides below has been tested live.
-
-The strongest first candidate is a **relative camera shake control**.
-One function returns a scalar after applying the game's own suppression.
-Scaling that result could leave the user's preferences, scripted camera
-behavior and save data intact.
+The private lab uses Steam x64 `tlou-i.exe` 1.1.5.0. The tables map
+native serialization keys to their consumers. See [settings](settings.md)
+for actual Quiver controls. The camera and audio sections identify hooks
+in use. The input, gameplay, HUD and accessibility findings are static
+research only.
 
 ## Reading the evidence
 
@@ -44,16 +40,17 @@ and editing the packed copy has no demonstrated live effect.
 | `camera-distance` | float `35635c8` | Export read `12d2183`, store `1e3b51d`. Consumers divide at `6c13f5` and multiply at `6c15c9` and `6c1d07`. A zero value is unsafe. No single effective getter identified. |
 | `camera-assist` | int32 `4511340` | Tests at `16b3b54` and `16b3b61` interact with navigation assistance. Bit zero is tested at `16b5ca4` and the game writes 3 at `16af198`. Preserve flag combinations. |
 
-For shake, try a bounded factor from 0 to 1 on the original return value,
-with 1 as pass-through. Observe shake during a scripted event, a cut and
-free movement. Change the native slider with the factor active and verify
-that disabling the override follows the new value.
+[The camera hooks](../src/comfort.cpp) scale the original shake return
+value and the results of both FOV getters. The conditional getter keeps
+the game's explicit override. The hooks leave preference storage alone.
 
-FOV and distance are initialized to 1.0 in the image. The FOV factor has
-no established conversion to degrees. Both getters above have indirect
-references. Count their actual calls in gameplay, aiming, cutscenes and
-photo mode. Scale only the baseline FOV path once, respect explicit camera
-overrides and check culling and stereo alignment through transitions.
+In a 3840×2160 DLAA preset M Hometown test, changing
+`comfort.camera_shake` from 1 to 0 and back to 1 changed the effective
+shake from 1 to 0 and back. At the same time, setting `comfort.fov_scale`
+to 1.15 widened the bedroom view and changed the reported FOV from 82.5
+to 94.875. Returning the factor to 1 restored 82.5 and the original
+framing. The hook observed both changes on the next camera update.
+Further testing should cover culling, aiming, photo mode and cutscenes.
 
 ## Input and controls
 
@@ -136,12 +133,39 @@ slots come from comparing named paths `12d367f`–`12d384d`, `1e43600` and
 | `volume-descriptive-audio` | 16 | |
 | `volume-media-player` | 17 | |
 
-Observe UI updates and mixer reads before attempting a gain override.
-The setter touches values visible to profile export. Prefer filtering
-the mixer input after the preference read. Keep paired slots distinct
-and honor TTS behavior. Verify speech and cue levels during gameplay,
-cinematics and a return to the title. Check that changing a native
-slider while an override is active survives both reset and relaunch.
+The profile setter touches values visible to save export.
+[The audio hook](../src/audio.cpp) instead scales the gain sent to
+`snd_SetMasterVolume` on each mixer update. In the regular build,
+`22fab90` combines the preference with the game's current multiplier.
+`22fabad` stores that result in a second array at `A+1d3c+4×slot`.
+The output call passes the slot in ECX and gain in XMM1. The hook acts
+only on this call, leaving both arrays and all startup calls intact.
+
+| Build | Mixer call → output setter | Other calls passed through |
+| --- | --- | --- |
+| Regular | `22fabc2 → ee2c80` | `22f4f3d`, `22f5594` |
+| Low CPU features | `22f6a12 → ee3c40` | `22f0d89`, `22f13e0` |
+
+Master, SFX, music, dialogue and movie factors range from 0 to 1.
+The linked slots above follow their UI groups. Accessibility cues,
+TTS, chat and descriptive audio have no separate override. The master
+can affect the entire mix. See [Part II](options-part2.md) for differences
+in linked slots and the corresponding engine calls.
+
+The regular build's title screen produced these linear gains in the lab.
+The last column follows a live reset of all five factors to 1. Master
+gain can exceed 1 in the game. Only the Quiver factor is capped at 1.
+
+| Mixer slot | Native | Factor | Sent to mixer | Reset |
+| --- | ---: | ---: | ---: | ---: |
+| Master | 2.23872 | 0.75 | 1.67904 | 2.23872 |
+| SFX | 1 | 0.45 | 0.45 | 1 |
+| Music | 0.47361 | 0.15 | 0.07104 | 0.47361 |
+| Dialogue | 1 | 0.55 | 0.55 | 1 |
+| Movie | 0.47361 | 0.25 | 0.11840 | 0.47361 |
+
+The log records gain parameters only. This verifies the values passed
+to the engine, without recording sound or measuring speaker output.
 
 ## Acceptance criteria for a live override
 

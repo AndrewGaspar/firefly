@@ -48,11 +48,27 @@ for background pixels to fill gaps where one eye sees past an object.
 
 This is a reconstruction from a single camera. It cannot recover hidden
 geometry. Thin objects, hair, reflections, transparencies and depth-of-field
-blur can leave fringes or stretching. The final colour includes the UI, so
-text and markers over a 3D scene can inherit the depth underneath. A frame
+blur can leave fringes or stretching. A frame
 without fresh depth is duplicated into both halves. This keeps menus,
 loading screens and video visible without reusing a previous scene's depth.
 The compositor doesn't generate per-eye motion vectors for frame generation.
+
+## HUD and menu depth
+
+With `stereo.protect_hud=1`, Firefly copies the scene immediately before the
+game draws its interface. The shader compares the original backbuffer with
+this copy, estimates overlay opacity from the largest relative change in
+any colour channel, and adds the displaced background underneath. Opaque
+white text and black icons stay at screen depth. Translucency and colours
+close to the background can still let some movement through.
+
+This path requires the recognized game build, a 16:9 SDR output, native
+frame generation off and a matching full-size scene target. Each scene
+copy sets a second GPU flag. Without it, the compositor reprojects the
+final frame as before, so text can inherit the depth of the scene.
+The colour copy stays on the GPU in ordinary builds. Set
+`QUIVER_STEREO_HUD=0` before launch to bypass the resource hook entirely.
+See [the lab probe](../research/ui) for how the scene target was identified.
 
 ## Validation
 
@@ -132,3 +148,22 @@ r9 scene, 254 matches gave −0.71 / +0.04 / +1.22%. After live changes to
 separation (0.012) and convergence (2.0), 233 matches gave −0.69 / −0.41 /
 +0.64%. These windows test the synchronization mechanism. They don't imply
 continuous depth during loads or videos.
+
+## Screen edges and HUD checks
+
+With the taper active, repeated inner-edge rows in Part II's 4K Patrol
+scene dropped from 1,718 of 2,057 to 0 of 2,063 in the left eye, and
+from 1,187 of 2,160 to 1 of 2,148 in the right eye (runs 7 and 9).
+Run 9 retained 409 matches at −1.81 / −1.44 / −0.23% disparity with
+zero vertical p95. One 600-frame interval averaged 0.387 ms for the draw
+and backbuffer copy.
+
+In Part I run 17 at 4K, the title prompt's 2,423 bright pixels had the
+same horizontal centroid in both eyes. The main menu's 3,185 bright pixels
+also matched. The loading screen was flat. In Hometown the best match for
+the E key prompt was at 0 px, while patches directly above and below it
+matched at +21 px. The gameplay frame had 253 matches with disparities
+of −0.69 / 0.00 / +1.12% and no repeated rows on any of the four eye
+edges. One 600-frame interval had fresh depth and scene flags on all
+600 frames and a mean draw and backbuffer copy time of 0.266 ms.
+GPU times exclude earlier copies of depth and the scene before UI.
