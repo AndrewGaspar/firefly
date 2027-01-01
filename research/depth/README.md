@@ -54,47 +54,66 @@ source were in COPY_SOURCE for those operations. The presentation queue
 submitted both copies. The same sequence continued without DLSS at the
 title and in Hometown, although resource addresses changed.
 
-A candidate stereo capture point is immediately after this stencil copy.
-Read plane zero from the same source while the game still owns it in
-COPY_SOURCE. Do not sample plane one itself as depth. Distinguish the two
-D32S8 resources by the destination flags, full display dimensions and both
-subresource indices. The repeated copy increases bandwidth but avoids a
-CPU ordering assumption between recording workers. A production path
-would need an explicit signal for switching to DLSS and for render scales
-other than 100%, along with validated camera constants.
+The initial prototype (commit `d62592c`) used the stencil copy to identify
+the rotating resource and copied its depth plane immediately afterwards.
+This assumed that both planes remained in COPY_SOURCE. It added two depth
+copies per frame.
 
-## Part I capture experiment
+Run 27 used 1080p SDR with the latest-DLSS proxy and DLSS inactive.
+The title yielded 280 matches, median disparity +11.899 px and prompt
+centroid difference (+0.029, +0.007) px. Hometown yielded 244 matches,
+p05/median/p95 −4.914/+0.133/+12.865 px, with vertical p95 of 1 px.
+One steady gameplay interval had 1,200 copies and 600 fresh depth frames in
+600 presents. Loading sections without the copy retained flat stereo.
+The stricter display and DLSS guards were added after this run.
 
-Use a separate Firefly lab proxy for this experiment. The census above
-and the capture experiment both hook CopyTextureRegion and cannot be
-compiled together.
+## Part II trace
+
+Run 18 sampled the Part II menu at 3840×2160 with DLAA (1,616 events)
+and with the game's scaling method set to None at 100% (1,568 events).
+Patrol at 100% with DLSS off yielded 2,112 events and flat stereo.
+Both games showed the same rotating D32S8 resources, identified by DLSS
+tags during DLAA and by their copy and barrier sequence without DLSS.
+
+## Capture experiment for both games
+
+The current experiment copies the primary surface earlier in the frame.
+It follows the game's own plane-zero read into a rotating D32S8 resource.
+Both source and destination must be full-size, single-sample, one mip
+and one array layer with only ALLOW_DEPTH_STENCIL. The game has just read
+the same plane in COPY_SOURCE, so capture requires no additional barrier
+or assumptions about stencil transitions. Our own typeless destination
+cannot match this predicate.
+
+The census found one such depth copy on the presentation queue in each of
+24 sampled intervals, 12 per game. Patrol has two additional depth copies
+from a surface with DENY_SHADER_RESOURCE that this predicate excludes.
+
+Use a separate Quiver Lab proxy. The census above and this experiment
+both hook CopyTextureRegion and CopyResource and cannot be compiled together.
 
 ```sh
 cmake -S . -B build-native-check -G Ninja --toolchain cmake/mingw-w64.cmake \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-DQUIVER_NATIVE_DEPTH
-cmake --build build-native-check --target firefly
+cmake --build build-native-check --target firefly jackson
 ```
 
-Start an isolated Quiver Lab run with `env.QUIVER_NATIVE_DEPTH=1` and
-a 1920×1080 SDR display. Set `stereo.enabled=1` and leave `dlaa`, `scale`,
-`model`, `mfg` and `prepare_mfg` at zero. Start the game with its default
+Start an isolated run with `env.QUIVER_NATIVE_DEPTH=1` and SDR at
+1920×1080 for Part I or 3840×2160 for Part II. Set `stereo.enabled=1`
+and leave `dlaa`, `scale`, `model`, `mfg` and `prepare_mfg` at zero.
+Start the game with its default
 AA, 100% render scale, upscaling off and frame generation off. Keep those
 choices fixed. Check for `Native depth candidate` followed by
 `format=20 state=0x800` and compare the frame counts with stereo activity.
 
-The copy predicate assumes the observed all-subresources transition still
-holds. It cannot independently prove that plane zero is readable or that a
-full-size allocation contains a full-size viewport. The guard checks for a
-recognized executable, disabled frame generation and recent DLSS activity.
+This earlier copy point is a trace-based candidate. It still needs in-game
+image validation. Compare actor silhouettes and foreground geometry against
+the original capture, since the game can write more depth after this copy.
+Check for one recording and one depth frame per gameplay present. The
+guard checks for a recognized executable, disabled frame generation and
+recent DLSS activity. A full-size texture may contain a smaller viewport.
 It cannot predict which AA path the next worker list will take. Changing AA
 mid-run could mix depth sources. The prototype assumes standard depth,
 near 0.24 and far 5000, even in shots with a shorter far plane.
 
-The initial run 27 prototype used 1080p SDR with the latest-DLSS proxy and
-DLSS inactive. The title yielded 280 matches, median disparity +11.899 px
-and prompt centroid difference (+0.029, +0.007) px. Hometown yielded 244
-matches, p05/median/p95 −4.914/+0.133/+12.865 px, with vertical p95 of 1 px.
-One steady gameplay interval had 1,200 copies and 600 fresh depth frames in
-600 presents. Loading sections without the copy retained flat stereo.
-The stricter display and DLSS guards were added after this run. This path
-is excluded from normal builds.
+This path is excluded from normal builds.

@@ -4,6 +4,7 @@
 /.local/
 /.cache/
 compile_commands.json
+__pycache__/
 *.log
 *.dmp
 *.mdmp

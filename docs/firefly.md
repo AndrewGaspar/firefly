@@ -262,3 +262,11 @@ automatically. The next two 600-frame intervals each had 600 depth and
 600 HUD frames. After walking to the dresser the interaction marker
 aligned within 0.06 pixel on both axes. Change presets at the title or
 during ordinary gameplay.
+
+A separate run from the bedroom checkpoint kept preset M unchanged.
+The game rendered stereo through the walk to the interaction prompt.
+One 600-frame sample showed 600 valid depth flags and 600 HUD copies.
+The stationary capture had 281 matched patches with horizontal offsets
+of −14.35 / −0.01 / +21.15 pixels at the 5th, 50th and 95th percentiles,
+a 95th-percentile absolute vertical offset of one pixel and no repeated
+rows at the four eye boundaries.
