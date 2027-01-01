@@ -98,6 +98,50 @@ multiplier, compare each `MFG generated` entry with its eventual
 `MFG real` pair ID. Their performance counter values measure presentation
 calls. Display scanout must be measured separately.
 
+### Stereo frame pacing
+
+The game renders two independent views per simulation step. Only the
+complete packed pair starts generation. The host keeps its original
+simulation and input markers. Generated outputs add physical DXGI calls
+inside that presentation sequence without advancing the game clock.
+
+The pacer measures recent complete pair intervals before the first
+generated flip. It rejects isolated timing spikes with a three-sample
+median, smooths over successive pairs and budgets 97% of the estimate
+across the requested multiplier. That small margin lets the next game
+frame arrive early. A nonzero `mfg_hz` additionally limits physical
+calls per second. Loading gaps, interrupted flips and changes of
+multiplier restart the timing estimate.
+
+For camera stereo at 3× and above, the last physical flip can overlap
+rendering the next virtual left eye. The game thread submits the complete
+packed image and all queue fences before scheduling that one flip. The
+worker retains the chain and calls the original DXGI Present. No worker
+is needed at 2×. In the isolated lab, set `QUIVER_MFG_ASYNC=0` before
+launch to compare the fully synchronous path.
+
+The next physical image access, resize or color-space change waits for
+the prior real flip. A scheduling failure falls back to synchronous
+presentation. The next Present reports any deferred failure. A 500 ms
+wait timeout returns `DXGI_ERROR_WAS_STILL_DRAWING` and retains the
+outstanding job until it finishes. Any of these errors disables further
+deferrals for that process.
+
+For a steady, unpaused trace with 2× enabled, select consecutive pairs
+after history warm-up and compare timing across slots.
+
+```sh
+python3 tests/mfg_trace.py game.log --first 1700 --last 2400 --multiplier 2 --simulation
+```
+
+`slot_median_ms` covers the previous real flip to the first generated
+one, each subsequent generated flip, and the return to real. Compare
+`game_ms` to `wall_ms` over several seconds of ordinary gameplay.
+The simulation and presentation jobs overlap, so their interval
+boundaries need not coincide exactly. The checker rejects a right eye
+whose clock advances independently. Measure the final presentation
+layer separately with [the sustained pacing test](stereo-test-plan.md#sustained-pacing).
+
 ### Earlier mono testing
 
 At 1920×1080 on the RTX 5090 the first three virtual indices followed the

@@ -210,8 +210,10 @@ unsigned frameLimit() {
 
 const char* generationBlocker(const Settings& s) {
     const bool stereo = s.enabled && s.separation > 0;
-    if (s.requestedMode() >= 33 || dlss::appliedScale())
+    if (!s.prepareMfg && (s.requestedMode() >= 33 || dlss::appliedScale()))
         return "Choose a named DLSS mode or DLAA.";
+    if (s.requestedMode() >= 33 && !graphics::fixedDlss())
+        return "Select a fixed DLSS quality in the game.";
     if (s.neural) return "Turn off neural rendering first.";
     if (stereo && !s.independent) return "Choose Independent cameras or mono.";
     if (fg::requested()) {
@@ -537,6 +539,7 @@ static void reportFrame(const eyes::Frame* frame, bool packed, const char* pairI
 #endif
 
     char text[96];
+    const bool percentage = s.requestedMode() >= 33;
     if (!dlss::superResolutionActive()) {
         quiver_text(sdk, scaling, (s.requestedMode() || s.model) ? "Waiting for DLSS" : "Inactive");
     } else {
@@ -546,7 +549,6 @@ static void reportFrame(const eyes::Frame* frame, bool packed, const char* pairI
         const auto index = static_cast<unsigned>(dlss::appliedMode());
         const char* mode = index < std::size(modes) ? modes[index] : "DLSS";
         char custom[24];
-        const bool percentage = s.requestedMode() >= 33;
         if (percentage) {
             std::snprintf(custom, sizeof custom, "DLSS %d%%", s.requestedMode());
             mode = !jackson && !latest && s.requestedMode() == 100 && index == 3 ?
@@ -554,7 +556,7 @@ static void reportFrame(const eyes::Frame* frame, bool packed, const char* pairI
         }
         if (percentage && dlss::appliedScale() != s.requestedMode()) {
             if (!graphics::fixedDlss()) std::snprintf(text, sizeof text, "Select fixed DLSS quality");
-            else if (s.mfg > 1 || !graphics::nativeFgDisabled() || dlss::gameFrameGenerationEnabled())
+            else if (s.generationBlocksRefresh() || !graphics::nativeFgDisabled() || dlss::gameFrameGenerationEnabled())
                 std::snprintf(text, sizeof text, "Disable frame generation");
             else if (dlss::supportsCustomScale(s.requestedMode()))
                 std::snprintf(text, sizeof text, "Waiting for %s", mode);
@@ -592,6 +594,8 @@ static void reportFrame(const eyes::Frame* frame, bool packed, const char* pairI
             std::snprintf(text, sizeof text, "Unsupported, limit %ux", limit);
             status = text;
         } else if (direct && !dlss::superResolutionActive()) status = "Select fixed DLSS or DLAA";
+        else if (direct && dlss::appliedScale() != (percentage ? s.requestedMode() : 0))
+            status = "Waiting for DLSS resolution change";
         else if (wantsStereo && !showingPair) status = "Waiting for a complete camera pair";
         else {
             std::snprintf(text, sizeof text, "%dx requested, %s, limit %ux%s", s.mfg,

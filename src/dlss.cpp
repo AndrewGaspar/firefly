@@ -142,6 +142,7 @@ struct Custom {
 };
 static_assert(sizeof(Custom) == 8);
 std::atomic<Custom> custom;
+std::atomic<Size> confirmedExtent;
 
 // Forget a suspended percentage, keeping both the user's settings and
 // the model. The renderer can then request it once eligibility returns.
@@ -237,8 +238,9 @@ bool adjust(Custom selected, Range range, Size& render) {
     Size target{};
     const auto s = settings::get();
     if (!fits(range, output, selected.percent, target, selected.mode == 3) ||
-        !allowed() || s.dlaa || s.mfg > 1) return false;
+        !allowed() || s.dlaa || s.generationBlocksRefresh()) return false;
     render = target;
+    confirmedExtent = target;
     selected.confirmed = 1;
     custom = selected;
     modLog("DLSS custom scale=%d mode=%u render=%ux%u output=%ux%u", selected.percent, selected.mode,
@@ -603,6 +605,19 @@ int optimal(const Options* data, Optimal* out) {
         options.mode = data->mode;
         return query(&options, out);
     }
+    // Part II's dynamic scaler may select 99% even with DLAA. Pin the
+    // lower bound only for an explicit request and a verified native size.
+    // Preserve the runtime's range when following the game's own mode.
+    if (!result && valid && choice == int(dlaaMode) && options.mode == dlaaMode &&
+        out->render == options.output && out->max == options.output &&
+        active(dlaaMode, out->min) && out->min.width <= out->max.width &&
+        out->min.height <= out->max.height && out->min != out->max) {
+        static std::atomic<unsigned> locks;
+        if (locks.fetch_add(1) < 8)
+            modLog("DLAA minimum %ux%u locked to %ux%u", out->min.width, out->min.height,
+                   out->max.width, out->max.height);
+        out->min = out->max;
+    }
     static std::atomic<unsigned> calls;
     if (!result && calls.fetch_add(1) < 12)
         modLog("DLSS optimal mode=%u input=%ux%u output=%ux%u", options.mode, out->render.width,
@@ -795,7 +810,7 @@ void reconfigureMode(int choice, int preset) {
     if ((!selectable(choice) && !selected.mode) || !selectableModel(preset)) return;
     if (selected.mode) {
         const auto s = settings::get();
-        if (s.dlaa || s.mfg > 1) return;
+        if (s.dlaa || s.generationBlocksRefresh()) return;
     }
     custom = selected;
     selection() = (U(choice) << 8) | U(preset);
@@ -822,10 +837,16 @@ bool freeLegacyResources() {
     return ok;
 }
 int configuredMode() { return int(selection().load() >> 8); }
-bool supportsCustomScale(int percent) { return superResolutionActive() && nearest(percent).mode; }
+bool supportsCustomScale(int percent) {
+    return superResolutionActive() && !settings::get().generationBlocksRefresh() && nearest(percent).mode;
+}
 int appliedScale() {
     const auto value = custom.load();
     return value.confirmed && appliedMode() == value.mode ? value.percent : 0;
+}
+bool matchesCustomExtent(int percent, unsigned width, unsigned height) {
+    return percentage(percent) && percent == appliedScale() && allowed() &&
+           confirmedExtent.load() == Size{width, height};
 }
 bool configuredDlaa() { return configuredMode() == int(dlaaMode); }
 int configuredModel() { return int(selection().load() & 255); }

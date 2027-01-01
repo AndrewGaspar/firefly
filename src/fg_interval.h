@@ -14,12 +14,18 @@ struct PairInterval {
     unsigned next{};
     Duration smooth{};
 
-    Duration update(Duration cycle, unsigned multiplier) {
+    Duration update(Duration cycle, unsigned multiplier, Duration render = {}) {
         using namespace std::chrono;
         if (multiplier < 2 || cycle <= Duration::zero() || cycle >= milliseconds(80)) {
             *this = {};
             return {};
         }
+        // Synchronous 3x+ can pay an entire extra flip on the calling
+        // thread. The gap between the last flip and the next generation
+        // is one eye's render budget on that path. Do not count previous
+        // pacing waits as extra work available for interpolation.
+        if (multiplier >= 3 && render > Duration{})
+            cycle = std::min(cycle, render * 2);
         samples[next++] = cycle;
         next %= samples.size();
         auto sorted = samples;
@@ -28,7 +34,8 @@ struct PairInterval {
         Duration median = sorted[1];
         if (smooth == Duration{}) smooth = median;
         smooth += (median - smooth) / 4;
-        return std::min(Duration(milliseconds(12)), smooth * 97 / (100 * multiplier));
+        auto ceiling = milliseconds(multiplier == 2 ? 14 : 12);
+        return std::min(Duration(ceiling), smooth * 97 / (100 * multiplier));
     }
 };
 }

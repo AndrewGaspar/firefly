@@ -117,8 +117,17 @@ void checkPrepared() {
     assert(receive().find("dlss.mfg_hz") != std::string::npos);
     assert(receive().find(MOD_ID ".generation") != std::string::npos);
     fg::ready = dlss::sr = dlss::split = graphics::canRefresh = graphics::fixed = true;
-    send(R"({"t":"set","seq":70,"values":{"dlss.scale":{"text":"75"}}})");
+    dlss::fgEnabled = true;
+    send(R"({"t":"set","seq":78,"values":{"dlss.scale":{"text":"75"}}})");
     assert(receive().find("Turn off frame generation") != std::string::npos);
+    dlss::fgEnabled = false;
+    send(R"({"t":"set","seq":70,"values":{"dlss.scale":{"text":"75"}}})");
+    assert(receive().find("rejected") == std::string::npos);
+    assert(settings::get().requestedMode() == 75 && !settings::get().generationBlocksRefresh());
+    dlss::scale = 75;
+    send(R"({"t":"set","seq":77,"values":{"dlss.mfg":{"text":"3"}}})");
+    assert(receive().find("rejected") == std::string::npos && settings::get().mfg == 3);
+    dlss::scale = 0;
     send(R"({"t":"set","seq":71,"values":{"dlss.scale":{"text":"3"},"dlss.mfg_hz":{"text":"144"}}})");
     assert(receive().find("rejected") == std::string::npos);
     assert(settings::get().requestedMode() == 3 && settings::get().mfgHz == 144);
@@ -130,7 +139,7 @@ void checkPrepared() {
     assert(receive().find("Disable in-game") != std::string::npos);
     dlss::fgEnabled = false;
     send(R"({"t":"set","seq":74,"values":{"dlss.mfg":{"text":"3"},"stereo.method":{"text":"depth"}}})");
-    assert(receive().find("Independent cameras") != std::string::npos && settings::get().mfg == 2);
+    assert(receive().find("Independent cameras") != std::string::npos && settings::get().mfg == 3);
     send(R"({"t":"set","seq":75,"values":{"dlss.mfg":{"text":"6"},"stereo.method":{"text":"cameras"}}})");
     assert(receive().find("rejected") == std::string::npos && settings::get().mfg == 6);
     // Preparation is latched at startup. Changing the INI can adjust the
@@ -140,6 +149,11 @@ void checkPrepared() {
     send(R"({"t":"set","seq":76,"values":{"dlss.mfg":{"text":"2"}}})");
     assert(receive().find("rejected") == std::string::npos);
     send(R"({"t":"metrics_ok","ids":{")" MOD_ID R"(.generation":1,")" MOD_ID R"(.presented":2}})");
+    dlss::scale = 75;
+    settings::reportPair({}, true, "Waiting for matching eyes");
+    expect({"Waiting for DLSS resolution change"});
+    dlss::scale = 0;
+    Sleep(110);
     settings::reportPair({}, true, "Waiting for matching eyes");
     expect({"Waiting for a complete camera pair"});
     Sleep(110);

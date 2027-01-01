@@ -21,10 +21,10 @@ struct Settings {
     int mfg = 0;
     int mfgHz = 0;
     bool prepareMfg = false;
-    // Prepared generation uses its own handles and follows named DLSS
-    // resolution changes. Custom sizing still requires generation off.
+    // Prepared generation uses its own handles and waits for matching
+    // guide sizes. The game's generator still blocks resolution changes.
     bool generationBlocksRefresh() const {
-        return mfg > 1 && (!prepareMfg || requestedMode() >= 33);
+        return mfg > 1 && !prepareMfg;
     }
     bool neural = false;
     float filmGrain = -1.0f;

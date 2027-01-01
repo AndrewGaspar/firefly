@@ -13,6 +13,7 @@ void reconfigureMode(int mode, int preset);
 int configuredMode();
 bool supportsCustomScale(int percent);
 int appliedScale(); // 0 for the game's size and named modes
+bool matchesCustomExtent(int percent, unsigned width, unsigned height);
 void reconfigure(bool dlaa, int preset);
 // Part I only, after the engine has drained its rendering queues.
 bool freeLegacyResources();

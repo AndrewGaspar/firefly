@@ -39,7 +39,7 @@ For Jackson with a compatible GPU, `scripts/build --latest-dlss --streamline jac
 2. Turn on **Prepare DLSS frame generation** in Quiver and restart. The corresponding INI key is `prepare_mfg=1` under `[dlss]`. Preparation reserves extra buffers.
 3. Enable **Half side-by-side 3D** and **Independent cameras**. For native-resolution anti-aliasing, select **Force DLAA** or choose **DLAA** under **DLSS render resolution**.
 4. Start at **2×** and check **Presents per frame/pair** during gameplay. Four presentations per pair at 4× consist of three interpolated stereo images and one fully rendered pair. **Off** and **Game setting** both stop direct generation. Clear the preparation option and restart to release the buffers.
-5. Set `mfg_hz` to 60–480 Hz for a combined output cap, or 0 for uncapped. On a 165 Hz display, try 165 with 2× first. At 4× the cap allows at most 41.25 new pairs per second. **At 5× and 6× the same cap allows only 33 and 27.5 pairs per second.** Input can feel less responsive even if the display updates smoothly.
+5. Set `mfg_hz` to 60–480 Hz for a combined output cap, or 0 for no fixed cap. Stereo pacing also accounts for the measured time between pairs. On a 165 Hz display, try 165 with 2× first. At 4× the cap allows at most 41.25 new pairs per second. **At 5× and 6× the same cap allows only 33 and 27.5 pairs per second.** Input can feel less responsive even if the display updates smoothly.
 
 Each mod uses the game's NGX session. At each DLSS evaluation it captures that eye's motion vectors, depth and camera constants. Generation waits until both captures reach the presenting queue and the two full-resolution colours belong to the same pair. Each eye has its own DLSS-G feature. The presenter packs left and right interpolations at the same point in time into a single half-SBS image, then restores the real pair after the last interpolation. The final game images include the HUD, so moving text and indicators may show interpolation artifacts.
 
@@ -73,6 +73,15 @@ Turn off in-game frame generation before live resolution changes. Jackson switch
 * **Jackson** wraps the functions the game obtains through [Streamline](https://github.com/NVIDIA-RTX/Streamline/tree/v2.7.2/include). It retains the original scene options and reapplies a changed preset at DLSS evaluation. Unknown structure versions and chained extensions pass through.
 
 ## Lab evidence
+
+In 3840×2160 independent-camera gameplay on the RTX 5090, the direct path used DLAA preset K with two Super Resolution histories and two DLSS-G features. The following are median GPU times for generation across **both** full-size views per pair. They include guide-state transitions and occasional diagnostic copies. They exclude game rendering, half-SBS packing and presentation waits.
+
+| Test scene | 2× | 3× | 4× |
+| --- | ---: | ---: | ---: |
+| Firefly, Hometown | 2.54 ms | 3.75 ms | 4.99 ms |
+| Jackson, Patrol | 2.55 ms | 3.79 ms | 5.03 ms |
+
+During a 4× Patrol movement sample, the mean absolute RGB difference from the real image fell from 4.82 to 3.62 to 2.59 for one eye and from 5.10 to 3.87 to 2.72 for the other. These measurements use nine small patches per view on an 8-bit scale. They show that the interpolations differ and approach the real image in order. They do not measure display refresh or final image quality.
 
 At 3840×2160, Firefly's DLSS evaluation received depth buffers measuring 2880×1624 at 75%, 2112×1192 at 55%, 1280×720 at 33% and 3840×2160 at 100%. Returning to the game's Quality setting restored 2560×1440. In Quiver Lab, compare `DLSS custom scale` in the mod log with `DLSS evaluated depth` after each change. The size recorded at NGX creation can differ from the size used each frame.
 

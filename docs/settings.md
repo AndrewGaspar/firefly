@@ -88,7 +88,7 @@ The experimental controls in 0.6 require [updated NVIDIA runtimes](build.md). Us
 3. Turn on **Prepare DLSS frame generation** and restart the game. This startup choice reserves extra buffers. Turn it off and restart to release them.
 4. Start at **2×**. Check **Eye pair** and **Presents per frame/pair** during gameplay. A steady reading near 2 means the mod is presenting about two frames per rendered stereo pair. A request alone does not confirm generation.
 
-Adjust the multiplier or output cap while playing. The cap includes generated frames. At a 165 Hz cap, 6× allows just 27.5 newly rendered pairs per second, which can make input feel less responsive. Choose a lower multiplier if that happens.
+Adjust the multiplier or output cap while playing. The cap includes generated frames. **No fixed cap** (`dlss.mfg_hz=0`) keeps mono uncapped and spaces generated stereo frames according to the measured time between pairs. At a 165 Hz cap, 6× allows just 27.5 newly rendered pairs per second, which can make input feel less responsive. Choose a lower multiplier if that happens.
 
 Legacy depth reprojection pauses generation. Custom render percentages and neural rendering require generation off. In Jackson, leave preparation off to use the game's own DLSS frame generation in mono. Enable that mode in the game first. The original Streamline runtime supports up to 4× this way, and the updated runtime supports up to 6×.
 

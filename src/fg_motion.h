@@ -54,6 +54,7 @@ public:
         D3D12_RANGE range{0, patches.bytes};
         if (FAILED(patches.readback->Map(0, &range, reinterpret_cast<void**>(&values)))) return;
         double x{}, y{}, absolute{};
+        struct Region { double x{}, y{}; UINT valid{}; } grid[9]{};
         UINT valid{}, moving{};
         for (UINT i = 0; i < patches.bytes / 4; ++i) {
             const float dx = float(std::bit_cast<_Float16>(values[2 * i])) * width;
@@ -62,6 +63,10 @@ public:
             ++valid;
             x += dx;
             y += dy;
+            auto& tile = grid[i / (patches.tile / 4)];
+            tile.x += dx;
+            tile.y += dy;
+            ++tile.valid;
             absolute += std::abs(dx) + std::abs(dy);
             moving += std::abs(dx) + std::abs(dy) > .25f;
         }
@@ -70,6 +75,18 @@ public:
         const auto n = std::max(1u, valid);
         modLog("FG motion frame=%llu pair=%llu eye=%u valid=%u moving=%u mean=%.5g,%.5g abs=%.5g",
                sample.number, sample.pair, sample.eye, valid, moving, x/n, y/n, absolute/n);
+        if (!(sample.pair % 100)) {
+            for (auto& tile : grid) {
+                const auto count = std::max(1u, tile.valid);
+                tile.x /= count;
+                tile.y /= count;
+            }
+            modLog("FG grid frame=%llu pair=%llu eye=%u x=%.3g,%.3g,%.3g,%.3g,%.3g,%.3g,%.3g,%.3g,%.3g "
+                   "y=%.3g,%.3g,%.3g,%.3g,%.3g,%.3g,%.3g,%.3g,%.3g",
+                   sample.number, sample.pair, sample.eye, grid[0].x, grid[1].x, grid[2].x, grid[3].x,
+                   grid[4].x, grid[5].x, grid[6].x, grid[7].x, grid[8].x, grid[0].y, grid[1].y,
+                   grid[2].y, grid[3].y, grid[4].y, grid[5].y, grid[6].y, grid[7].y, grid[8].y);
+        }
     }
 };
 } // namespace fg

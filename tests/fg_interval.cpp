@@ -17,4 +17,13 @@ int main() {
     assert(timing.update(20ms, 4) == 0ms);
     assert(timing.update(20ms, 4) == 4850us);
     assert(timing.update(20ms, 1) == 0ms);
+    for (int i = 0; i < 30; ++i) {
+        auto period = timing.update(51ms, 4, 15ms);
+        if (i >= 2) assert(period == 7275us);
+    }
+    assert(timing.update(0ms, 4) == 0ms);
+    for (int i = 0; i < 4; ++i) {
+        auto period = timing.update(35ms, 2);
+        if (i >= 2) assert(period == 14ms);
+    }
 }

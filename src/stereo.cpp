@@ -171,7 +171,9 @@ struct Marker {
         if (flag) return true;
         // A fixed table of 16-bit values lets a worker record two halves
         // of a frame number without writing to in-flight upload memory.
-        const UINT count = traceEnabled() ? 65536 : 2;
+        // Both the live flags and this immutable SRV (used when packing
+        // generated output) cover the shader's full 32-byte layout.
+        const UINT count = traceEnabled() ? 65536 : 8;
         if (!buffer(device, words, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, count * 4))
             return false;
         D3D12_RANGE none{};
@@ -195,6 +197,7 @@ struct Frame {
     ComPtr<ID3D12DescriptorHeap> views, rtv;
     ComPtr<ID3D12PipelineState> pipeline;
     Texture colour, depth, scene, readback, firstEye, secondEye, delivered;
+    Texture recordedScene, recordedFinal;
     UINT64 submitted{};
     bool sampled = false;
     UINT64 traceSerial{};
@@ -256,6 +259,7 @@ struct Renderer {
     static constexpr unsigned count = 4;
     static constexpr unsigned generatedSlots = 16;
     ComPtr<ID3D12DescriptorHeap> generatedViews, generatedTargets;
+    ComPtr<ID3D12PipelineState> generatedPipelines[generatedSlots];
     static_assert(count >= 3); // current render and both previous views
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12Fence> fence;
@@ -276,7 +280,7 @@ struct Renderer {
 
     Marker marker;
     Texture depth, scene, delivered;
-    bool following{}, finalRecorded{};
+    bool following{}, colourRecorded{};
     unsigned hudFrames = 0;
     DXGI_FORMAT srv{};
     Projection projection{};
@@ -284,6 +288,14 @@ struct Renderer {
     Pairing pairing;
     unsigned cameraFrames{}, pairs{}, repeats{}, flats{}, held{};
     bool trace = traceEnabled();
+
+    void stopCapture() {
+        pairing.clear();
+        active = sceneBound = following = false;
+        hud::disable();
+        game_buffer::enabled.store(false, std::memory_order_relaxed);
+        latestDepth.store(false, std::memory_order_relaxed);
+    }
 
     Frame& frame() { return frames[serial % count]; }
     Frame* lastPair() {
@@ -299,7 +311,11 @@ struct Renderer {
         if (!value) return true;
         for (int i = 0; i < 100; ++i) {
             UINT64 done = fence->GetCompletedValue();
-            if (done == UINT64_MAX) return false;
+            if (done == UINT64_MAX) {
+                failed = true;
+                stopCapture();
+                return false;
+            }
             if (done >= value) return true;
             Sleep(1);
         }
@@ -630,7 +646,7 @@ void captureFinal(game_buffer::List* list, ID3D12Resource* back, UINT index, gam
     b.Transition = {back, 0, display, source};
     original(list, 1, &b);
     copy(list, r.delivered.Get(), back);
-    r.finalRecorded = true;
+    r.colourRecorded = true;
     r.marker.write(list, true, 24);
     if (r.trace) list->CopyBufferRegion(r.marker.flag.Get(), 20, r.marker.words.Get(), index * 4, 4);
     std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
@@ -650,6 +666,7 @@ void captureScene(hud::List* list, ID3D12Resource* scene, hud::Barriers original
     b.Transition = {scene, 0, before, source};
     original(list, 1, &b);
     copy(list, r.scene.Get(), scene);
+    r.colourRecorded = true;
     r.marker.write(list, true, 4);
     std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
     original(list, 1, &b);
@@ -665,6 +682,12 @@ void initialize(ID3D12CommandQueue* queue) {
     if (!r.device) {
         r.device = device;
         modLog("stereo: presentation device %p from queue %p", device.Get(), queue);
+    } else if (r.device != device) {
+        // Never submit old lists or resources to a replacement device.
+        // Keep them alive if the previous device has outstanding work.
+        r.stopCapture();
+        r.failed = true;
+        modLog("stereo: changed device, suspending composition");
     }
 }
 
@@ -753,15 +776,19 @@ Presentation present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float sep
 #endif
         latestDepth.store(false, std::memory_order_relaxed);
         r.active = r.sceneBound = false;
-        if (!(separation > 0) && !r.recorded && !r.finalRecorded) return {};
+        if (!(separation > 0) && !r.recorded && !r.colourRecorded) return {};
     }
     if (r.serial == 0) modLog("stereo: first Present chain=%p queue=%p", chain, queue);
     if (!r.ready(queue) || !r.complete(f.submitted)) {
         r.pairing.clear();
         return {};
     }
-    f.depth = r.depth; // Keep the shared surface alive through its last use.
-    f.delivered = r.delivered;
+    f.depth = r.depth;
+    // These references belong to the game's command list, which may
+    // have recorded against the previous size before a resize. render()
+    // binds a distinct set of references for its own submission.
+    f.recordedFinal = r.colourRecorded ? r.delivered : nullptr;
+    f.recordedScene = r.colourRecorded ? r.scene : nullptr;
 #ifdef QUIVER_PAIR_BURST
     f.shot.save();
 #endif
@@ -769,12 +796,13 @@ Presentation present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float sep
     result.packed = separation > 0 && r.render(chain, queue, std::min(0.1f, separation),
                                                convergence, swapEyes, camera, mayHold, result);
     if (!result.packed) r.pairing.clear();
-    // Even a toggle to mono can leave a depth copy outstanding on the game
-    // list. Retire it with the same fence as a successful composition.
-    if (result.packed || r.recorded || r.finalRecorded) {
-        r.recorded = r.finalRecorded = false;
+    // Even a toggle to mono can leave a depth or colour copy outstanding
+    // on the game list. Fence it just like a successful composition.
+    if (result.packed || r.recorded || r.colourRecorded) {
+        r.recorded = r.colourRecorded = false;
         f.submitted = ++r.serial;
         r.failed = !ok(queue->Signal(r.fence.Get(), f.submitted), "signal fence");
+        if (r.failed) r.stopCapture();
     }
     return result;
 }
@@ -851,7 +879,10 @@ bool packGenerated(ID3D12GraphicsCommandList* list, ID3D12Resource* left,
     transition(list, physical, display, target);
     transition(list, left, generated, read);
     transition(list, right, generated, read);
-    list->SetPipelineState(r.pso.Get());
+    // The caller owns this submission's fence. A resize may change the
+    // format before the normal compositor slot is used again.
+    r.generatedPipelines[slot] = r.pso;
+    list->SetPipelineState(r.generatedPipelines[slot].Get());
     list->RSSetViewports(1, &viewport);
     list->RSSetScissorRects(1, &rect);
     list->SetGraphicsRootSignature(r.root.Get());
@@ -879,13 +910,29 @@ void resize() {
 #ifdef QUIVER_NATIVE_DEPTH
     native_depth::disable();
 #endif
-    hud::disable();
-    latestDepth.store(false, std::memory_order_relaxed);
     auto& r = renderer();
-    r.pairing.clear();
-    r.following = false;
-    game_buffer::enabled.store(false, std::memory_order_relaxed);
-    r.active = r.sceneBound = false;
-    if (!r.complete(r.serial)) modLog("stereo: resize fence timed out");
+    r.stopCapture();
+    if (r.failed || !r.complete(r.serial)) {
+        modLog("stereo: retaining in-flight images on resize");
+        return;
+    }
+    // Drop the old resolution before DXGI allocates the new swapchain,
+    // including when stereo has been switched off. A game list can be
+    // recorded ahead of Present, so keep its capture targets pinned.
+    for (auto& f : r.frames) {
+        f.firstEye.Reset();
+        f.secondEye.Reset();
+        f.colour.Reset();
+        f.depth.Reset();
+        f.scene.Reset();
+        f.delivered.Reset();
+        f.recordedScene.Reset();
+        f.recordedFinal.Reset();
+    }
+    if (!r.recorded) r.depth.Reset();
+    if (!r.colourRecorded) {
+        r.scene.Reset();
+        r.delivered.Reset();
+    }
 }
 }

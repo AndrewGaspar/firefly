@@ -16,6 +16,7 @@ namespace dlss {
 bool inGame;
 int scale;
 int appliedScale() { return scale; }
+bool matchesCustomExtent(int percent, unsigned, unsigned) { return scale == percent; }
 bool gameFrameGenerationEnabled() { return inGame; }
 bool stereoCompatible() { return !inGame; }
 }
@@ -65,8 +66,9 @@ void check(const std::string_view scenario) {
         assert(prepared() && enabled() && sdrOutput() && maxMultiplier() == 4);
         s.scale = 75;
         assert(!enabled());
-        s.scale = 0;
         dlss::scale = 75;
+        assert(enabled());
+        s.scale = 0;
         assert(!enabled());
         dlss::scale = 0;
         assert(enabled());
@@ -148,6 +150,10 @@ void check(const std::string_view scenario) {
         }
         for (int i = 0; i < 28; ++i) assert(!g.stable(changed));
         assert(g.stable(changed) && g.stable(g.previous));
+        g.signalFailed = true;
+        g.clear();
+        assert(g.handle == &g); // cannot prove GPU retirement, so retain
+        g.signalFailed = false;
         g.handle = nullptr;
         resize();
         assert(!prepared() && presentationRatio() == 0);

@@ -18,6 +18,7 @@
 #include "graphics.h"
 #include "dlss.h"
 #include "fg.h"
+#include "fg_delivery.h"
 #include "flip.h"
 #include "flip_policy.h"
 #include "sync_policy.h"
@@ -460,6 +461,95 @@ bool launchSyncOff() {
     return off;
 }
 
+void tracePresent(const Display& display, HRESULT hr) {
+    if (!display.pair) return;
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    static const auto frequency = [] {
+        LARGE_INTEGER f{};
+        QueryPerformanceFrequency(&f);
+        return f.QuadPart;
+    }();
+    modLog("MFG real pair=%llu result=%#x qpc=%llu frequency=%llu start=%llu",
+           display.pair, unsigned(hr), UINT64(now.QuadPart), UINT64(frequency), UINT64(display.start.QuadPart));
+}
+
+// Overlap only the final pacing delay with the game's *next* virtual
+// render. The packed real image is already on the physical back buffer,
+// and the render, FG, restore and fence submissions have all returned.
+// Don't let the next logical Present touch physical images until this
+// flip retires. This keeps the worker independent of all renderer locks,
+// command lists, interpolation descriptors and image lifetimes.
+std::atomic<IDXGISwapChain*> delivering{};
+struct RealFlip {
+    std::mutex lock;
+    HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ComPtr<IDXGISwapChain> chain;
+    fg::delivery::Clock::time_point due;
+    Display display;
+    fg::Present original{};
+    UINT flags{};
+    HRESULT status{};
+
+    static DWORD WINAPI run(void* context) {
+        auto& work = *static_cast<RealFlip*>(context);
+        inPresent = true;
+        fg::delivery::started = fg::delivery::wait(work.due);
+        if (work.display.pair) QueryPerformanceCounter(&work.display.start);
+        work.status = work.original(work.chain.Get(), 0, work.flags);
+        tracePresent(work.display, work.status);
+        if (work.status != S_OK) modLog("Deferred real Present returned %#x", UINT(work.status));
+        work.chain.Reset();
+        inPresent = false;
+        SetEvent(work.done);
+        return 0;
+    }
+
+    bool post(IDXGISwapChain* sc, UINT f, fg::Present fn, const Display& d,
+              fg::delivery::Clock::time_point deadline) {
+        std::lock_guard guard(lock);
+        if (delivering.load() || !done || !ResetEvent(done)) return false;
+        chain = sc;
+        due = deadline;
+        original = fn;
+        display = d;
+        flags = f;
+        delivering.store(sc);
+        if (QueueUserWorkItem(run, this, WT_EXECUTEDEFAULT)) return true;
+        delivering.store(nullptr);
+        chain.Reset();
+        return false;
+    }
+
+    HRESULT flush(IDXGISwapChain* sc) {
+        std::lock_guard guard(lock);
+        if (delivering.load() != sc) return S_OK;
+        // On timeout keep the outstanding job and its chain protected.
+        // No buffer access, resize or color change can pass this barrier
+        // until the callback itself confirms retirement.
+        DWORD result = WaitForSingleObject(done, 500);
+        if (result != WAIT_OBJECT_0) {
+            fg::delivery::unavailable = true;
+            modLog("Deferred real Present wait failed (%#x)", unsigned(result));
+            return DXGI_ERROR_WAS_STILL_DRAWING;
+        }
+        delivering.store(nullptr);
+        if (status != S_OK) fg::delivery::unavailable = true;
+        return status;
+    }
+};
+
+RealFlip& worker() {
+    // The process owns the proxy. Avoid COM and worker teardown in DllMain.
+    static auto* work = new RealFlip;
+    return *work;
+}
+
+HRESULT flush(IDXGISwapChain* sc) {
+    if (inPresent || delivering.load() != sc) return S_OK;
+    return worker().flush(sc);
+}
+
 Display beforePresent(IDXGISwapChain* chain, UINT& interval, UINT flags, fg::Present real) {
     if (flags & DXGI_PRESENT_TEST) return {};
     static std::atomic<bool> entered;
@@ -509,23 +599,23 @@ Display beforePresent(IDXGISwapChain* chain, UINT& interval, UINT flags, fg::Pre
     fg::present(chain, queue.Get(), interval, flags, generate ? real : nullptr, virtualized,
                 frame, completed);
     Display display{result.held, completed && virtualized && s.mfg >= 2 && pairTrace() ? frame.pair : 0};
+    if (auto due = std::exchange(fg::delivery::deferred, {}); due != fg::delivery::Clock::time_point{}) {
+        if (completed && mayHold && !interval && worker().post(chain, flags, real, display, due)) {
+            static std::atomic<bool> firstDeferred{true};
+            if (firstDeferred.exchange(false)) modLog("MFG overlapping final real flip");
+            return {true};
+        }
+        fg::delivery::unavailable = true;
+        modLog("Could not defer real flip, continuing synchronously");
+        fg::delivery::started = fg::delivery::wait(due);
+    }
     if (display.pair) QueryPerformanceCounter(&display.start);
     return display;
 }
 
-void afterPresent(IDXGISwapChain* chain, UINT flags, Display display, HRESULT hr) {
+void afterPresent(IDXGISwapChain* chain, UINT flags, const Display& display, HRESULT hr) {
     if (flags & DXGI_PRESENT_TEST) return;
-    if (display.pair) {
-        LARGE_INTEGER now{};
-        QueryPerformanceCounter(&now);
-        static const auto frequency = [] {
-            LARGE_INTEGER f{};
-            QueryPerformanceFrequency(&f);
-            return f.QuadPart;
-        }();
-        modLog("MFG real pair=%llu result=%#x qpc=%llu frequency=%llu start=%llu",
-               display.pair, unsigned(hr), UINT64(now.QuadPart), UINT64(frequency), UINT64(display.start.QuadPart));
-    }
+    tracePresent(display, hr);
     if (flip::requested()) flip::advance(chain, hr);
 }
 
@@ -551,6 +641,7 @@ HRESULT (STDMETHODCALLTYPE *originalResize1)(IDXGISwapChain3*, UINT, UINT, UINT,
 HRESULT (STDMETHODCALLTYPE *originalColorSpace)(IDXGISwapChain3*, DXGI_COLOR_SPACE_TYPE);
 
 HRESULT STDMETHODCALLTYPE colorSpace(IDXGISwapChain3* chain, DXGI_COLOR_SPACE_TYPE value) {
+    if (auto prior = flush(chain); FAILED(prior)) return prior;
     auto hr = originalColorSpace(chain, value);
     if (SUCCEEDED(hr) && presentingQueue(chain)) {
         stereo::colorSpace(value);
@@ -560,6 +651,7 @@ HRESULT STDMETHODCALLTYPE colorSpace(IDXGISwapChain3* chain, DXGI_COLOR_SPACE_TY
 }
 
 HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT flags) {
+    if (auto prior = flush(chain); prior != S_OK) return prior;
     if (inPresent) return originalPresent(chain, interval, flags);
     inPresent = true;
     const auto display = beforePresent(chain, interval, flags, originalPresent);
@@ -569,6 +661,7 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT fla
     return hr;
 }
 HRESULT STDMETHODCALLTYPE present1(IDXGISwapChain1* chain, UINT interval, UINT flags, const DXGI_PRESENT_PARAMETERS* p) {
+    if (auto prior = flush(chain); prior != S_OK) return prior;
     if (inPresent) return originalPresent1(chain, interval, flags, p);
     inPresent = true;
     const bool full = !p || (!p->DirtyRectsCount && !p->pScrollRect && !p->pScrollOffset);
@@ -579,11 +672,13 @@ HRESULT STDMETHODCALLTYPE present1(IDXGISwapChain1* chain, UINT interval, UINT f
     return hr;
 }
 HRESULT STDMETHODCALLTYPE resize(IDXGISwapChain* chain, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags) {
+    if (auto prior = flush(chain); FAILED(prior)) return prior;
     beforeResize(chain);
     return originalResize(chain, count, w, h, fmt, flags);
 }
 HRESULT STDMETHODCALLTYPE resize1(IDXGISwapChain3* chain, UINT count, UINT w, UINT h, DXGI_FORMAT fmt, UINT flags,
                                   const UINT* masks, IUnknown* const* queues) {
+    if (auto prior = flush(chain); FAILED(prior)) return prior;
     beforeResize(chain);
     return originalResize1(chain, count, w, h, fmt, flags, masks, queues);
 }

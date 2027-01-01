@@ -19,10 +19,14 @@ def main():
     parser.add_argument("--dlaa", action="store_true", help="Require a current DLAA submission")
     parser.add_argument("--mfg", type=int, choices=range(2, 7), metavar="N",
                         help="Check the generation request and measured presents per frame or pair")
+    parser.add_argument("--vsync-overridden", action="store_true",
+                        help="Require launch override of the game's requested one-refresh interval")
     parser.add_argument("--right-first", action=argparse.BooleanOptionalAction, default=None)
     args = parser.parse_args()
     if (args.depth or args.cameras) and args.layout == "mono":
         parser.error("Stereo output checks require half-SBS")
+    if args.vsync_overridden and not args.mfg:
+        parser.error("--vsync-overridden requires --mfg")
     layout = "hsbs" if args.depth or args.cameras else args.layout
 
     manifest = tomllib.loads((args.package / "quiver-mod.toml").read_text())
@@ -75,6 +79,10 @@ def main():
         expected = f"{args.mfg}x requested, " + ("stereo pairs" if args.cameras else "")
         if not str(request).startswith(expected):
             errors.append(f"Expected {expected!r}, got {request!r}")
+        if args.vsync_overridden:
+            if not str(request).endswith(", VSync off"):
+                errors.append(f"Expected VSync override, got {request!r}")
+            extra.append("VSync overridden")
         if not isinstance(measured, (float, int)) or not abs(measured - args.mfg) <= 0.2:
             errors.append(f"Expected {args.mfg} ± 0.2 presents, got {measured!r}")
         extra.append(f"{measured}× measured")

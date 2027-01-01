@@ -125,6 +125,9 @@ struct Frame {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<List> list;
     Texture depth, motion, real, generated[5];
+    // Hold both source views until this submission's own fence retires,
+    // even if the stereo compositor has already recycled its descriptors.
+    Texture colors[2];
     MotionSamples motionSamples;
     neural::Timer timer;
     UINT timedCount{};
@@ -179,7 +182,7 @@ struct Generator {
     double totalMs{};
     UINT gaps{}, window{};
     UINT64 windowStart{};
-    bool reset = true, warnedUnstable{};
+    bool reset = true, warnedUnstable{}, signalFailed{};
     Clock::time_point last{};
 
     // Workers can record more than one evaluation before a queue submission.
@@ -190,10 +193,19 @@ struct Generator {
         for (auto& f : frames)
             if (!f.id && (!oldest || f.serial < oldest->serial)) oldest = &f;
         if (!oldest) { ++pendingDrops; return nullptr; }
-        if (oldest->serial && fence->GetCompletedValue() < oldest->serial) {
-            ++busyDrops;
-            return nullptr;
+        if (oldest->serial) {
+            const auto completed = fence->GetCompletedValue();
+            if (completed == UINT64_MAX) {
+                stop("device removed");
+                return nullptr;
+            }
+            if (completed < oldest->serial) {
+                ++busyDrops;
+                return nullptr;
+            }
         }
+        oldest->colors[0].Reset();
+        oldest->colors[1].Reset();
         return oldest;
     }
 
@@ -291,7 +303,10 @@ struct Generator {
         }
         if (!f.submit(queue)) return stop("creation submission");
         modLog(MOD_NAME " %s creation submitted", label());
-        if (FAILED(queue->Signal(fence.Get(), ++serial))) return stop("creation signal");
+        if (FAILED(queue->Signal(fence.Get(), ++serial))) {
+            signalFailed = true;
+            return stop("creation signal");
+        }
         f.serial = serial;
         if (!wait(serial) || result != 1 || !handle || (format.paired && !companion) || !f.next()) return stop("feature creation");
         modLog(MOD_NAME " %s creation completed", label());
@@ -416,7 +431,7 @@ struct Generator {
             return;
         }
         const Format format{UINT(d.Width), d.Height, f.rw, f.rh, d.Format, left != nullptr};
-        Texture colors[2];
+        auto& colors = f.colors;
         if (left && !stereo::pairColors(f.eye, &colors[0], &colors[1])) {
             reset = true;
             ++gaps;
@@ -433,7 +448,14 @@ struct Generator {
             stop("output allocation");
             return;
         }
-        for (UINT i = 0; i < std::max(count, 1u); ++i) {
+        const UINT outputs = std::max(count, 1u);
+        // Both slots passed reserve's reuse fence. A lower live multiplier
+        // can now give the unused full-resolution textures back to D3D12.
+        for (UINT i = outputs; i < std::size(f.generated); ++i) {
+            f.generated[i].Reset();
+            if (left) left->generated[i].Reset();
+        }
+        for (UINT i = 0; i < outputs; ++i) {
             if (!ensure(device.Get(), f.generated[i], format.width, format.height, d.Format, write) ||
                 (left && !ensure(device.Get(), left->generated[i], format.width, format.height, d.Format, write))) {
                 stop("generated allocation");
@@ -521,7 +543,7 @@ struct Generator {
             }
             if (!f.submit(q)) { stop("generated submission"); return; }
             changed = true;
-            pacer.present(i == 0);
+            pacer.present(i == 0, false);
             LARGE_INTEGER start{};
             if (trace) QueryPerformanceCounter(&start);
             HRESULT hr = original(chain, interval, flags);
@@ -541,7 +563,7 @@ struct Generator {
         }
         if (changed) copyBack(list, f.real.Get(), read, back.Get());
         if (!f.submit(q)) stop("real submission");
-        else if (changed && !interrupted) pacer.present();
+        else if (changed && !interrupted) pacer.present(false, true);
         else pacer.reset();
         if (realCount <= 3 || realCount % 300 == 0)
             modLog(MOD_NAME " DLSS-G real=%llu generated=%llu count=%u reset=%d gaps=%u pending=%u busy=%u overlap=%u",
@@ -550,11 +572,16 @@ struct Generator {
     }
 
     void finish(ID3D12CommandQueue* q, Frame& f) {
-        if (FAILED(q->Signal(fence.Get(), ++serial))) stop("queue signal");
+        if (FAILED(q->Signal(fence.Get(), ++serial))) {
+            signalFailed = true;
+            stop("queue signal");
+        }
         f.serial = serial;
     }
     void clear() {
-        if (!wait(serial)) return;
+        // No later queue signal can prove lifetime for an unsignalled
+        // submission. Keep those resources until process teardown.
+        if (signalFailed || !wait(serial)) return;
         if (companion) api.release(std::exchange(companion, nullptr));
         if (handle) api.release(std::exchange(handle, nullptr));
         if (params.object) api.destroy(std::exchange(params.object, nullptr));
@@ -621,9 +648,10 @@ bool enabled() {
     if (!graphics::nativeFgDisabled() || dlss::gameFrameGenerationEnabled() || !dlss::stereoCompatible()) return false;
     if (stereo && (neuralMode() || !options.independent)) return false;
     if (neuralMode()) return (testMode() || options.neural) && neuralSupported && options.mfg <= 1;
-    // INI changes can bypass the live option validator. Never start
-    // generation while a custom render size is pending or still applied.
-    if (options.requestedMode() >= 33 || dlss::appliedScale()) return false;
+    // During a live resize, discard the outgoing guides until SL has
+    // accepted the new mode. Check the actual dimensions at capture too.
+    const int custom = options.requestedMode() >= 33 ? options.requestedMode() : 0;
+    if (custom != dlss::appliedScale()) return false;
     return proxyReady && options.mfg >= 2 && UINT(options.mfg) <= maxMultiplier();
 }
 } // namespace
@@ -740,6 +768,8 @@ void capture(List* list, UINT viewport, const eyes::Frame& frame) {
     if (!width || !height || width > d.Width || height > d.Height || width > m.Width || height > m.Height ||
         d.SampleDesc.Count != 1 || m.SampleDesc.Count != 1 || (mv.width && mv.width != width) ||
         (mv.height && mv.height != height) || view.paused == 1 || view.ortho == 1) return;
+    const int custom = settings::get().requestedMode();
+    if (custom >= 33 && !dlss::matchesCustomExtent(custom, width, height)) return;
     if (frame.stereo && frame.pair % 300 == 1) {
         const auto m = cameraMetrics(view, frame);
         modLog("FG view frame=%llu pair=%llu eye=%u mv=%g,%g shift=%g projError=%g motionError=%g lens=%g jittered=%u dilated=%u",

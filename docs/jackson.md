@@ -246,6 +246,27 @@ percentage again. The restored stereo capture had 410 matches,
 
 ## DLSS frame generation
 
+### Separate generation for each camera
+
+For stereo, leave **Frame Generation** off in the game's Display menu.
+Use [Quiver's generation controls](dlss.md) with the optional updated
+DLSS libraries. The test below used the game's Streamline 2.7.2, fixed
+DLSS Quality, VSync off and SDR. Jackson requested DLAA K and generated
+each eye separately at 3840×2160 before packing the result.
+
+In Patrol, three 16-frame captures from the final Vulkan layer covered
+2×, 3× and 4× during camera motion. The [sequence tags](../research/pairs/README.md#check-the-physical-output-with-frame-generation)
+matched the correct pair, eye and interpolation phase. Tracking image
+features in both eyes confirmed motion through the intermediate frames.
+
+With synchronous presentation at 4×, a 29.981-second sample included
+592 new stereo pairs and 1,776 generated pairs. This gave 19.75 new
+pairs/s and 78.98 presentations/s. The 99th-percentile presentation
+interval was 15.80 ms. Increasing the multiplier can reduce the rate
+of new game frames and make input feel less responsive.
+
+### Native mono generation
+
 For mono gameplay, enable **Options → Display → Frame Generation →
 DLSS Frame Generation** and apply the change. The game disables dynamic
 resolution scaling in this mode. Leave **Max Generated Frames** at 1 to
@@ -274,11 +295,11 @@ requests. Returning to the game's setting restored 2.000×. These
 ratios count presentations relative to rendered frames. GPU load
 varied during the run, so they don't measure a frame rate increase.
 
-Keep frame generation **off** for stereo. With both features active
-at 2× in a development build, only 296 of the first 600 displayed frames
+With native 2× generation and depth-based stereo active
+in an earlier build, only 296 of the first 600 displayed frames
 had fresh depth. Two captures had median disparity of 0% and −1.209%.
 That alternation between identical views and stereo pairs can be
-uncomfortable. Jackson now suppresses DLSS frame generation when stereo
+uncomfortable. Jackson now suppresses native frame generation when stereo
 is active with nonzero separation. In the 2.14.16 run, one capture
 was still flat during the transition. After the switch settled, Quiver
 reported 1.00×, Jackson counted 30 presentations for 30 evaluations,

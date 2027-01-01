@@ -382,9 +382,23 @@ int main(int argc, char**) {
         assert(oldSizing(0, &legacy, &oldAnswer) && optimalMode == legacyExpected(wanted));
         assert(old(0, &legacy, 5, 0) && oldMode == legacyExpected(wanted) && legacy.mode == 3);
         assert(sizing(&o, &answer) == 0 && optimalMode == wanted);
+        assert((answer.min == answer.max) == (selection == 6 || selection == 4));
         assert(setSR(&v, &o) == 0 && observed.mode == wanted && o.mode == 3);
         assert(appliedMode() == int(wanted));
     }
+    // Native selection in Game mode, extension chains and invalid limits
+    // all retain the game's own minimum, even with a DLAA output.
+    o.mode = 6;
+    assert(sizing(&o, &answer) == 0 && answer.min != answer.max);
+    reconfigureMode(6, 0);
+    answer.header.next = &answer;
+    assert(sizing(&o, &answer) == 0 && answer.min != answer.max);
+    answer.header.next = nullptr;
+    brokenLimits = true;
+    assert(sizing(&o, &answer) == 0 && answer.min.width && !answer.max.width);
+    brokenLimits = false;
+    o.mode = 3;
+    reconfigureMode(0, 0);
     for (int invalid : {-1, 5, 7}) {
         reconfigureMode(invalid, 11);
         assert(!configuredMode() && !configuredModel());
@@ -412,6 +426,16 @@ int main(int argc, char**) {
     settings::config.mfg = 2;
     reconfigureMode(75, 0);
     assert(configuredMode() == 0);
+    settings::config.prepareMfg = true;
+    reconfigureMode(75, 0);
+    assert(configuredMode() == 75);
+    assert(!matchesCustomExtent(75, 1440, 808));
+    assert(sizing(&o, &answer) == 0 && setSR(&v, &o) == 0);
+    assert(matchesCustomExtent(75, 1440, 808));
+    assert(!matchesCustomExtent(75, 1440, 810));
+    assert(!matchesCustomExtent(50, 1440, 808));
+    reconfigureMode(0, 0);
+    settings::config.prepareMfg = false;
     settings::config.mfg = 0;
     settings::config.dlaa = true;
     reconfigureMode(75, 0);

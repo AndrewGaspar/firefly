@@ -1,5 +1,6 @@
 #pragma once
 #include "fg_metrics.h"
+#include "fg_delivery.h"
 #include "fg_interval.h"
 #include "log.h"
 
@@ -18,6 +19,7 @@ struct Pacer {
     PairInterval cadence{};
     PairInterval::Duration target{};
     unsigned multiplier{};
+    bool awaiting{};
     UINT intervals{}, late{};
     double sumMs{}, sumSquares{};
     int hz{};
@@ -45,27 +47,12 @@ struct Pacer {
         previous = group = {};
         cadence = {};
         target = {};
+        awaiting = false;
     }
-    void present(bool first = false) {
+    void observe(Clock::time_point now) {
         using namespace std::chrono;
-        if (!hz && !multiplier && !metrics::requested()) return;
-        auto now = Clock::now();
-        if (multiplier && first) {
-            target = cadence.update(duration_cast<nanoseconds>(now - group), multiplier);
-            group = now;
-        }
-        if (previous != Clock::time_point{} && now - previous < milliseconds(80)) {
-            const nanoseconds spacing = std::max(hz ? nanoseconds(1000000000 / hz) : nanoseconds{}, target);
-            if (spacing.count()) {
-                const auto due = previous + spacing;
-                while (now < due) {
-                    const auto us = duration_cast<microseconds>(due - now).count();
-                    if (us >= 1600) Sleep(DWORD((us - 600) / 1000));
-                    else if (us >= 150) SwitchToThread();
-                    else YieldProcessor();
-                    now = Clock::now();
-                }
-            }
+        if (previous != Clock::time_point{} && now > previous && now - previous < milliseconds(80)) {
+            const auto spacing = interval();
             const double ms = duration<double, std::milli>(now - previous).count();
             sumMs += ms;
             sumSquares += ms * ms;
@@ -80,6 +67,36 @@ struct Pacer {
             }
         }
         previous = now;
+    }
+
+    PairInterval::Duration interval() const {
+        using namespace std::chrono;
+        return std::max(hz ? nanoseconds(1000000000 / hz) : nanoseconds{}, target);
+    }
+
+    void present(bool first, bool final) {
+        using namespace std::chrono;
+        if (!hz && !multiplier && !metrics::requested()) return;
+        if (awaiting) {
+            observe(delivery::started.load());
+            awaiting = false;
+        }
+        auto now = Clock::now();
+        if (multiplier && first) {
+            auto render = delivery::enabled() ? nanoseconds{} : duration_cast<nanoseconds>(now - previous);
+            target = cadence.update(duration_cast<nanoseconds>(now - group), multiplier, render);
+            group = now;
+        }
+        const auto due = previous + interval();
+        if (now < due) {
+            if (final && multiplier >= 3 && delivery::enabled()) {
+                delivery::deferred = due;
+                awaiting = true;
+                return;
+            }
+            now = delivery::wait(due);
+        }
+        observe(now);
     }
 };
 }
