@@ -221,11 +221,7 @@ bool enforce(BYTE* app) {
 }
 
 void installJacksonRefresh() {
-#ifndef STREAMLINE_214
-    wchar_t enabled[2]{};
-    if (!build->renderPoll || !GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", nullptr, 0) ||
-        GetEnvironmentVariableW(L"JACKSON_LIVE_DLSS", enabled, 2) != 1 || enabled[0] != '1') return;
-#endif
+    if (!build->renderPoll) return;
     auto* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
     auto* poll = base + build->renderPoll;
     auto* call = base + build->calculateCall;

@@ -22,7 +22,7 @@ Both games ran with 3840×2160 half side-by-side output on an RTX 5090 under Pro
 | Feature | Firefly | Jackson |
 | --- | --- | --- |
 | [Depth stereo](docs/stereo.md) | Live | Live |
-| DLAA and DLSS render resolution | Live with frame generation off | Live with Streamline 2.14 and frame generation off, otherwise restart |
+| DLAA and DLSS render resolution | Live with frame generation off | Live with frame generation off |
 | [DLSS model selection](docs/dlss.md) | Live with updated runtime and frame generation off | Live |
 | [Multi Frame Generation](docs/dlss.md#setting-up-frame-generation) | Live 2–6× after enabling preparation and restarting | Live 2–4× with native DLSS Frame Generation, up to 6× with optional Streamline 2.14 |
 | [11 graphics settings, camera shake, field of view and five audio controls](docs/settings.md) | Live | Live |

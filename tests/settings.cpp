@@ -125,11 +125,8 @@ int main() {
     send(R"({"t":"welcome","proto":3,"caps":["options","metrics"],"values":{}})");
     auto ids = receive();
     assert(ids.find("stereo.enabled") != std::string::npos);
-#ifdef STREAMLINE_214
     assert(ids.find("dlss.dlaa") != std::string::npos);
-#else
-    assert((ids.find("dlss.dlaa") != std::string::npos) == !jackson);
-#endif
+    assert(ids.find("dlss.scale") != std::string::npos);
     assert((ids.find("dlss.model") != std::string::npos) == (jackson || latest));
     assert(ids.find("audio.master") != std::string::npos);
     assert((ids.find("dlss.mfg") != std::string::npos) == (jackson || latest));
@@ -183,37 +180,35 @@ int main() {
         send(R"({"t":"set","seq":18,"values":{"dlss.neural":{"text":"0"}}})");
         assert(receive().find("rejected") == std::string::npos && !settings::get().neural);
     }
-    if (!jackson) {
-        send(R"({"t":"set","seq":10,"values":{"dlss.dlaa":{"text":"1"},"audio.master":{"text":"0.4"}}})");
-        assert(receive().find("rejected") != std::string::npos && !settings::get().dlaa && audio::master == 1.f);
-        audio::supported = graphics::canRefresh = true;
-        send(R"({"t":"set","seq":11,"values":{"dlss.dlaa":{"text":"1"},"audio.master":{"text":"0.4"},"audio.music":{"text":"0.75"},"audio.sfx":{"text":"0.25"},"audio.dialog":{"text":"0.8"},"audio.movie":{"text":"0"}}})");
-        assert(receive().find("rejected") == std::string::npos && settings::get().dlaa);
-        assert(audio::master == 0.4f && audio::music == 0.75f && audio::sfx == 0.25f && audio::dialog == 0.8f && audio::movie == 0.f);
-        send(R"({"t":"set","seq":23,"values":{"dlss.scale":{"text":"2"}}})");
-        assert(receive().find("Force DLAA") != std::string::npos && settings::get().requestedMode() == 6);
-        send(R"({"t":"set","seq":12,"values":{"dlss.scale":{"text":"2"},"dlss.dlaa":{"text":"0"}}})");
-        assert(receive().find("rejected") == std::string::npos && settings::get().requestedMode() == 2);
-        send(R"({"t":"set","seq":24,"values":{"dlss.scale":{"text":"5"}}})");
-        assert(receive().find("rejected") != std::string::npos && settings::get().requestedMode() == 2);
-        graphics::canRefresh = false;
-        if (latest) {
-            send(R"({"t":"set","seq":13,"values":{"dlss.mfg":{"text":"3"}}})");
-            assert(receive().find("rejected") != std::string::npos && !settings::get().mfg);
-            fg::ready = true;
-            send(R"({"t":"set","seq":21,"values":{"dlss.mfg_hz":{"text":"59"}}})");
-            assert(receive().find("rejected") != std::string::npos && !settings::get().mfgHz);
-            send(R"({"t":"set","seq":22,"values":{"dlss.mfg_hz":{"text":"240"}}})");
-            assert(receive().find("rejected") == std::string::npos && settings::get().mfgHz == 240);
-            fg::blocker = "Turn off HDR";
-            send(R"({"t":"set","seq":25,"values":{"dlss.mfg":{"text":"6"}}})");
-            assert(receive().find("Turn off HDR") != std::string::npos && !settings::get().mfg);
-            fg::blocker = nullptr;
-            send(R"({"t":"set","seq":14,"values":{"dlss.mfg":{"text":"6"}}})");
-            assert(receive().find("rejected") == std::string::npos && settings::get().mfg == 6);
-            send(R"({"t":"set","seq":15,"values":{"dlss.mfg":{"text":"0"}}})");
-            assert(receive().find("rejected") == std::string::npos && !settings::get().mfg);
-        }
+    send(R"({"t":"set","seq":10,"values":{"dlss.dlaa":{"text":"1"},"audio.master":{"text":"0.4"}}})");
+    assert(receive().find("rejected") != std::string::npos && !settings::get().dlaa && audio::master == 1.f);
+    audio::supported = graphics::canRefresh = true;
+    send(R"({"t":"set","seq":11,"values":{"dlss.dlaa":{"text":"1"},"audio.master":{"text":"0.4"},"audio.music":{"text":"0.75"},"audio.sfx":{"text":"0.25"},"audio.dialog":{"text":"0.8"},"audio.movie":{"text":"0"}}})");
+    assert(receive().find("rejected") == std::string::npos && settings::get().dlaa);
+    assert(audio::master == 0.4f && audio::music == 0.75f && audio::sfx == 0.25f && audio::dialog == 0.8f && audio::movie == 0.f);
+    send(R"({"t":"set","seq":23,"values":{"dlss.scale":{"text":"2"}}})");
+    assert(receive().find("Force DLAA") != std::string::npos && settings::get().requestedMode() == 6);
+    send(R"({"t":"set","seq":12,"values":{"dlss.scale":{"text":"2"},"dlss.dlaa":{"text":"0"}}})");
+    assert(receive().find("rejected") == std::string::npos && settings::get().requestedMode() == 2);
+    send(R"({"t":"set","seq":24,"values":{"dlss.scale":{"text":"5"}}})");
+    assert(receive().find("rejected") != std::string::npos && settings::get().requestedMode() == 2);
+    graphics::canRefresh = false;
+    if (!jackson && latest) {
+        send(R"({"t":"set","seq":13,"values":{"dlss.mfg":{"text":"3"}}})");
+        assert(receive().find("rejected") != std::string::npos && !settings::get().mfg);
+        fg::ready = true;
+        send(R"({"t":"set","seq":21,"values":{"dlss.mfg_hz":{"text":"59"}}})");
+        assert(receive().find("rejected") != std::string::npos && !settings::get().mfgHz);
+        send(R"({"t":"set","seq":22,"values":{"dlss.mfg_hz":{"text":"240"}}})");
+        assert(receive().find("rejected") == std::string::npos && settings::get().mfgHz == 240);
+        fg::blocker = "Turn off HDR";
+        send(R"({"t":"set","seq":25,"values":{"dlss.mfg":{"text":"6"}}})");
+        assert(receive().find("Turn off HDR") != std::string::npos && !settings::get().mfg);
+        fg::blocker = nullptr;
+        send(R"({"t":"set","seq":14,"values":{"dlss.mfg":{"text":"6"}}})");
+        assert(receive().find("rejected") == std::string::npos && settings::get().mfg == 6);
+        send(R"({"t":"set","seq":15,"values":{"dlss.mfg":{"text":"0"}}})");
+        assert(receive().find("rejected") == std::string::npos && !settings::get().mfg);
     }
 
     if (jackson) {

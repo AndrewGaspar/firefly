@@ -102,8 +102,6 @@ def verify_options(schema):
         require(opts[key]["default"] == 1, f"{key} must preserve the game value by default")
 
     restart = {"dlss.prepare_mfg"} if prepares_mfg else set()
-    if jackson and not args.streamline:
-        restart.update(("dlss.dlaa", "dlss.scale"))
     for key, option in opts.items():
         apply = "restart" if key in restart else "live"
         require(option["apply"] == apply, f"{key} must declare apply = {apply!r}")

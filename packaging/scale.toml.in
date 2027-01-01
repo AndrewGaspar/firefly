@@ -13,7 +13,7 @@ values = [
 default = "0"
 when = { "dlss.dlaa" = false }
 experimental = true
-apply = "@DLAA_APPLY@"
+apply = "live"
 
 [provides."dlss.sr.scale"]
 option = "dlss.scale"

@@ -21,7 +21,7 @@ Quiver can route its standard Tweaks controls to the active mod. In a compatible
 | `dlss.sr.model` | `dlss.model` | J and K in stock Jackson, J through M with updated runtimes |
 | `dlss.fg.frames` | `dlss.mfg` | 2× through 4× in Jackson, up to 6× with updated Streamline or in prepared Firefly |
 
-Turn off **Force DLAA** to change the render resolution. This switch preserves the native-resolution lock in older profiles. Disable frame generation before changing render resolution. Firefly and Jackson with updated Streamline rebuild rendering resources during play. Stock Jackson requires a restart to change resolution. The mod leaves custom ratios, automatic preset selection via **Recommended (latest)** and dynamic generation unsupported.
+Turn off **Force DLAA** to change the render resolution. This switch preserves the native-resolution lock in older profiles. Disable frame generation before changing render resolution. Both games rebuild rendering resources during play. The mod leaves custom ratios, automatic preset selection via **Recommended (latest)** and dynamic generation unsupported.
 
 For example, after installing Firefly with updated runtimes, check the launch plan and select Balanced with preset K in the stereo profile.
 

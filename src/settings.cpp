@@ -98,7 +98,7 @@ bool live(string_view id) {
            (id == "dlss.mfg_hz" && !jackson && latest) ||
            (id == "dlss.model" && (jackson || latest)) ||
            (id == "dlss.mfg" && (jackson || latest)) ||
-           ((id == "dlss.dlaa" || id == "dlss.scale") && (!jackson || streamline214));
+           id == "dlss.dlaa" || id == "dlss.scale";
 }
 
 quiver_mod* sdk;
