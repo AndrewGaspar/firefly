@@ -129,6 +129,23 @@ values passed to the mixer. Listening quality was outside this test.
 
 ### Resolution choices in 0.3.0
 
+The clean `8548c82` build passed a 4K Patrol test with the optional
+310.9.16 runtimes and Streamline 2.14.16. The game was set to dynamic
+DLSS targeting 60 fps, VSync on and frame generation off. The game's
+environment contained `VKD3D_CONFIG=no_descriptor_heap` and no
+`DXVK_NVAPI_DRS_*` variables. Jackson used `stereo.enabled=1`,
+`dlss.scale=6`, `dlss.dlaa=0` and `dlss.model=13`.
+
+NGX started in DLAA at 3840×2160 with preset M. Switching the model
+to Recommended during gameplay produced preset K, and switching back
+produced M. All 600 frames in the sample containing the changes had
+fresh depth and a HUD scene copy. The Patrol capture gave 407 matches,
+−1.394% median horizontal disparity, zero vertical offset at the 95th
+percentile and zero repeated rows at the eye edges. Pause menu text
+aligned at zero horizontal offset. [The SDK check](../tests/lab-sdk)
+verified 28 live controls, five metrics, left-eye-first output and
+half side-by-side stereo with depth.
+
 With 4K output, half side-by-side stereo, fixed DLSS Quality selected
 in the game, frame generation off and Streamline 2.14.16, we changed
 `dlss.scale` in this order during a single Patrol session. Each change

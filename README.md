@@ -11,9 +11,11 @@ Two experimental [Quiver](https://github.com/AndrewGaspar/quiver) mods for the S
 
 [Build and check the packages](docs/build.md) with `scripts/build` and `scripts/check-package`. The optional `--latest-dlss` build uses pinned NVIDIA runtimes. [Create a Quiver stereo profile](docs/install.md) to switch between the mod and vanilla. Use a licensed installation of each game. Keep game binaries, screenshots, private save fixtures and crash logs outside source control.
 
-To reproduce the **0.2.0** stereo checks with DLAA and preset M, build [Firefly at a9e6793](https://github.com/AndrewGaspar/firefly/tree/a9e6793) with `scripts/build --latest-dlss firefly` or [Jackson at 119e7fe](https://github.com/AndrewGaspar/firefly/tree/119e7fe) with `scripts/build --latest-dlss --streamline jackson`. Main includes subsequent changes under test.
+To reproduce the **4K gameplay checks**, use [v0.3.0](https://github.com/AndrewGaspar/firefly/tree/v0.3.0) and build Firefly with `scripts/build --latest-dlss firefly` or Jackson with `scripts/build --latest-dlss --streamline jackson`. Select DLAA and preset M through Quiver Tweaks. Main includes subsequent changes under test.
 
 For the first stereo test, enable DLSS Quality in the game and leave frame generation off. In Quiver, enable **Half side-by-side 3D** and set the display or viewer to expand each eye to full width. Start with low separation and use **Swap eyes** if depth looks reversed. Set separation to zero for mono.
+
+In Part I, change models at the title screen or in ordinary gameplay. The first model switch can take several seconds. During a paused cinematic, rebuilding the render buffers can leave text at scene depth until the next scene begins.
 
 ## Lab results
 
