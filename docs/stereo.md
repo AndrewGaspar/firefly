@@ -15,7 +15,8 @@ than that appear in front of the display. Moving the plane farther away
 brings more of the scene forward.
 
 If narrow objects show coloured fringes, compare the same view with
-**Chromatic aberration** at zero and **Motion blur quality** off. In Part II the
+**Chromatic aberration** and **Film grain** at zero and **Motion blur quality**
+off. In Part II the
 weapon next to the rider's pack against bright snow is a useful check.
 These effects can move colour outside a silhouette even when the geometry
 and its depth are sharp.
@@ -189,6 +190,31 @@ at least 10 matching RGB pixels with a colour difference greater than
 20 levels between samples 12 pixels outside each end. Compare moving or
 stationary scenes separately. Menus and broad flat colours can also
 create these runs.
+
+## Independent camera checks
+
+These Quiver Lab checks used DLAA and separation `0.006`. The measurements
+below come from `tests/pair_views.py`. Offsets are in packed eye pixels.
+Vertical error uses the subset of patches with a distinct vertical match.
+
+| Scene | Output | Matches | Horizontal p05 / median / p95 | Vertical p95 |
+| --- | --- | ---: | ---: | ---: |
+| Part I run 49, title | 1920×1080 | 326 | +7 / +9 / +14 | 1 |
+| Part I run 49, Hometown bedroom | 1920×1080 | 330 | −3 / +1 / +13 | 1 |
+| Part II run 27, Patrol | 3840×2160 | 604 | −11 / −7 / −2 | 1 |
+
+In Patrol, 271 consecutive pairs passed the game clock, previous camera,
+per-eye DLSS history and GPU submission checks. A 10-frame movement
+capture showed five distinct pairs and five pixel-identical repeats.
+
+For the Part I motion control, run 48 rendered both cameras at the same
+position. All 702 GPU markers in a 351-pair interval matched. The
+within-pair colour difference divided by the change between pairs
+reached 0.525 at the 90th percentile in a slow movement burst, above
+the 0.50 test threshold. Two pan bursts measured 0.411 and 0.034, the
+latter with motion blur and grain disabled. These short samples do
+not establish motion quality in every scene. Physical display comfort
+and input-to-display latency remain unmeasured.
 
 ## Historical measurements for the legacy depth method
 

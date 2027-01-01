@@ -75,6 +75,20 @@ cancels the pair. The outer, draw and render frame numbers continue to
 advance with each eye. The simulation counter for a right iteration
 includes the left update, then stays unchanged for the next left.
 
+### Where character animation gets its delta
+
+The Part I initializer at `1fa8288` assigns `context + d8` to the
+animation clock pointer at `3663838`. This is the same game clock held
+on the right iteration. The routine at `207a3c0` reads its tick delta
+at `28`, converts it to seconds and applies Master Anim Clock Scale
+from `36637e0`. Its adjustment at `68f5184` applies only to a positive
+delta. The clock update clears `28` at `200d4dd`. A zero input also
+prevents new ticks from accumulating at `30`.
+
+This static trace covers the default animation time source. It does
+not establish how every cutscene, cloth simulation or particle system
+handles a held tick. Firefly leaves those subsystems alone.
+
 ## Lab results
 
 The original camera and scheduler probe only observed the game's own
@@ -108,6 +122,27 @@ A zero-separation control during a rapid pan showed up to 7 packed pixels
 of horizontal error at the 95th percentile despite matching game clocks.
 Verify captured pixels, GPU markers, temporal histories and movement
 independently with the [stereo test plan](stereo-test-plan.md).
+
+### Motion checks and buffer ordering
+
+In a later intro capture, 29 of 32 reliable vertical matches on a moving
+arm were within one pixel. Three differed by two to four pixels, giving
+a 95th percentile of 2.45 pixels. The game wrote the next buffer after
+the one DXGI reported in all 10,400 sampled frames of that run. The old
+compositor used the reported index and could combine neighboring updates.
+That sample cannot isolate an animation problem.
+
+The revised compositor tracks the game's final transition to the present
+state. In a subsequent 1080p zero-separation control, the reported and
+written indices matched on all 8,178 sampled frames. All 15 distinct
+captured pairs had 95th-percentile horizontal and vertical errors of zero
+pixels on reliable patches. The [motion test](../tests/pair_views.py)
+still reported a 90th-percentile eye difference relative to movement
+of 0.525 during walking and 0.411 during a pan. The walking sample
+exceeded the test's 0.5 threshold. A second pan with both
+`graphics.motion_blur=0` and `graphics.film_grain=0` measured 0.034.
+Those runs used different movements and changed both effects together.
+Test unequal buffer indices separately.
 
 ## Check the paired mod
 
