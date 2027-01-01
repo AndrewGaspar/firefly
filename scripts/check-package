@@ -105,6 +105,13 @@ def verify_options(schema):
         if key in opts:
             require(opts[key]["default"] is False, f"{key} must start disabled")
     require(opts["stereo.enabled"]["stereo"] == {"off": False, "hsbs": True}, "incorrect stereo hint")
+    method = opts["stereo.method"]
+    require(method["type"] == "enum" and method["default"] == "cameras" and
+            [v["value"] for v in method["values"]] == ["cameras", "depth"],
+            "expected independent cameras by default with explicit legacy depth")
+    for key in ("stereo.max_crossed", "stereo.protect_hud"):
+        require(opts[key].get("when") == {"stereo.enabled": True, "stereo.method": "depth"},
+                f"{key} must be limited to legacy depth")
     require(opts["stereo.protect_hud"]["default"] is True, "HUD protection must start enabled")
     for key in ("comfort.camera_shake", "comfort.fov_scale", "audio.master", "audio.sfx",
                 "audio.music", "audio.dialog", "audio.movie"):
@@ -115,6 +122,8 @@ def verify_options(schema):
         apply = "restart" if key in restart else "live"
         require(option["apply"] == apply, f"{key} must declare apply = {apply!r}")
     metrics = schema["metric"]
+    for key in ("eyes", "output"):
+        require(metrics[key]["kind"] == "text", f"missing stereo status for {key}")
     for key, expected in (("presented", supports_mfg), ("generation", supports_mfg), ("neural", args.neural)):
         require((key in metrics) == expected, f"incorrect metric availability for {key}")
     for key, metric in metrics.items():

@@ -1,10 +1,13 @@
 #pragma once
+#include "eyes.h"
 
 namespace dlss {
 // Called from the game's import patcher. Returns fn unchanged for unrelated APIs.
 void* wrap(const char* name, void* fn, bool legacy);
-void beforeEvaluate();
+void beforeEvaluate(const eyes::Frame& frame = eyes::render());
 void beforePresent();
+bool resetHistory(bool gameCut = false, const eyes::Frame& frame = eyes::render());
+bool independentHistory(); // last stereo NGX evaluation used a distinct feature per eye
 // Call only as the engine enters its native reallocation path.
 void reconfigureMode(int mode, int preset);
 int configuredMode();

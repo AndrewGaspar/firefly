@@ -1,7 +1,9 @@
 #pragma once
 
 #include <windows.h>
+#include "eyes.h"
 #include <cassert>
+#include <initializer_list>
 #include <string>
 
 namespace {
@@ -36,5 +38,51 @@ std::string receive() {
     std::string json(len, '\0');
     assert(ReadFile(pipeHandle, json.data(), len, &n, nullptr) && n == len);
     return json;
+}
+
+// The SDK coalesces metrics independently of layouts and acknowledgments.
+void expect(std::initializer_list<const char*> parts) {
+    std::string all;
+    for (int i = 0; i < 8; ++i) {
+        all += receive();
+        bool seen = true;
+        for (auto text : parts) seen &= all.find(text) != std::string::npos;
+        if (seen) return;
+    }
+    assert(false && "missing SDK report");
+}
+
+void checkPairs(const std::string& mod, decltype(&settings::reportPair) reportPair,
+                decltype(&settings::report) report) {
+    send("{\"t\":\"metrics_ok\",\"ids\":{\"" + mod + ".output\":1,\"" + mod + ".eyes\":2}}");
+    expect({"Half SBS, flat", "Legacy depth reprojection"});
+    send(R"({"t":"set","seq":60,"values":{"stereo.method":{"text":"cameras"},"stereo.swap_eyes":{"text":"0"}}})");
+    expect({"\"seq\":60"});
+    eyes::Frame eye{};
+    eye.stereo = true;
+    eye.pair = 12;
+    reportPair(eye, true, "Waiting for matching eyes");
+    expect({"Waiting for matching eyes"});
+    eye.eye = 1;
+    reportPair(eye, true, nullptr);
+    expect({"Half SBS, cameras", "Pair 12 complete"});
+    send(R"({"t":"set","seq":61,"values":{"stereo.swap_eyes":{"text":"1"}}})");
+    expect({"\"seq\":61"});
+    eye.eye = 0;
+    eye.swap = true;
+    eye.pair = 13;
+    reportPair(eye, true, nullptr);
+    // The next left eye repeats the previous pair. Do not change the
+    // reported order until the new right eye has completed the pair.
+    expect({"Pair 12 complete"});
+    eye.eye = 1;
+    reportPair(eye, true, nullptr);
+    expect({"\"right_first\":true", "Pair 13 complete"});
+    reportPair({}, false, "Camera hook unavailable");
+    expect({"\"layout\":\"mono\"", "stereo-blocked", "Camera hook unavailable", "\"1\":\"Mono\""});
+    send(R"({"t":"set","seq":62,"values":{"stereo.method":{"text":"depth"}}})");
+    expect({"\"seq\":62"});
+    report(true);
+    expect({"\"layout\":\"hsbs\"", "Half SBS, flat", "Legacy depth reprojection"});
 }
 }

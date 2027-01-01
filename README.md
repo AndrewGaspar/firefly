@@ -9,6 +9,8 @@ Two experimental [Quiver](https://github.com/AndrewGaspar/quiver) mods for the S
 
 ## Trying the mods
 
+**Development builds on main** use [independent cameras](docs/settings.md#stereo-method) when you enable stereo. Each pair takes two game renders. Camera timing during movement is still being tested. The tagged 0.3 and 0.4 builds use depth reprojection only.
+
 [Build and check the packages](docs/build.md) with `scripts/build` and `scripts/check-package`. The optional `--latest-dlss` build uses pinned NVIDIA runtimes. [Create a Quiver stereo profile](docs/install.md) to switch between the mod and vanilla. Use a licensed installation of each game. Keep game binaries, screenshots, private save fixtures and crash logs outside source control.
 
 To reproduce the **4K gameplay checks**, use [v0.3.0](https://github.com/AndrewGaspar/firefly/tree/v0.3.0) and build Firefly with `scripts/build --latest-dlss firefly` or Jackson with `scripts/build --latest-dlss --streamline jackson`. Select DLAA and preset M through Quiver Tweaks.
@@ -21,7 +23,7 @@ For the first stereo test, enable DLSS Quality in the game and leave frame gener
 
 In Part I, change models at the title screen or in ordinary gameplay. The first model switch can take several seconds. During a paused cinematic, rebuilding the render buffers can leave text at scene depth until the next scene begins.
 
-## Lab results
+## Lab results for 0.3.0
 
 Both games ran with 3840×2160 half side-by-side output on an RTX 5090 under Proton. Each eye receives 1920×2160 pixels. We tested [Hometown in Part I](docs/firefly.md) and [Patrol in Part II](docs/jackson.md), including a live eye swap. The Part II notes also cover a per-game workaround for an NVIDIA device removal error at startup.
 
@@ -37,7 +39,7 @@ Use a **mono profile for frame generation**. Both mods suspend NVIDIA frame gene
 
 Quiver Tweaks can supply the DLSS model, quality mode and frame multiplier on supported builds. To change the quality mode, turn off **Force DLAA** first. The 5× and 6× multipliers are experimental. At a 165 Hz output cap, 6× leaves the game about 27.5 real frames per second for input and simulation.
 
-Stereo currently reconstructs both views from a single rendered frame. Details behind foreground objects are missing, some edges stretch, and text can move with the scene. Scenes without depth appear flat. See the [stereo test plan](docs/stereo-test-plan.md) for how to check these effects. Viewing comfort on physical stereo hardware still needs testing.
+Version 0.3.0 reconstructs both views from a single rendered frame. Details behind foreground objects are missing, some edges stretch, and text can move with the scene. Scenes without depth appear flat. See the [stereo test plan](docs/stereo-test-plan.md) for how to check these effects. Viewing comfort on physical stereo hardware still needs testing.
 
 [Independent camera rendering](docs/native-stereo.md) and additional native settings for [Part I](docs/options-part1.md) and [Part II](docs/options-part2.md) are under investigation. The [DLSS 5 lab experiment](docs/dlss.md#dlss-5-lab-experiment) requires a separate, privately supplied library.
 

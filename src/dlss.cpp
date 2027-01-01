@@ -1,4 +1,5 @@
 #include "dlss.h"
+#include "eyes.h"
 #include "graphics.h"
 #include "log.h"
 #include "settings.h"
@@ -274,46 +275,212 @@ int model(bool legacy) {
     return value;
 }
 
+struct History {
+    bool stereo{}, separate{};
+    uint64_t previous[2]{UINT64_MAX, UINT64_MAX};
+    uint64_t cut{UINT64_MAX};
+    bool reset(eyes::Frame f, bool gameCut, bool dual) {
+        if (!f.stereo) {
+            const bool transition = stereo;
+            *this = {};
+            return transition || gameCut;
+        }
+        const bool entering = !stereo || separate != dual;
+        stereo = true;
+        separate = dual;
+        if (!dual || f.eye > 1) return true;
+        // A camera cut belongs to the whole pair, even when the engine
+        // consumes its one-shot reset flag on the first eye.
+        if (entering || ((f.reset || gameCut) && cut != f.pair)) {
+            previous[0] = previous[1] = UINT64_MAX;
+            cut = f.pair;
+        }
+        const auto last = previous[f.eye];
+        previous[f.eye] = f.pair;
+        return gameCut || f.reset || last == UINT64_MAX || last + 1 != f.pair;
+    }
+};
+std::atomic<bool> independent;
+
 #ifdef _WIN32
-// SL 1.4.7 predates DLSS preset fields. Supply the hints on the driver's
-// SuperSampling feature only, in the game's own NGX session.
+// Streamline invokes NGX synchronously inside the intercepted evaluation.
+// Another worker may have advanced the renderer before the driver call.
+thread_local eyes::Frame evaluationFrame;
+thread_local bool haveEvaluationFrame;
+// Both games own a single Streamline viewport. Preserve all resource tags,
+// frame tokens and evaluation parameters. The NGX feature handle owns the
+// temporal history and is the only object substituted on the right eye.
 using Create = U(*)(void*, U, void*, void**);
+using Evaluate = U(*)(void*, void*, void*, void*);
+using Release = U(*)(void*);
 Create createOriginal;
+Evaluate evaluateOriginal;
+Release releaseOriginal;
+ngx::Api driver{};
+bool legacyNgx{}, hookedHistory{};
+constexpr const char* presetKeys[]{
+    "DLSS.Hint.Render.Preset.DLAA", "DLSS.Hint.Render.Preset.Quality",
+    "DLSS.Hint.Render.Preset.Balanced", "DLSS.Hint.Render.Preset.Performance",
+    "DLSS.Hint.Render.Preset.UltraPerformance", "DLSS.Hint.Render.Preset.UltraQuality"
+};
+
+struct Feature {
+    void *game{}, *right{};
+    bool attempted{}, failed{};
+    unsigned samples{};
+    History history;
+    static constexpr const char* numbers[]{
+        "Width", "Height", "OutWidth", "OutHeight", "CreationNodeMask", "VisibilityNodeMask",
+        presetKeys[0], presetKeys[1], presetKeys[2], presetKeys[3], presetKeys[4], presetKeys[5]
+    };
+    static constexpr const char* integers[]{
+        "PerfQualityValue", "DLSS.Feature.Create.Flags", "DLSS.Enable.Output.Subrects", "FreeMemOnReleaseFeature"
+    };
+    U data[std::size(numbers)]{};
+    int values[std::size(integers)]{};
+    U validNumbers{}, validIntegers{};
+
+    // Streamline reuses the parameter map immediately after creation.
+    // Snapshot just the creation values, never its resource pointers.
+    void remember(void* original, ngx::Params p) {
+        game = original;
+        for (unsigned i = 0; i < std::size(numbers); ++i)
+            if (p.call<U>(12, numbers[i], &data[i]) == 1) validNumbers |= 1u << i;
+        for (unsigned i = 0; i < std::size(integers); ++i)
+            if (p.call<U>(11, integers[i], &values[i]) == 1) validIntegers |= 1u << i;
+    }
+
+    void prepare(void* list) {
+        attempted = true;
+        ngx::Params p;
+        if ((validNumbers & 63) != 63 || (validIntegers & 3) != 3 ||
+            !active(1, {data[0], data[1]}) || !active(1, {data[2], data[3]}) ||
+            !list || driver.alloc(&p.object) != 1 || !p.object) {
+            modLog("DLSS right-eye creation unavailable numbers=%#x integers=%#x", validNumbers, validIntegers);
+            return;
+        }
+        for (unsigned i = 0; i < std::size(numbers); ++i)
+            if (validNumbers & (1u << i)) p.number(numbers[i], data[i]);
+        for (unsigned i = 0; i < std::size(integers); ++i)
+            if (validIntegers & (1u << i)) p.integer(integers[i], values[i]);
+        void* handle{};
+        const U status = createOriginal(list, 1, p.object, &handle);
+        driver.destroy(p.object);
+        if (status == 1 && handle && handle != game) right = handle;
+        modLog("DLSS eye features left=%p right=%p input=%ux%u output=%ux%u result=%#x",
+               game, right, data[0], data[1], data[2], data[3], status);
+    }
+};
+std::mutex featureMutex;
+// A resize can create the replacement before releasing the previous
+// feature. Avoid allocation on Streamline's recording thread.
+std::array<Feature, 4> features{};
+
+U release(void* handle) {
+    void* right{};
+    if (handle) {
+        std::lock_guard lock(featureMutex);
+        for (auto& entry : features) if (entry.game == handle) {
+            right = entry.right;
+            entry = Feature{};
+            independent = false;
+            break;
+        }
+    }
+    // The engine drains GPU work before destroying its feature. Its
+    // lifetime includes all uses of our handle on the same command lists.
+    if (right) {
+        auto result = releaseOriginal(right);
+        modLog("DLSS right-eye release handle=%p result=%#x", right, result);
+    }
+    return releaseOriginal(handle);
+}
+
+bool pairTrace() {
+    static const bool trace = [] {
+        wchar_t v[2]{};
+        return GetEnvironmentVariableW(L"QUIVER_PAIR_TRACE", v, 2) == 1 && v[0] == L'1';
+    }();
+    return trace;
+}
+
+U evaluate(void* list, void* handle, void* params, void* callback) {
+    std::unique_lock lock(featureMutex);
+    Feature* entry = nullptr;
+    if (handle && params)
+        for (auto& f : features) if (f.game == handle) { entry = &f; break; }
+    if (!entry) {
+        lock.unlock();
+        return evaluateOriginal(list, handle, params, callback);
+    }
+    const auto f = haveEvaluationFrame ? evaluationFrame : eyes::render();
+    haveEvaluationFrame = false;
+    if (f.stereo && !entry->attempted) entry->prepare(list);
+    const bool dual = entry->right && !entry->failed;
+    void* selected = f.stereo && dual && f.eye == 1 ? entry->right : handle;
+    ngx::Params p{params};
+    const bool transition = entry->history.stereo && !f.stereo;
+    int previous = 0;
+    if (f.stereo || transition) p.call<U>(11, "Reset", &previous);
+    const bool reset = entry->history.reset(f, previous != 0, dual);
+    if (reset && !previous) p.integer("Reset", 1);
+    U result = evaluateOriginal(list, selected, params, callback);
+    if (reset && !previous) p.integer("Reset", previous);
+    if (result != 1 && f.stereo) entry->failed = true;
+    independent = f.stereo && dual && !entry->failed;
+    if (f.stereo && (pairTrace() || entry->samples++ < 12 || result != 1))
+        modLog("DLSS history frame=%llu eye=%u pair=%llu reset=%u handle=%p twin=%u result=%#x",
+               f.number, f.eye, f.pair, unsigned(reset), selected, unsigned(dual), result);
+    return result;
+}
+
 U create(void* list, U feature, void* params, void** handle) {
     if (feature != 1 || !params) return createOriginal(list, feature, params, handle);
-    const int preset = model(true);
-    // Streamline reuses its parameter map. Explicitly clear a previous
-    // override on the first recreation after returning to game settings.
-    if (preset || requestedModel.load()) {
-        constexpr const char* keys[]{"DLSS.Hint.Render.Preset.DLAA", "DLSS.Hint.Render.Preset.Quality",
-                                     "DLSS.Hint.Render.Preset.Balanced", "DLSS.Hint.Render.Preset.Performance",
-                                     "DLSS.Hint.Render.Preset.UltraPerformance", "DLSS.Hint.Render.Preset.UltraQuality"};
+    const int preset = legacyNgx ? model(true) : model(false);
+    // SL 1.4.7 predates DLSS preset fields. Only this version needs
+    // explicit hints (and explicit clearing after disabling overrides).
+    if (legacyNgx && (preset || requestedModel.load())) {
         const auto values = hints(preset);
         for (size_t i = 0; i < values.size(); ++i)
-            ngx::Params{params}.number(keys[i], values[i]);
+            ngx::Params{params}.number(presetKeys[i], values[i]);
     }
     const U result = createOriginal(list, feature, params, handle);
-    if (result == 1) requestedModel = preset;
+    if (result == 1 && legacyNgx) requestedModel = preset;
+    if (result == 1 && hookedHistory && handle && *handle) {
+        std::lock_guard lock(featureMutex);
+        for (auto& entry : features) if (!entry.game) {
+            entry.remember(*handle, {params});
+            break;
+        }
+    }
     modLog("DLSS NGX creation preset=%d result=0x%x", preset, result);
     return result;
 }
 
-void hookLegacyPreset() {
-    if (!model(true)) return;
+void hookNgx(bool legacy) {
     auto core = GetModuleHandleW(L"_nvngx.dll");
     if (!core) return;
     static std::once_flag once;
-    std::call_once(once, [core] {
-        auto fn = reinterpret_cast<void*>(GetProcAddress(core, "NVSDK_NGX_D3D12_CreateFeature"));
+    std::call_once(once, [core, legacy] {
+        legacyNgx = legacy;
         auto result = MH_Initialize();
-        if (result == MH_OK || result == MH_ERROR_ALREADY_INITIALIZED)
-            result = MH_CreateHook(fn, reinterpret_cast<void*>(&create), reinterpret_cast<void**>(&createOriginal));
-        if (result == MH_OK) result = MH_EnableHook(fn);
-        modLog("DLSS NGX preset hook status=%d", int(result));
+        if (result != MH_OK && result != MH_ERROR_ALREADY_INITIALIZED) return;
+        auto hook = [core](const char* name, auto replacement, auto& original) {
+            auto fn = reinterpret_cast<void*>(GetProcAddress(core, name));
+            if (!fn) return false;
+            auto status = MH_CreateHook(fn, reinterpret_cast<void*>(replacement), reinterpret_cast<void**>(&original));
+            if (status == MH_OK) status = MH_EnableHook(fn);
+            return status == MH_OK;
+        };
+        hookedHistory = driver.resolve() &&
+            hook("NVSDK_NGX_D3D12_ReleaseFeature", release, releaseOriginal) &&
+            hook("NVSDK_NGX_D3D12_EvaluateFeature", evaluate, evaluateOriginal);
+        const bool creation = hook("NVSDK_NGX_D3D12_CreateFeature", create, createOriginal);
+        modLog("DLSS NGX creation hook=%d history hooks=%d", int(creation), int(hookedHistory));
     });
 }
 #else
-void hookLegacyPreset() {}
+void hookNgx(bool) {}
 #endif
 
 bool legacySettings(U feature, const void* data, void* out) {
@@ -338,7 +505,7 @@ bool legacySettings(U feature, const void* data, void* out) {
         suspendCustom(false);
         if (choice && selectable(choice) && (legacyDlaa || choice != int(dlaaMode))) options.mode = U(choice);
     }
-    hookLegacyPreset();
+    hookNgx(true);
     bool ok = queryLegacy(feature, &options, out);
     if (selected.mode) {
         auto* result = static_cast<LegacyOptimal*>(out);
@@ -367,7 +534,7 @@ bool legacySet(U feature, const void* data, U frame, U viewport) {
     }
     if (U requested = runtimeMode(options.output); requested && (legacyDlaa || requested != dlaaMode))
         options.mode = requested;
-    hookLegacyPreset();
+    hookNgx(true);
     static std::atomic<U> lastMode;
     if (lastMode.exchange(options.mode) != options.mode)
         modLog("DLSS submit mode=%u output=%ux%u", options.mode, options.output.width, options.output.height);
@@ -409,6 +576,7 @@ int optimal(const Options* data, Optimal* out) {
         return query(data, out);
     }
     settings::init();
+    hookNgx(false);
     Options options = *data;
     apply(options, model(false));
     const bool valid = active(options.mode, options.output) && out->header.type == 0xef1d0957 &&
@@ -480,6 +648,7 @@ int setOptions(const Viewport* view, const Options* data) {
     mode = 0;
     if (!known(data)) return submit(view, data);
     settings::init();
+    hookNgx(false);
     Options options = *data;
     int preset = model(false);
     apply(options, preset);
@@ -670,15 +839,26 @@ int appliedModel() { return requestedModel; }
 float presentationRatio() { return superResolutionActive() ? presentRatio.load() : 0; }
 bool gameFrameGenerationEnabled() { return fgRequested.load(); }
 bool stereoCompatible() { return fgAllowsStereo.load(); }
+bool independentHistory() { return independent.load(); }
+bool resetHistory(bool gameCut, const eyes::Frame& frame) {
+    static std::mutex lock;
+    static History camera;
+    std::lock_guard guard(lock);
+    // Track camera continuity even when the first evaluation hasn't yet
+    // created its second feature. Require reset while a handle is shared.
+    return camera.reset(frame, gameCut, true) || (frame.stereo && !independent.load());
+}
 
 unsigned maxFrameMultiplier() {
     U maximum = maxGenerated.load();
     return maximum ? maximum + 1 : 0;
 }
 
-void beforeEvaluate() {
+void beforeEvaluate(const eyes::Frame& frame) {
     evaluatedAt = presentSerial.load();
 #ifdef _WIN32
+    evaluationFrame = frame;
+    haveEvaluationFrame = true;
     // An opt-in lab observation only. Ask the game's initialized driver
     // core, never load a feature DLL or start an alternative NGX session.
     static std::once_flag probe;
@@ -698,6 +878,8 @@ void beforeEvaluate() {
         modLog("NGX probe: DLSSNR.Available=%d query=%#x init=%#x", available, status, unsigned(result));
         api.destroy(caps.object);
     });
+#else
+    (void)frame;
 #endif
     if (!submit.load()) return;
     std::lock_guard lock(sr.mutex);

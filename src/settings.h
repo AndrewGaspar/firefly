@@ -2,9 +2,12 @@
 #include "render_options.h"
 #include <cstdint>
 
+namespace eyes { struct Frame; }
+
 namespace settings {
 struct Settings {
     bool enabled = false;
+    bool independent = true;
     float separation = 0.02f;
     float convergence = 3.0f;
     float maxCrossed = 0.02f;
@@ -38,5 +41,8 @@ struct Settings {
 void init();
 void poll();
 Settings get();
+// Call for depth reprojection and mono. Camera rendering reports once per
+// eye, with the actual output layout and the reason for any missing pair.
 void report(bool stereoActive);
+void reportPair(const eyes::Frame& frame, bool packed, const char* issue = nullptr);
 }

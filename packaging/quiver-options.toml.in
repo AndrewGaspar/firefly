@@ -12,6 +12,11 @@ reload = "poll"
 kind = "text"
 label = "Stereo output"
 
+[metric.eyes]
+kind = "text"
+label = "Eye pair"
+help = "Shows the last complete camera pair or the reason a pair could not be displayed."
+
 [metric.dlss]
 kind = "text"
 label = "DLSS request"
@@ -23,7 +28,7 @@ label = "Graphics hook"
 [[page]]
 id = "stereo"
 title = "Stereoscopic 3D"
-options = ["stereo.enabled", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.swap_eyes", "stereo.protect_hud"]
+options = ["stereo.enabled", "stereo.method", "stereo.separation", "stereo.convergence", "stereo.swap_eyes", "stereo.max_crossed", "stereo.protect_hud"]
 
 [[page]]
 id = "comfort"
@@ -62,15 +67,27 @@ options = [@AUDIO_IDS@]
 type = "bool"
 stereo = { off = false, hsbs = true }
 label = "Half side-by-side 3D"
-help = "Enable DLSS for depth and turn off FSR frame generation in the game. Menus and scenes without depth appear flat in both eyes."
+help = "Turn off in-game frame generation first. Check Stereo output and Eye pair in Quiver to see what is being displayed."
 default = false
+experimental = true
+apply = "live"
+
+[option."stereo.method"]
+type = "enum"
+label = "Stereo method"
+help = "Independent cameras render the scene twice for each pair. Legacy depth reprojection creates both views from one image and its depth buffer."
+values = [
+  { value = "cameras", label = "Independent cameras" },
+  { value = "depth", label = "Legacy depth reprojection" },
+]
+default = "cameras"
 experimental = true
 apply = "live"
 
 [option."stereo.separation"]
 type = "float"
 label = "Eye separation"
-help = "Separation of distant objects as a fraction of one eye’s width. Start at 0.020 (2%) and reduce it if the image is uncomfortable."
+help = "Distant objects shift apart by this fraction of one eye’s width. Start at 0.020 (2%) and lower it for a gentler effect."
 min = 0.0
 max = 0.08
 step = 0.001
@@ -91,6 +108,7 @@ apply = "live"
 
 [option."stereo.max_crossed"]
 type = "float"
+when = { "stereo.enabled" = true, "stereo.method" = "depth" }
 label = "Near depth limit"
 help = "Limit how far nearby objects can come out of the screen. 0.020 caps their separation at 2% of one eye’s width."
 min = 0.005
@@ -113,7 +131,7 @@ label = "Keep HUD at screen depth"
 help = "Keep interface elements flat when a matching scene without the HUD is available. Some pause menu text can still shift."
 default = true
 experimental = true
-when = { "stereo.enabled" = true }
+when = { "stereo.enabled" = true, "stereo.method" = "depth" }
 apply = "live"
 
 [option."comfort.camera_shake"]

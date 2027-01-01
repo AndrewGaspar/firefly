@@ -2,6 +2,11 @@
 #include "../src/dlss.cpp"
 #include <cassert>
 
+namespace eyes {
+Frame current{};
+Frame render() { return current; }
+}
+
 namespace settings {
 Settings config;
 void init() {}
@@ -84,6 +89,32 @@ bool oldFree(U feature, U viewport) {
 }
 
 int main(int argc, char**) {
+    // A shared history must reset every eye. Independent histories
+    // survive a normal pair advance, but neither eye can cross a cut.
+    auto& scene = eyes::current;
+    assert(!resetHistory() && resetHistory(true) && !resetHistory());
+    scene.stereo = true;
+    for (unsigned frame = 0; frame < 6; ++frame) {
+        scene.eye = frame % 2;
+        scene.pair = frame / 2;
+        assert(resetHistory());
+    }
+    independent = true;
+    for (uint64_t pair = 3; pair < 10; ++pair) {
+        scene.pair = pair;
+        for (scene.eye = 0; scene.eye < 2; ++scene.eye) {
+            scene.reset = pair == 7 && !scene.eye;
+            assert(resetHistory(pair == 5 && !scene.eye) == (pair == 5 || pair == 7));
+        }
+    }
+    scene.pair = 11;
+    scene.eye = 0;
+    assert(resetHistory());
+    scene.eye = 1;
+    assert(resetHistory());
+    scene = {};
+    assert(resetHistory() && !resetHistory());
+    independent = false;
     settings::config.dlaa = argc > 1;
     settings::config.scale = 75;
     assert(configuredMode() == (settings::config.dlaa ? 6 : 0));

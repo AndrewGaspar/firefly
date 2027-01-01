@@ -1,6 +1,7 @@
 #pragma once
 #include <d3d12.h>
 #include <dxgi1_4.h>
+#include "eyes.h"
 
 namespace stereo {
 // Prefer the native presentation queue's device to an evaluation proxy.
@@ -8,6 +9,10 @@ void initialize(ID3D12CommandQueue* queue);
 
 // Successful SetColorSpace1 on the game's presentation chain.
 void colorSpace(DXGI_COLOR_SPACE_TYPE value);
+
+// Optional lab proof that a game evaluation actually reached the GPU
+// before a particular back buffer. The sign is from SL's clip-X shift.
+void tag(ID3D12GraphicsCommandList* list, const eyes::Frame& frame, int sign);
 
 // Call on the evaluation list before evaluation, while depth is valid. Width
 // and height are the active top-left render extent (0 uses the full resource).
@@ -19,8 +24,14 @@ void capture(ID3D12GraphicsCommandList* list, ID3D12Resource* depth,
 // disparity as a fraction of eye width, convergence a distance in game units.
 // Returns true if packed half-SBS was submitted, including flat frames when
 // there's no depth this frame. Zero separation switches back to mono.
-bool present(IDXGISwapChain* chain, ID3D12CommandQueue* queue,
-             float separation, float convergence, bool swapEyes);
+struct Presentation {
+    bool packed{};
+    bool paired{}; // includes a repeated complete pair
+    bool held{};   // caller must advance the virtual ring without a DXGI flip
+};
+Presentation present(IDXGISwapChain* chain, ID3D12CommandQueue* queue,
+                     float separation, float convergence, bool swapEyes,
+                     const eyes::Frame* camera, bool mayHold);
 
 // Most recently retired GPU frame, about four frames behind the display.
 bool hasDepth();

@@ -28,7 +28,10 @@ def test_package(package, tmp, env):
     base = int(re.search(r"^ImageBase\s+(\w+)", pe, re.M)[1], 16)
     symbols = subprocess.check_output(["x86_64-w64-mingw32-nm", "-C", dll], text=True)
     addresses = []
-    for function in ("init", "poll", "report"):
+    for function in ("init", "poll", "report", "reportPair"):
+        if function == "reportPair" and "stereo.method" not in live:
+            addresses.append("0")
+            continue
         match = re.search(rf"^(\w+) T settings::{function}\(", symbols, re.M)
         if not match:
             raise RuntimeError(f"Missing {function} symbols in {files}/dxgi.dll. Use the unstripped build.")

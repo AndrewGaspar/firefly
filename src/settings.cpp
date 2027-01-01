@@ -2,6 +2,7 @@
 #include "audio.h"
 #include "comfort.h"
 #include "dlss.h"
+#include "eyes.h"
 #include "fg.h"
 #include "graphics.h"
 #include "log.h"
@@ -74,7 +75,7 @@ quiver_metric neural;
 #endif
 constexpr auto options = [] {
     constexpr const char* basic[] = {
-        "stereo.enabled", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.swap_eyes", "stereo.protect_hud",
+        "stereo.enabled", "stereo.method", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.swap_eyes", "stereo.protect_hud",
         "graphics.film_grain", "graphics.chromatic_aberration", "graphics.lens_dirt",
         "dlss.dlaa", "dlss.scale", "dlss.model", "dlss.mfg", "dlss.prepare_mfg", "dlss.mfg_hz",
         "comfort.camera_shake", "comfort.fov_scale",
@@ -102,7 +103,7 @@ bool live(string_view id) {
 }
 
 quiver_mod* sdk;
-quiver_metric packing, scaling, frameGeneration, renderSettings, presented;
+quiver_metric packing, pairStatus, scaling, frameGeneration, renderSettings, presented;
 SRWLOCK valueLock = SRWLOCK_INIT, pollLock = SRWLOCK_INIT;
 Settings active;
 
@@ -119,8 +120,9 @@ void publish(const Settings& s, const char* source) {
     active.graphicsRevision = revision;
     ReleaseSRWLockExclusive(&valueLock);
     audio::setGains(s.audioMaster, s.audioSfx, s.audioMusic, s.audioDialog, s.audioMovie);
-    modLog("%s: enabled=%d separation=%.4f convergence=%.2f max_crossed=%.4f swap_eyes=%d dlaa=%d model=%d mfg=%d scale=%d",
-           source, s.enabled, s.separation, s.convergence, s.maxCrossed, s.swapEyes, s.dlaa, s.model, s.mfg, s.scale);
+    modLog("%s: enabled=%d method=%s separation=%.4f convergence=%.2f max_crossed=%.4f swap_eyes=%d dlaa=%d model=%d mfg=%d scale=%d",
+           source, s.enabled, s.independent ? "cameras" : "depth", s.separation, s.convergence, s.maxCrossed,
+           s.swapEyes, s.dlaa, s.model, s.mfg, s.scale);
 }
 
 bool toggle(string_view value, bool& dest) {
@@ -152,6 +154,11 @@ constexpr int multiplierLimit = jackson ? (streamline214 ? 6 : 4) : (latest ? 6 
 bool set(Settings& s, string_view id, string_view value) {
     if (value.empty()) return false;
     if (id == "stereo.enabled") return toggle(value, s.enabled);
+    if (id == "stereo.method") {
+        if (value != "cameras" && value != "depth") return false;
+        s.independent = value == "cameras";
+        return true;
+    }
     if (id == "stereo.separation") return number(value, 0.f, 0.08f, s.separation);
     if (id == "stereo.convergence") return number(value, 0.1f, 50.f, s.convergence);
     if (id == "stereo.max_crossed") return number(value, 0.005f, 0.05f, s.maxCrossed);
@@ -339,6 +346,7 @@ void readIni(bool startup) {
         // File edits should only replace values that actually changed on disk.
         next = get();
         if (parsed.enabled != previous.enabled) next.enabled = parsed.enabled;
+        if (parsed.independent != previous.independent) next.independent = parsed.independent;
         if (parsed.separation != previous.separation) next.separation = parsed.separation;
         if (parsed.convergence != previous.convergence) next.convergence = parsed.convergence;
         if (parsed.maxCrossed != previous.maxCrossed) next.maxCrossed = parsed.maxCrossed;
@@ -391,6 +399,7 @@ void init() {
         for (const char* id : options)
             if (live(id)) quiver_handle_option(sdk, id);
         packing = quiver_metric_declare(sdk, "output", QUIVER_TEXT, R"({"label":"Stereo output"})");
+        pairStatus = quiver_metric_declare(sdk, "eyes", QUIVER_TEXT, R"({"label":"Eye pair"})");
         scaling = quiver_metric_declare(sdk, "dlss", QUIVER_TEXT, R"({"label":"DLSS request"})");
         renderSettings = quiver_metric_declare(sdk, "graphics", QUIVER_TEXT, R"({"label":"Graphics hook"})");
 #ifdef LOCAL_DLSSNR
@@ -425,12 +434,56 @@ void poll() {
     ReleaseSRWLockExclusive(&pollLock);
 }
 
-void report(bool stereoActive) {
+static void reportFrame(const eyes::Frame* frame, bool packed, const char* pairIssue) {
     const Settings s = get();
-    // The SDK sends an update on each field change. Keep the configured
-    // order through mono so a layout change cannot briefly swap the eyes.
-    quiver_set_stereo_eye_order(sdk, s.swapEyes);
-    quiver_set_stereo_layout(sdk, stereoActive ? "hsbs" : "mono");
+    const bool wantsStereo = s.enabled && s.separation > 0;
+    const bool fgBlocksStereo = wantsStereo && !dlss::stereoCompatible();
+    const char* stereoBlocker = fgBlocksStereo ? "Disable DLSS frame generation" :
+        wantsStereo && graphics::fsrFrameGeneration() ? "Disable FSR frame generation" : pairIssue;
+
+    // Present can move between threads. A left-eye repeat still shows the
+    // last completed pair, including the eye order latched for that pair.
+    static SRWLOCK outputLock = SRWLOCK_INIT;
+    static bool complete, rightFirst;
+    static uint64_t pair;
+    AcquireSRWLockExclusive(&outputLock);
+    if (!packed || !frame || !frame->stereo || frame->eye > 1 || pairIssue) {
+        complete = false;
+    } else if (frame->eye == 1) {
+        complete = true;
+        pair = frame->pair;
+        rightFirst = frame->swap;
+    }
+    quiver_set_stereo_eye_order(sdk, complete ? rightFirst : s.swapEyes);
+    if (!packed && wantsStereo && stereoBlocker)
+        quiver_set_stereo_layout_reason(sdk, "mono", "stereo-blocked", stereoBlocker);
+    else
+        quiver_set_stereo_layout(sdk, packed ? "hsbs" : "mono");
+
+    if (quiver_connected(sdk)) {
+        const char* output = "Mono";
+        const char* status = "Off";
+        char pairText[64];
+        if (frame && complete) {
+            output = "Half SBS, cameras";
+            const char* history = !dlss::superResolutionActive() ? "" :
+                                  dlss::independentHistory() ? ", split DLSS history" : ", reset requested";
+            std::snprintf(pairText, sizeof pairText, "Pair %llu complete%s",
+                          static_cast<unsigned long long>(pair), history);
+            status = pairText;
+        } else if (frame) {
+            output = packed ? "Half SBS, flat" : "Mono";
+            status = !wantsStereo ? "Off" : stereoBlocker ? stereoBlocker : "Waiting for both cameras";
+        } else if (packed) {
+            output = stereo::hasDepth() ? "Half SBS, depth" : "Half SBS, flat";
+            status = "Legacy depth reprojection";
+        } else if (wantsStereo) {
+            status = stereoBlocker ? stereoBlocker : s.independent ? "Waiting for both cameras" : "Waiting for depth output";
+        }
+        quiver_text(sdk, packing, output);
+        quiver_text(sdk, pairStatus, status);
+    }
+    ReleaseSRWLockExclusive(&outputLock);
 
     // The SDK keeps the last value while connected. Format text at HUD
     // cadence, independent of swapchain refresh rate and generated frames.
@@ -438,12 +491,6 @@ void report(bool stereoActive) {
     auto now = GetTickCount64();
     if (now < nextUpdate || !quiver_connected(sdk)) return;
     nextUpdate = now + 100;
-    const bool wantsStereo = s.enabled && s.separation > 0;
-    const bool fgBlocksStereo = wantsStereo && !dlss::stereoCompatible();
-    const char* pending = fgBlocksStereo ? "Disable DLSS frame generation" :
-        graphics::fsrFrameGeneration() ? "Disable FSR frame generation" : "Waiting for stereo output";
-    quiver_text(sdk, packing, stereoActive ? (stereo::hasDepth() ? "Half SBS, depth" : "Half SBS, flat")
-                                           : (wantsStereo ? pending : "Mono"));
     quiver_text(sdk, renderSettings, graphics::available() ? "Render snapshot active" : "No render snapshot");
 #ifdef LOCAL_DLSSNR
     const char* issue = fg::presentationIssue();
@@ -492,7 +539,7 @@ void report(bool stereoActive) {
     if constexpr (jackson || latest) {
         unsigned limit = frameLimit();
         const char* blocker = jackson ? nullptr : fg::presentationIssue();
-        if (fgBlocksStereo) quiver_text(sdk, frameGeneration, pending);
+        if (fgBlocksStereo) quiver_text(sdk, frameGeneration, stereoBlocker);
         else if (wantsStereo) quiver_text(sdk, frameGeneration, "Off during stereo");
         else if (dlss::appliedScale() || (!jackson && s.requestedMode() >= 33))
             quiver_text(sdk, frameGeneration, "Off during custom scaling");
@@ -516,5 +563,13 @@ void report(bool stereoActive) {
         }
         quiver_gauge(sdk, presented, jackson ? dlss::presentationRatio() : fg::presentationRatio());
     }
+}
+
+void report(bool stereoActive) {
+    reportFrame(nullptr, stereoActive, nullptr);
+}
+
+void reportPair(const eyes::Frame& frame, bool packed, const char* issue) {
+    reportFrame(&frame, packed, issue);
 }
 }

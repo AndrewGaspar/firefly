@@ -29,7 +29,7 @@ inline bool requested(UINT64 serial) {
     if (!GetFileAttributesExW((dir + L"pair.capture").c_str(), GetFileExInfoStandard, &file) ||
         !CompareFileTime(&last, &file.ftLastWriteTime)) return false;
     last = file.ftLastWriteTime;
-    left = 5;
+    left = 9;
     return true;
 }
 struct Shot {

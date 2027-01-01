@@ -4,6 +4,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import tomllib
 
 
@@ -12,12 +13,14 @@ def main():
     parser.add_argument("package", type=Path, help="Directory containing both Quiver TOML files")
     parser.add_argument("snapshot", type=Path, help="sdk.json collected while the game was running")
     parser.add_argument("--layout", choices=("mono", "hsbs"))
-    parser.add_argument("--depth", action="store_true", help="Require recent depth in half-SBS mode")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--depth", action="store_true", help="Require recent legacy depth in half-SBS mode")
+    mode.add_argument("--cameras", action="store_true", help="Require a completed independent camera pair")
     parser.add_argument("--right-first", action=argparse.BooleanOptionalAction, default=None)
     args = parser.parse_args()
-    if args.depth and args.layout == "mono":
-        parser.error("--depth requires half-SBS")
-    layout = "hsbs" if args.depth else args.layout
+    if (args.depth or args.cameras) and args.layout == "mono":
+        parser.error("Stereo output checks require half-SBS")
+    layout = "hsbs" if args.depth or args.cameras else args.layout
 
     manifest = tomllib.loads((args.package / "quiver-mod.toml").read_text())
     schema = tomllib.loads((args.package / "quiver-options.toml").read_text())
@@ -52,12 +55,15 @@ def main():
         elif metric.get("value") is None:
             errors.append(f"Metric {key} has no value yet")
     output = metrics.get(f"{surface}.output", {}).get("value")
+    pair = metrics.get(f"{surface}.eyes", {}).get("value")
+    if args.cameras and (output != "Half SBS, cameras" or not re.match(r"Pair \d+ complete\b", str(pair))):
+        errors.append(f"Expected a completed camera pair, got {output!r} and {pair!r}")
     if args.depth and output != "Half SBS, depth":
         errors.append(f"Expected recent half-SBS depth, got {output!r}")
     if errors:
         raise SystemExit("\n".join(errors))
     print(f"{surface} {conn['version']} via {conn['sdk']}, {len(live)} live controls, "
-          f"{len(schema['metric'])} metrics, {output}")
+          f"{len(schema['metric'])} metrics, {output}" + (f", {pair}" if pair else ""))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
-// Half side-by-side depth reprojection. Read the centre frame once per eye.
-// Both views come from this frame, including during camera cuts.
+// Half side-by-side. In camera mode t0 and t2 are complete game renders,
+// including the original HUD on each. Depth mode uses a single centre view.
 Texture2D<float4> colour : register(t0);
 Texture2D<float> depth : register(t1);
 Texture2D<float4> scene : register(t2);
@@ -43,6 +43,10 @@ float4 ps(float4 position : SV_Position) : SV_Target {
     float2 uv = position.xy * invDisplay;
     int eye = uv.x < 0.5 ? 1 : -1;
     uv.x = frac(uv.x * 2);
+    [branch] if (useScene == 2) {
+        if (eye > 0) return colour.SampleLevel(linearClamp, uv, 0);
+        return scene.SampleLevel(linearClamp, uv, 0);
+    }
     [branch] if (halfSeparation != 0 && fresh.Load(0) == 1) {
         float2 center = uv;
         SamplePair pair = reproject(uv.x, int(uv.y * renderSize.y), halfSeparation < 0 ? -eye : eye);

@@ -1,5 +1,6 @@
 #include "stereo.h"
 #include "gpu_timer.h"
+#include "pairing.h"
 
 #include "log.h"
 #include "settings.h"
@@ -12,6 +13,10 @@
 #include <cstdint>
 #include <wrl/client.h>
 #include "hud.h"
+#ifdef QUIVER_PAIR_BURST
+#include "../research/pairs/burst.h"
+#include "../research/pairs/target.h"
+#endif
 #ifdef QUIVER_NATIVE_DEPTH
 #include "../research/depth/native.h"
 #endif
@@ -133,11 +138,20 @@ static_assert(sizeof(Projection) == 10 * sizeof(UINT));
 // Present. A CPU "captured" flag then skips a copy or consumes it too early.
 // A one-word marker travels on the queue with the depth copy. The shader
 // consumes it and Present clears it, even when several lists are in flight.
+bool traceEnabled() {
+    static const bool trace = [] {
+        wchar_t value[2]{};
+        return GetEnvironmentVariableW(L"QUIVER_LAB", nullptr, 0) &&
+               GetEnvironmentVariableW(L"QUIVER_PAIR_TRACE", value, 2) == 1 && value[0] == L'1';
+    }();
+    return trace;
+}
+
 bool buffer(ID3D12Device* device, Texture& resource, D3D12_HEAP_TYPE type,
-            D3D12_RESOURCE_STATES initial) {
+            D3D12_RESOURCE_STATES initial, UINT bytes = 24) {
     D3D12_RESOURCE_DESC d{};
     d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    d.Width = 8;
+    d.Width = bytes;
     d.Height = d.DepthOrArraySize = d.MipLevels = d.SampleDesc.Count = 1;
     d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     D3D12_HEAP_PROPERTIES heap{};
@@ -152,13 +166,15 @@ struct Marker {
 
     bool init(ID3D12Device* device) {
         if (flag) return true;
-        if (!buffer(device, words, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ))
+        // A fixed table of 16-bit values lets a worker record two halves
+        // of a frame number without writing to in-flight upload memory.
+        const UINT count = traceEnabled() ? 65536 : 2;
+        if (!buffer(device, words, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, count * 4))
             return false;
         D3D12_RANGE none{};
         void* data = nullptr;
         if (!ok(words->Map(0, &none, &data), "map marker words")) return false;
-        static_cast<UINT*>(data)[0] = 0;
-        static_cast<UINT*>(data)[1] = 1;
+        for (UINT i = 0; i < count; ++i) static_cast<UINT*>(data)[i] = i;
         words->Unmap(0, nullptr);
         return buffer(device, flag, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
     }
@@ -175,20 +191,37 @@ struct Frame {
     ComPtr<ID3D12GraphicsCommandList> list;
     ComPtr<ID3D12DescriptorHeap> views, rtv;
     ComPtr<ID3D12PipelineState> pipeline;
-    Texture colour, depth, scene, readback;
+    Texture colour, depth, scene, readback, firstEye, secondEye;
     UINT64 submitted{};
     bool sampled = false;
+    UINT64 traceSerial{};
+    UINT traceBuffer{};
+    eyes::Frame expected{};
     GpuTimer timer;
+#ifdef QUIVER_PAIR_BURST
+    burst::Shot shot;
+#endif
 
     // Diagnostics only. Recycle after the slot fence, never stall for a read.
     bool hadDepth(unsigned& hudFrames) {
         if (!sampled) return false;
         sampled = false;
-        D3D12_RANGE bytes{0, sizeof(UINT) * 2}, none{};
+        D3D12_RANGE bytes{0, sizeof(UINT) * 6}, none{};
         void* data = nullptr;
         if (!ok(readback->Map(0, &bytes, &data), "read depth flag")) return false;
         bool valid = *static_cast<UINT*>(data) == 1;
         hudFrames += unsigned(static_cast<UINT*>(data)[1] == 1);
+        if (traceEnabled() && expected.stereo) {
+            const auto* words = static_cast<UINT*>(data);
+            const UINT number = words[2] | (words[3] << 16);
+            const UINT eye = words[4] & 1;
+            const int sign = int((words[4] >> 1) & 3) - 1;
+            const bool seen = (words[4] & 8) != 0;
+            modLog("GPU eye serial=%llu frame=%llu expected=%u seen=%u evaluated=%u eye=%u sign=%d matched=%u acquired=%u written=%d",
+                   traceSerial, expected.number, expected.eye, unsigned(seen), number, eye,
+                   seen ? sign : 0, unsigned(seen && number == UINT(expected.number) && expected.eye == eye),
+                   traceBuffer, int(words[5]) - 1);
+        }
         readback->Unmap(0, &none);
         return valid;
     }
@@ -217,6 +250,7 @@ void captureScene(hud::List*, ID3D12Resource*, hud::Barriers, D3D12_RESOURCE_STA
 
 struct Renderer {
     static constexpr unsigned count = 4;
+    static_assert(count >= 3); // current render and both previous views
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12Fence> fence;
     ComPtr<ID3D12RootSignature> root;
@@ -240,6 +274,9 @@ struct Renderer {
     DXGI_FORMAT srv{};
     Projection projection{};
     bool recorded = false, active = false, sceneBound = false;
+    Pairing pairing;
+    unsigned cameraFrames{}, pairs{}, repeats{}, flats{}, held{};
+    bool trace = traceEnabled();
 
     Frame& frame() { return frames[serial % count]; }
 
@@ -321,12 +358,14 @@ struct Renderer {
     }
 
     bool render(IDXGISwapChain* chain, ID3D12CommandQueue* queue,
-                float separation, float convergence, bool swapEyes) {
+                float separation, float convergence, bool swapEyes,
+                const eyes::Frame* camera, bool mayHold, Presentation& result) {
         if (serial == 0) modLog("stereo: acquire first buffer");
         ComPtr<IDXGISwapChain3> sc;
         Texture back;
-        if (!ok(chain->QueryInterface(IID_PPV_ARGS(&sc)), "get IDXGISwapChain3") ||
-            !ok(sc->GetBuffer(sc->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back)), "get buffer"))
+        if (!ok(chain->QueryInterface(IID_PPV_ARGS(&sc)), "get IDXGISwapChain3")) return false;
+        const auto bufferIndex = sc->GetCurrentBackBufferIndex();
+        if (!ok(sc->GetBuffer(bufferIndex, IID_PPV_ARGS(&back)), "get buffer"))
             return false;
 
         auto d = back->GetDesc();
@@ -341,8 +380,34 @@ struct Renderer {
 
         if (serial == 0) modLog("stereo: prepared, creating views");
         bool hadDepth = f.hadDepth(hudFrames);
+        Output output{};
+        f.firstEye.Reset();
+        f.secondEye.Reset();
+        if (camera) {
+            output = pairing.next(*camera);
+            if (output.action != Action::flat) {
+                // Frame n always contains a full-resolution, pre-pack copy
+                // of game render n. Repeating the preceding pair reads
+                // n-2 and n-1. These references survive until this slot's
+                // fence, even if a resize replaces an earlier slot.
+                unsigned back = unsigned(output.action == Action::repeat);
+                f.firstEye = frames[(serial + count - back - 1) % count].colour;
+                f.secondEye = frames[(serial + count - back) % count].colour;
+                auto compatible = [&](const Texture& eye) {
+                    if (!eye) return false;
+                    auto s = eye->GetDesc();
+                    return s.Width == d.Width && s.Height == d.Height && s.Format == d.Format;
+                };
+                if (!compatible(f.firstEye) || !compatible(f.secondEye)) {
+                    pairing.clear();
+                    output = {};
+                } else if (output.swap) f.firstEye.Swap(f.secondEye);
+            }
+        }
+        const bool paired = output.action != Action::flat;
+        const bool hold = mayHold && output.action == Action::repeat;
         auto cpu = f.views->GetCPUDescriptorHandleForHeapStart();
-        view(device.Get(), f.colour.Get(), d.Format, cpu);
+        view(device.Get(), paired ? f.firstEye.Get() : f.colour.Get(), d.Format, cpu);
         cpu.ptr += device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         view(device.Get(), active ? depth.Get() : nullptr,
              active ? srv : DXGI_FORMAT_R32_FLOAT, cpu);
@@ -354,7 +419,7 @@ struct Renderer {
         if (!useScene) hud::disable();
         f.scene = scene;
         cpu.ptr += device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        view(device.Get(), useScene ? f.scene.Get() : nullptr, d.Format, cpu);
+        view(device.Get(), paired ? f.secondEye.Get() : useScene ? f.scene.Get() : nullptr, d.Format, cpu);
         auto rtv = f.rtv->GetCPUDescriptorHandleForHeapStart();
         device->CreateRenderTargetView(back.Get(), nullptr, rtv);
 
@@ -366,11 +431,16 @@ struct Renderer {
         constants.halfCrossed = 0.5f * options.maxCrossed;
         // The first frame after enabling or resizing only arms capture.
         // Ignore any marker left by a previously recorded game list.
-        constants.useScene = UINT(useScene && sceneBound);
+        constants.useScene = paired ? 2 : UINT(useScene && sceneBound);
         sceneBound = false;
         auto list = f.list.Get();
+#ifdef QUIVER_PAIR_BURST
+        if (trace && camera)
+            target_trace::label(list, sc.Get(), back.Get(), marker.words.Get(), marker.flag.Get());
+#endif
 #ifdef QUIVER_NATIVE_DEPTH
-        native_depth::arm(list, w, h, options, sdr.load(std::memory_order_relaxed));
+        if (camera) native_depth::disable();
+        else native_depth::arm(list, w, h, options, sdr.load(std::memory_order_relaxed));
 #endif
         if (timing) {
             if (!f.timer.init(device.Get(), queue)) {
@@ -394,8 +464,15 @@ struct Renderer {
 #endif
         transition(list, back.Get(), display, source);
         copy(list, f.colour.Get(), back.Get());
-        transition(list, back.Get(), source, target);
-        transition(list, f.colour.Get(), dest, read);
+        transition(list, back.Get(), source, hold ? display : target);
+        auto colours = [&](D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+            if (hold) return;
+            if (paired) {
+                transition(list, f.firstEye.Get(), before, after);
+                transition(list, f.secondEye.Get(), before, after);
+            } else transition(list, f.colour.Get(), before, after);
+        };
+        colours(dest, read);
         if (active) transition(list, depth.Get(), dest, read);
         if (useScene) transition(list, f.scene.Get(), dest, read);
         auto markerRead = read | source;
@@ -405,7 +482,7 @@ struct Renderer {
         D3D12_RECT rect{0, 0, LONG(w), LONG(h)};
         list->RSSetViewports(1, &viewport);
         list->RSSetScissorRects(1, &rect);
-        list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+        if (!hold) list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
         list->SetGraphicsRootSignature(root.Get());
         ID3D12DescriptorHeap* heaps[]{f.views.Get()};
         list->SetDescriptorHeaps(1, heaps);
@@ -413,24 +490,57 @@ struct Renderer {
         list->SetGraphicsRoot32BitConstants(1, 10, &constants, 0);
         list->SetGraphicsRootShaderResourceView(2, marker.flag->GetGPUVirtualAddress());
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        list->DrawInstanced(3, 1, 0, 0);
+        if (!hold) list->DrawInstanced(3, 1, 0, 0);
 
-        list->CopyBufferRegion(f.readback.Get(), 0, marker.flag.Get(), 0, 8);
+        list->CopyBufferRegion(f.readback.Get(), 0, marker.flag.Get(), 0, trace ? 24 : 8);
         transition(list, marker.flag.Get(), markerRead, dest);
         marker.write(list, false);
         marker.write(list, false, 4);
+        if (trace) marker.write(list, false, 16);
+        if (trace) marker.write(list, false, 20);
         if (active) transition(list, depth.Get(), read, dest);
         if (useScene) transition(list, f.scene.Get(), read, dest);
-        transition(list, f.colour.Get(), read, dest);
-        transition(list, back.Get(), target, display);
+        colours(read, dest);
+        if (!hold) {
+#ifdef QUIVER_PAIR_BURST
+            if (camera && burst::requested(serial)) {
+                transition(list, back.Get(), target, source);
+                f.shot.record(device.Get(), list, back.Get(), serial);
+                transition(list, back.Get(), source, display);
+            } else
+#endif
+                transition(list, back.Get(), target, display);
+        }
         if (timing) f.timer.stop(list);
         if (serial == 0) modLog("stereo: closing and submitting command list");
         if (!ok(list->Close(), "close command list")) return false;
         ID3D12CommandList* lists[]{list};
         queue->ExecuteCommandLists(1, lists);
         f.sampled = true;
+        f.expected = camera ? *camera : eyes::Frame{};
+        f.traceSerial = serial;
+        f.traceBuffer = bufferIndex;
         sceneBound = useScene;
-        latestDepth.store(hadDepth, std::memory_order_relaxed);
+        latestDepth.store(!camera && hadDepth, std::memory_order_relaxed);
+        if (camera) {
+            result.paired = paired;
+            result.held = hold;
+            ++cameraFrames;
+            pairs += output.action == Action::pair;
+            repeats += output.action == Action::repeat;
+            flats += output.action == Action::flat;
+            held += hold;
+            if (trace || cameraFrames <= 12 || (paired && pairs <= 6) || cameraFrames % 600 == 0)
+                modLog("stereo: camera serial=%llu frame=%llu pair=%llu eye=%u reset=%u action=%s left=%llu right=%llu swap=%u held=%u requested=%u",
+                       serial, camera->number, camera->pair, camera->eye, unsigned(camera->reset),
+                       output.action == Action::pair ? "pair" : paired ? "repeat" : "flat",
+                       output.left, output.right, unsigned(output.swap), unsigned(hold), unsigned(camera->swap));
+            if (cameraFrames % 600 == 0) {
+                modLog("stereo: camera frames=600 pairs=%u repeats=%u flat=%u held=%u",
+                       pairs, repeats, flats, held);
+                pairs = repeats = flats = held = 0;
+            }
+        }
         depthFrames += unsigned(hadDepth);
         if (serial == 0 || (serial + 1) % 600 == 0) {
             modLog("stereo: HSBS %ux%u format=%u frame=%llu depth=%u depthFrames=%u recordings=%u overlaps=%u sep=%.4f convergence=%.3f swap=%u",
@@ -492,6 +602,20 @@ void colorSpace(DXGI_COLOR_SPACE_TYPE value) {
     sdr.store(value == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, std::memory_order_relaxed);
 }
 
+void tag(ID3D12GraphicsCommandList* list, const eyes::Frame& frame, int sign) {
+    if (!traceEnabled() || !frame.stereo || !list ||
+        list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
+    Guard guard;
+    auto& r = renderer();
+    if (!r.ready(list)) return;
+    auto write = [&](UINT offset, UINT value) {
+        list->CopyBufferRegion(r.marker.flag.Get(), offset, r.marker.words.Get(), (value & 65535u) * 4, 4);
+    };
+    write(8, UINT(frame.number));
+    write(12, UINT(frame.number >> 16));
+    write(16, 8 | (UINT(sign + 1) << 1) | frame.eye);
+}
+
 void capture(ID3D12GraphicsCommandList* list, ID3D12Resource* depth,
              D3D12_RESOURCE_STATES state, UINT width, UINT height,
              bool inverted, float nearZ, float farZ) {
@@ -541,34 +665,43 @@ void capture(ID3D12GraphicsCommandList* list, ID3D12Resource* depth,
     first = false;
 }
 
-bool present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float separation,
-             float convergence, bool swapEyes) {
-    if (!chain || !queue || queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return false;
+Presentation present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float separation,
+                     float convergence, bool swapEyes, const eyes::Frame* camera, bool mayHold) {
+    if (!chain || !queue || queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return {};
     Guard guard;
     auto& r = renderer();
     Frame& f = r.frame();
-    if (!(separation > 0)) {
+    if (!camera || !(separation > 0)) r.pairing.clear();
+    if (camera || !(separation > 0)) {
         hud::disable();
 #ifdef QUIVER_NATIVE_DEPTH
         native_depth::disable();
 #endif
         latestDepth.store(false, std::memory_order_relaxed);
         r.active = r.sceneBound = false;
-        if (!r.recorded) return false;
+        if (!(separation > 0) && !r.recorded) return {};
     }
     if (r.serial == 0) modLog("stereo: first Present chain=%p queue=%p", chain, queue);
-    if (!r.ready(queue) || !r.complete(f.submitted)) return false;
+    if (!r.ready(queue) || !r.complete(f.submitted)) {
+        r.pairing.clear();
+        return {};
+    }
     f.depth = r.depth; // Keep the shared surface alive through its last use.
-    bool packed = separation > 0 && r.render(chain, queue, std::min(0.1f, separation),
-                                               convergence, swapEyes);
+#ifdef QUIVER_PAIR_BURST
+    f.shot.save();
+#endif
+    Presentation result{};
+    result.packed = separation > 0 && r.render(chain, queue, std::min(0.1f, separation),
+                                               convergence, swapEyes, camera, mayHold, result);
+    if (!result.packed) r.pairing.clear();
     // Even a toggle to mono can leave a depth copy outstanding on the game
     // list. Retire it with the same fence as a successful composition.
-    if (packed || r.recorded) {
+    if (result.packed || r.recorded) {
         r.recorded = false;
         f.submitted = ++r.serial;
         r.failed = !ok(queue->Signal(r.fence.Get(), f.submitted), "signal fence");
     }
-    return packed;
+    return result;
 }
 
 bool hasDepth() {
@@ -583,6 +716,7 @@ void resize() {
     hud::disable();
     latestDepth.store(false, std::memory_order_relaxed);
     auto& r = renderer();
+    r.pairing.clear();
     r.active = r.sceneBound = false;
     if (!r.complete(r.serial)) modLog("stereo: resize fence timed out");
 }

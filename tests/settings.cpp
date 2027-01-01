@@ -23,6 +23,7 @@ bool supportsCustomScale(int percent) { return percent != 98; }
 int scale;
 int appliedScale() { return scale; }
 bool superResolutionActive() { return false; }
+bool independentHistory() { return false; }
 bool appliedDlaa() { return false; }
 int appliedMode() { return 0; }
 int appliedModel() { return 0; }
@@ -124,13 +125,14 @@ int main() {
     settings::init();
     settings::init();
     auto initial = settings::get();
-    assert(!initial.enabled && !initial.swapEyes && !initial.dlaa && !initial.mfg && !initial.model);
+    assert(!initial.enabled && initial.independent && !initial.swapEyes && !initial.dlaa && !initial.mfg && !initial.model);
     assert(initial.separation == 0.02f && initial.convergence == 3.f);
     assert(ConnectNamedPipe(pipeHandle, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED);
     assert(receive().find("\"mod\":\"" MOD_ID "\"") != std::string::npos);
     send(R"({"t":"welcome","proto":3,"caps":["options","metrics"],"values":{}})");
     auto ids = receive();
     assert(ids.find("stereo.enabled") != std::string::npos);
+    assert(ids.find("stereo.method") != std::string::npos);
     assert((ids.find("dlss.dlaa") != std::string::npos) == (jackson || latest));
     assert(ids.find("dlss.scale") != std::string::npos);
     assert((ids.find("dlss.model") != std::string::npos) == (jackson || latest));
@@ -146,8 +148,9 @@ int main() {
         pos += label.size();
         assert(metrics.find('"', pos) - pos <= 24);
     }
-    assert(count == (jackson || latest ? 5u : 3u) + neural);
+    assert(count == (jackson || latest ? 6u : 4u) + neural);
     assert(metrics.find(MOD_ID ".output") != std::string::npos);
+    assert(metrics.find(MOD_ID ".eyes") != std::string::npos);
     assert(metrics.find(MOD_ID ".graphics") != std::string::npos);
     assert((metrics.find(MOD_ID ".generation") != std::string::npos) == (jackson || latest));
 
@@ -155,6 +158,10 @@ int main() {
     auto ack = receive();
     assert(ack.find("\"rejected\":{\"stereo.convergence\"") != std::string::npos);
     assert(settings::get().enabled && settings::get().swapEyes && settings::get().convergence == 3.f);
+    send(R"({"t":"set","seq":40,"values":{"stereo.method":{"text":"auto"}}})");
+    assert(receive().find("rejected") != std::string::npos && settings::get().independent);
+    send(R"({"t":"set","seq":41,"values":{"stereo.method":{"text":"depth"}}})");
+    assert(receive().find("rejected") == std::string::npos && !settings::get().independent);
     settings::report(true);
     auto layout = receive();
     assert(layout.find("hsbs") != std::string::npos && layout.find("\"right_first\":true") != std::string::npos);
@@ -287,6 +294,7 @@ int main() {
     rewrite("[stereo]\r\nenabled = 0\r\nseparation=0.04 ; larger\r\n[dlss]\r\ndlaa=1\r\n");
     auto s = settings::get();
     assert(s.enabled && s.swapEyes && s.separation == 0.04f && !s.dlaa);
+    assert(!s.independent);
     assert(s.model == (jackson && latest ? 13 : 0) && s.mfg == (jackson ? 3 : 0));
     rewrite("[stereo]\nseparation=0.06\nconvergence=-99\n");
     assert(settings::get().separation == 0.04f && settings::get().convergence == 3.f);
@@ -299,9 +307,15 @@ int main() {
     rewrite("[graphics]\ndepth_of_field=-1\n");
     assert(settings::get().render == graphics::followGame);
 
+    rewrite("[stereo]\nmethod=depth\n");
+    rewrite("[stereo]\nmethod=cameras\n");
+    assert(settings::get().independent);
+    rewrite("[stereo]\nmethod=invalid\n");
+    assert(settings::get().independent);
+    rewrite("[stereo]\nmethod=depth\n");
+    assert(!settings::get().independent);
     settings::report(true);
     assert(receive().find("hsbs") != std::string::npos);
-    send("{\"t\":\"metrics_ok\",\"ids\":{\"" MOD_ID ".output\":1}}");
-    assert(receive().find("Half SBS, flat") != std::string::npos);
+    checkPairs(MOD_ID, settings::reportPair, settings::report);
     std::puts(latest ? MOD_ID " latest settings passed" : MOD_ID " stock settings passed");
 }

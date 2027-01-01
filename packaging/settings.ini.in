@@ -1,5 +1,6 @@
 [stereo]
 enabled=0
+method=cameras
 separation=0.02
 convergence=3
 max_crossed=0.02

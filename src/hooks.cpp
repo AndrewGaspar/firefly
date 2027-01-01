@@ -22,6 +22,7 @@
 #include "log.h"
 #include "settings.h"
 #include "stereo.h"
+#include "eyes.h"
 #ifdef QUIVER_DEPTH_PROBE
 #include "../research/depth/probe.h"
 #endif
@@ -54,7 +55,9 @@ struct Camera {
     unsigned char inverted, motion, motion3D, reset, flags[4];
 };
 struct Resource2 { Header header; Resource value; };
-struct Constants2 { Header header; Camera value; };
+// Include the tail fields when forwarding a reset through a local copy.
+struct Constants1 { Camera value; const void* extension; };
+struct Constants2 { Header header; Camera value; float minRelativeLinearDepth; };
 struct Viewport { Header header; UINT id; };
 struct Tag {
     Header header;
@@ -65,6 +68,7 @@ struct Tag {
 static_assert(sizeof(Header) == 32 && sizeof(Tag) == 64);
 static_assert(offsetof(Resource, native) == 8 && offsetof(Resource, state) == 32);
 static_assert(offsetof(Camera, nearZ) == 392 && offsetof(Camera, inverted) == 412 && sizeof(Camera) == 420);
+static_assert(offsetof(Camera, reset) == 415 && sizeof(Constants1) == 432 && sizeof(Constants2) == 456);
 
 constexpr UINT dlssFeature = 0, depthTag = 0;
 constexpr GUID tagType{0x4c6a5aad,0xb445,0x496c,{0x87,0xff,0x1a,0xf3,0x84,0x5b,0xe6,0x53}};
@@ -82,6 +86,9 @@ struct Projection {
     float nearZ{}, farZ{};
     bool inverted{};
     UINT viewport{};
+    int sign{};
+    eyes::Frame camera{};
+    uintptr_t token{};
 };
 
 // These games use a single scene viewport. Refuse mismatches if another
@@ -89,10 +96,21 @@ struct Projection {
 std::mutex frameLock;
 Depth pending;
 Projection projection;
+Projection history[16];
+unsigned nextCamera{};
 std::atomic<ID3D12CommandList*> firstList;
 bool labRun() {
     static const bool lab = GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", nullptr, 0) != 0;
     return lab;
+}
+
+bool pairTrace() {
+    static const bool trace = [] {
+        wchar_t value[2]{};
+        return labRun() && GetEnvironmentVariableW(L"QUIVER_PAIR_TRACE", value, 2) == 1 &&
+               value[0] == L'1';
+    }();
+    return trace;
 }
 
 void traceTag(UINT type, const Resource* resource, Extent extent, UINT viewport, int lifetime, const char* site) {
@@ -105,9 +123,17 @@ void traceTag(UINT type, const Resource* resource, Extent extent, UINT viewport,
            d.Width, d.Height, extent.width, extent.height);
 }
 
-void setCamera(const Camera* camera, UINT viewport) {
+void setCamera(const Camera* camera, UINT viewport, const eyes::Frame& frame, uintptr_t token) {
     if (!camera) return;
     std::lock_guard guard(frameLock);
+    if (frame.stereo && !viewport && labRun()) {
+        static unsigned samples;
+        if (pairTrace() || ++samples <= 12 || samples % 300 == 0)
+            modLog("SL eye frame=%llu pair=%llu eye=%u position=%g,%g,%g proj=%g,%g jitter=%g,%g reset=%u",
+                   frame.number, frame.pair, frame.eye, camera->basis[0][0], camera->basis[0][1],
+                   camera->basis[0][2], camera->transforms[0][8], camera->transforms[0][9],
+                   camera->jitter[0], camera->jitter[1], unsigned(camera->reset));
+    }
     static bool logged;
     if (!logged) {
         modLog("SL camera viewport=%u near=%g far=%g inverted=%u fov=%g aspect=%g projection[10,11,14]=%g,%g,%g",
@@ -116,7 +142,21 @@ void setCamera(const Camera* camera, UINT viewport) {
                camera->transforms[0][14]);
         logged = true;
     }
-    projection = {camera->nearZ, camera->farZ, camera->inverted == 1, viewport};
+    const float shift = camera->transforms[0][8];
+    projection = {camera->nearZ, camera->farZ, camera->inverted == 1, viewport,
+                  int(shift > 0) - int(shift < 0), frame, token};
+    history[nextCamera++ % std::size(history)] = projection;
+}
+
+// SL can evaluate an earlier camera after the next engine frame starts.
+// Preserve the same immutable eye identity for constants, NGX and GPU tags.
+Projection evaluated(uintptr_t token, UINT viewport) {
+    std::lock_guard guard(frameLock);
+    for (unsigned i = 0; i < std::size(history) && i < nextCamera; ++i) {
+        const auto& p = history[(nextCamera - i - 1) % std::size(history)];
+        if (p.token == token && p.viewport == viewport) return p;
+    }
+    return projection;
 }
 
 Depth depthOf(const Resource* r, Extent e, UINT viewport) {
@@ -141,7 +181,8 @@ bool wantsStereo(const settings::Settings& s) {
     return s.enabled && s.separation > 0 && !graphics::fsrFrameGeneration() && dlss::stereoCompatible();
 }
 
-void capture(ID3D12GraphicsCommandList* list, UINT viewport, const Depth* local = nullptr) {
+void capture(ID3D12GraphicsCommandList* list, UINT viewport, const Depth* local,
+             const Projection* evaluation) {
     Depth d;
     Projection p;
     ComPtr<ID3D12Resource> keepAlive;
@@ -150,7 +191,7 @@ void capture(ID3D12GraphicsCommandList* list, UINT viewport, const Depth* local 
         d = local ? *local : pending;
         keepAlive.Attach(pending.texture);
         pending = {};
-        p = projection;
+        p = evaluation ? *evaluation : projection;
     }
     static std::atomic<unsigned> probes;
     if (probes.fetch_add(1, std::memory_order_relaxed) < 3) {
@@ -169,15 +210,18 @@ void capture(ID3D12GraphicsCommandList* list, UINT viewport, const Depth* local 
             modLog("DLSS evaluated depth=%ux%u mode=%d scale=%d", d.extent.width, d.extent.height,
                    dlss::appliedMode(), dlss::appliedScale());
     }
-    if (!list || !d.texture || d.viewport != viewport || p.viewport != viewport ||
-        !wantsStereo(settings::get())) return;
+    const auto options = settings::get();
+    if (options.independent && evaluation && pairTrace() && viewport == 0)
+        stereo::tag(list, p.camera, p.sign);
+    if (options.independent || !list || !d.texture || d.viewport != viewport || p.viewport != viewport ||
+        !wantsStereo(options)) return;
     stereo::capture(list, d.texture, D3D12_RESOURCE_STATES(d.state),
                     d.extent.width, d.extent.height, p.inverted, p.nearZ, p.farZ);
 }
 
 // SL 1.4.7
 bool (*originalTag1)(const Resource*, UINT, UINT, const Extent*);
-bool (*originalCamera1)(const Camera*, UINT, UINT);
+bool (*originalCamera1)(const Constants1*, UINT, UINT);
 bool (*originalEval1)(ID3D12GraphicsCommandList*, UINT, UINT, UINT);
 
 bool tag1(const Resource* resource, UINT type, UINT viewport, const Extent* extent) {
@@ -190,15 +234,27 @@ bool tag1(const Resource* resource, UINT type, UINT viewport, const Extent* exte
     }
     return ok;
 }
-bool camera1(const Camera* camera, UINT frame, UINT viewport) {
-    setCamera(camera, viewport);
-    if (camera) fg::camera(camera, viewport);
+bool camera1(const Constants1* camera, UINT frame, UINT viewport) {
+    const auto eye = eyes::render();
+    if (pairTrace()) modLog("SL legacy camera token=%u render=%llu", frame, eye.number);
+    Constants1 local;
+    if (camera && !viewport && dlss::resetHistory(camera->value.reset == 1, eye)) {
+        local = *camera;
+        local.value.reset = 1;
+        camera = &local;
+    }
+    if (camera) {
+        setCamera(&camera->value, viewport, eye, frame);
+        fg::camera(&camera->value, viewport);
+    }
     return originalCamera1(camera, frame, viewport);
 }
 bool eval1(ID3D12GraphicsCommandList* list, UINT feature, UINT frame, UINT viewport) {
     if (feature == dlssFeature) {
-        dlss::beforeEvaluate();
-        capture(list, viewport);
+        const auto p = evaluated(frame, viewport);
+        if (pairTrace()) modLog("SL legacy eval token=%u render=%llu", frame, p.camera.number);
+        dlss::beforeEvaluate(p.camera);
+        capture(list, viewport, nullptr, &p);
         fg::capture(list, viewport);
     }
     return originalEval1(list, feature, frame, viewport);
@@ -222,7 +278,7 @@ int tag2(const Viewport* view, const Tag* tags, UINT count, ID3D12GraphicsComman
             if (t.resource) traceTag(t.type, &t.resource->value, t.extent, view->id, t.lifetime, "global");
             if (t.type != depthTag) continue;
             Depth d = depthOf(t, view->id);
-            if (t.lifetime == 0) capture(list, view->id, &d);
+            if (t.lifetime == 0) capture(list, view->id, &d, nullptr);
             else setDepth(d);
         }
     }
@@ -231,8 +287,15 @@ int tag2(const Viewport* view, const Tag* tags, UINT count, ID3D12GraphicsComman
     return result;
 }
 int camera2(const Constants2* camera, const void* frame, const Viewport* view) {
+    const auto eye = eyes::render();
+    Constants2 local;
+    if (camera && view && !view->id && dlss::resetHistory(camera->value.reset == 1, eye)) {
+        local = *camera;
+        local.value.reset = 1;
+        camera = &local;
+    }
     if (camera && view) {
-        setCamera(&camera->value, view->id);
+        setCamera(&camera->value, view->id, eye, reinterpret_cast<uintptr_t>(frame));
         fg::camera(&camera->value, view->id, true);
     }
     return originalCamera2(camera, frame, view);
@@ -240,7 +303,6 @@ int camera2(const Constants2* camera, const void* frame, const Viewport* view) {
 int eval2(UINT feature, const void* frame, const Header** inputs, UINT count,
           ID3D12GraphicsCommandList* list) {
     if (feature == dlssFeature) {
-        dlss::beforeEvaluate();
         const Tag* local = nullptr;
         const Tag* motion = nullptr;
         UINT viewport = 0;
@@ -257,7 +319,9 @@ int eval2(UINT feature, const void* frame, const Header** inputs, UINT count,
             }
         }
         Depth d = local ? depthOf(*local, viewport) : Depth{};
-        capture(list, viewport, local ? &d : nullptr);
+        const auto p = evaluated(reinterpret_cast<uintptr_t>(frame), viewport);
+        dlss::beforeEvaluate(p.camera);
+        capture(list, viewport, local ? &d : nullptr, &p);
         // Both tags must be supplied on this evaluation. Do not mix in
         // earlier global resources or guides from another viewport.
         if (local && motion) {
@@ -372,30 +436,52 @@ HRESULT STDMETHODCALLTYPE getBuffer(IDXGISwapChain* chain, UINT i, REFIID iid, v
     return hr;
 }
 
-void beforePresent(IDXGISwapChain* chain, UINT interval, UINT flags, fg::Present real) {
-    if (flags & DXGI_PRESENT_TEST) return;
+bool beforePresent(IDXGISwapChain* chain, UINT interval, UINT flags, fg::Present real) {
+    if (flags & DXGI_PRESENT_TEST) return false;
     static std::atomic<bool> entered;
     const bool first = !entered.load(std::memory_order_relaxed) && !entered.exchange(true);
     if (first) modLog("First present on %p, interval=%u flags=%#x", chain, interval, flags);
     auto queue = presentingQueue(chain);
-    if (!queue) return;
+    if (!queue) return false;
     settings::poll();
     dlss::beforePresent();
     auto s = settings::get();
     const bool expectsProxy = firefly && flip::requested();
     const bool virtualized = expectsProxy && flip::blit(chain, queue.Get());
     const bool packed = wantsStereo(s);
-    settings::report(stereo::present(chain, queue.Get(), packed ? s.separation : 0.0f,
-                                     s.convergence, s.swapEyes));
+    const auto frame = eyes::present();
+    // Part I advances the game's logical buffer even for a held left
+    // eye. Never skip a flip while the game renders to physical buffers.
+    const bool mayHold = virtualized && real && !(flags & ~DXGI_PRESENT_ALLOW_TEARING);
+    const auto result = stereo::present(chain, queue.Get(), packed ? s.separation : 0.0f,
+                                         s.convergence, s.swapEyes,
+                                         packed && s.independent ? &frame : nullptr, mayHold);
+    if (s.enabled && s.independent && s.separation > 0) {
+        const char* issue = nullptr;
+        if (!packed) issue = "Disable frame generation";
+        else if (!result.packed) issue = "Stereo compositor unavailable";
+        else if (!result.paired) {
+            issue = eyes::issue();
+            if (!issue) issue = "Waiting for matching eyes";
+        }
+        settings::reportPair(frame, result.packed, issue);
+    } else settings::report(result.packed);
     // Drain outstanding captures, but never rotate a partially virtualized
     // swap chain or write interpolated output over a stereo pair.
     const bool suppressGeneration = packed || (expectsProxy && !virtualized);
     fg::present(chain, queue.Get(), interval, flags, suppressGeneration ? nullptr : real, virtualized);
+    return result.held;
 }
 
 void beforeResize(IDXGISwapChain* chain) {
     if (!presentingQueue(chain)) return;
     setDepth({});
+    eyes::reset();
+    {
+        std::lock_guard guard(frameLock);
+        projection = {};
+        nextCamera = 0;
+    }
     fg::resize();
     if (firefly && flip::requested()) flip::resize(chain);
     stereo::resize();
@@ -420,8 +506,8 @@ HRESULT STDMETHODCALLTYPE colorSpace(IDXGISwapChain3* chain, DXGI_COLOR_SPACE_TY
 HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT flags) {
     if (inPresent) return originalPresent(chain, interval, flags);
     inPresent = true;
-    beforePresent(chain, interval, flags, originalPresent);
-    auto hr = originalPresent(chain, interval, flags);
+    const bool held = beforePresent(chain, interval, flags, originalPresent);
+    auto hr = held ? S_OK : originalPresent(chain, interval, flags);
     if (firefly && flip::requested() && !(flags & DXGI_PRESENT_TEST)) flip::advance(chain, hr);
     inPresent = false;
     return hr;
@@ -521,6 +607,7 @@ void initialize() {
         modLog(MOD_ID ": dxgi loaded, redirected %u imports", imported);
         graphics::init();
         settings::init();
+        eyes::init();
         comfort::init();
         audio::init();
     });

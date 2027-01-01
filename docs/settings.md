@@ -11,6 +11,30 @@ quiver mods steam:1888930 options set firefly graphics.film_grain=-1 graphics.mo
 
 For Part II, substitute `steam:2531310`, `jackson` and `"Jackson Stereo"`. Omit `--live-only` to save the change.
 
+## Stereo method
+
+In builds with a **Stereo method** selector, turn off in-game frame generation and enable **Half side-by-side 3D**. Stereo starts disabled in a new profile. **Independent cameras** is the default method, including when an older profile has no method saved. It renders each eye separately and needs two scene renders per pair. Check **Stereo output** and **Eye pair** in Quiver for a completed camera pair. An unavailable camera stays flat or mono and shows the reason. The mod never switches to depth reprojection automatically.
+
+Start with **Eye separation** at 0.020 and **Convergence distance** at 3. Objects three game units away then appear on the screen plane. Distant objects differ in horizontal position by 2% of one eye's width. Lower separation if nearby objects are uncomfortable, or set it to zero for mono. **Swap eyes** places the right eye on the left half of the display. With independent cameras, a new eye order takes effect on a complete pair.
+
+To compare the methods during play, run one command at a time. **Legacy depth reprojection** generates both views from a single image and its depth buffer. **Near depth limit** and **Keep HUD at screen depth** apply only to this method.
+
+```sh
+quiver mods steam:1888930 options set firefly stereo.enabled=true stereo.method=cameras --profile "Firefly Stereo" --live-only
+quiver mods steam:1888930 options set firefly stereo.method=depth --profile "Firefly Stereo" --live-only
+```
+
+### Return to version 0.3.0
+
+To keep the current build and use its old stereo path, select **Legacy depth reprojection**. For a full rollback, exit the game and select an existing profile pinned to `0.3.0`. If you need to create one, [check the installed versions](install.md) for the label `0.3.0` first. Run the corresponding command once for your game. These examples use a single mod and share your in-game settings and saves.
+
+```sh
+quiver profiles steam:1888930 create "Firefly 0.3.0" --from "Firefly Stereo" --shared-settings --mods firefly@0.3.0
+quiver profiles steam:2531310 create "Jackson 0.3.0" --from "Jackson Stereo" --shared-settings --mods jackson@0.3.0
+```
+
+[Select the copied profile in Steam](install.md#select-the-profile) and relaunch. Version 0.3.0 uses depth reprojection. Quiver keeps a custom render percentage saved in Options dormant on this version. Choose a named DLSS mode in the copy if needed. Select the original profile again to return to the camera build.
+
 ## Quiver Tweaks and DLSS
 
 Quiver can route its standard Tweaks controls to the active mod. In a compatible profile, **Tweaks** and **Options** use the same controls during play. Quiver omits the matching driver override for that profile. A setting you chose explicitly in **Options** takes priority over Tweaks. Reset the option to let Tweaks control it again.
@@ -84,7 +108,8 @@ An accepted change can still depend on a game setting or a frame with valid dept
 
 | Metric | Meaning |
 | --- | --- |
-| `output` | **Half SBS, depth** indicates recent valid depth. **Half SBS, flat** keeps the display in 3D mode with a flat image. Depth detection lags by a few frames. **Waiting for stereo output** means the requested packing hasn't started. |
+| `output` | **Half SBS, cameras** shows a complete camera pair. **Half SBS, depth** indicates recent valid depth for legacy reprojection. **Half SBS, flat** keeps the display in 3D mode with a flat image. **Mono** means the display is receiving a single view. |
+| `eyes` | Shows the last complete pair number or the reason a pair is unavailable. A pair can repeat while the next left eye renders. **Split DLSS history** means the eyes use separate histories. **Reset requested** means the mod asked DLSS to discard history. |
 | `graphics` | **Render snapshot active** means the mod has seen a compatible render settings copy. |
 | `dlss` | Reports the DLSS or DLAA request and preset hint submitted to the runtime. **Waiting for DLSS** means the game hasn't evaluated DLSS recently. Driver overrides may change the final model. |
 | `generation` | Reports the frame generation request and the runtime limit. Quiver rejects live requests above the supported limit. Stereo pauses generation until you return to mono. |
