@@ -20,10 +20,12 @@ constexpr GUID nameKey{0x4cca5fd8,0x921f,0x42c8,{0x85,0x66,0x70,0xca,0xf2,0xa9,0
 struct Image {
     ID3D12Resource* buffer{};
     UINT64 bytes{};
+    uintptr_t source{};
     std::atomic_bool claimed{}, recorded{};
     void capture(List* list, const D3D12_RESOURCE_TRANSITION_BARRIER& transition,
                  const D3D12_RESOURCE_DESC& d) {
         if (claimed.exchange(true)) return;
+        source = reinterpret_cast<uintptr_t>(transition.pResource);
         Microsoft::WRL::ComPtr<ID3D12Device> device;
         if (FAILED(list->GetDevice(IID_PPV_ARGS(&device)))) return;
         D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
@@ -66,16 +68,17 @@ struct Image {
             DWORD wrote = 0;
             WriteFile(file, data, DWORD(bytes), &wrote, nullptr);
             CloseHandle(file);
-            modLog("UI readback %ls: %lu bytes", name, wrote);
+            modLog("UI readback %ls: %lu bytes from %p", name, wrote, reinterpret_cast<void*>(source));
         }
         D3D12_RANGE none{};
         buffer->Unmap(0, &none);
     }
 };
-inline Image candidate[9];
+inline Image candidate[10];
 inline std::atomic_bool reading{};
 inline std::atomic<ID3D12Resource*> first{};
 inline std::atomic<ID3D12Resource*> second{};
+inline std::atomic<ID3D12Resource*> third{};
 
 inline bool alternate(std::atomic<ID3D12Resource*>& one, ID3D12Resource* p) {
     ID3D12Resource* empty{};
@@ -97,8 +100,10 @@ inline void STDMETHODCALLTYPE barriers(List* list, UINT count, const D3D12_RESOU
                 if (t.StateBefore == 8 && t.StateAfter == 4)
                     candidate[alternate(first, t.pResource) ? 3 : 1].capture(list, t, d);
                 if (t.StateBefore == 8 && t.StateAfter == 0xc0) candidate[2].capture(list, t, d);
-                if (t.StateBefore == 4 && t.StateAfter == 0xc0)
-                    candidate[alternate(second, t.pResource) ? 5 : 4].capture(list, t, d);
+                if (t.StateBefore == 4 && t.StateAfter == 0xc0) {
+                    int slot = !alternate(second, t.pResource) ? 4 : !alternate(third, t.pResource) ? 5 : 9;
+                    candidate[slot].capture(list, t, d);
+                }
             }
             if (reading && d.Format == DXGI_FORMAT_R8G8B8A8_UNORM &&
                 d.Flags == 1 && d.DepthOrArraySize == 1 && d.SampleDesc.Count == 1 &&
@@ -134,6 +139,17 @@ inline void STDMETHODCALLTYPE barriers(List* list, UINT count, const D3D12_RESOU
     original(list, count, array);
 }
 
+inline bool trigger(unsigned frame, ULONGLONG start) {
+    static const bool manual = GetEnvironmentVariableW(L"QUIVER_UI_MANUAL", nullptr, 0) != 0;
+    if (!manual) return GetTickCount64() - start >= 20000;
+    if (frame % 16) return false;
+    wchar_t dir[MAX_PATH]{};
+    UINT size = GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", dir, MAX_PATH);
+    if (!size || size >= MAX_PATH) return false;
+    auto path = std::wstring(dir) + L"/ui.capture";
+    return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
 inline void arm(List* list, UINT w, UINT h, ID3D12Resource* back) {
     static const auto start = GetTickCount64();
     static unsigned frame, sample;
@@ -149,7 +165,7 @@ inline void arm(List* list, UINT w, UINT h, ID3D12Resource* back) {
         modLog("UI probe installed on list=%p", list);
     }
     ++frame;
-    if (!sample && GetTickCount64() - start >= 20000) sample = frame;
+    if (!sample && trigger(frame, start)) sample = frame;
     if (frame == 12 || frame == sample) {
         modLog("UI census frame=%u back=%p", frame, back);
         width = w;
@@ -173,6 +189,7 @@ inline void arm(List* list, UINT w, UINT h, ID3D12Resource* back) {
         candidate[6].save(L"ui-rgba8.raw");
         candidate[7].save(L"ui-final.raw");
         candidate[8].save(L"ui-final2.raw");
+        candidate[9].save(L"ui-4-c0c.raw");
     }
 }
 }

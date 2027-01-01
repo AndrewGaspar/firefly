@@ -45,6 +45,9 @@ At the outer edges of each eye, disparity fades smoothly to zero. This keeps
 the full field of view and avoids stretching the last column of pixels
 across a gap. The shader interpolates across continuous surfaces. It looks
 for background pixels to fill gaps where one eye sees past an object.
+As the gap widens, the fill samples farther into the background. It checks
+the candidate's depth and mixes in a point just behind the edge when the
+colour changes sharply, to soften reflected detail.
 
 This is a reconstruction from a single camera. It cannot recover hidden
 geometry. Thin objects, hair, reflections, transparencies and depth-of-field
@@ -71,7 +74,9 @@ The colour copy stays on the GPU in ordinary builds. Set
 `QUIVER_STEREO_HUD=0` before launch to bypass the resource hook entirely.
 See [the lab probe](../research/ui) for how the scene target was identified.
 
-**Jackson's pause menu still moves with the background.** In Part II
+**Pause menus can still move with the background.** Part I's cinematic
+pause menu in run 21 had about −22 px of horizontal offset at 4K. Its
+skip confirmation was aligned. In Part II
 run 11 at 4K, the Story menu was aligned within 0.1 pixel between eyes.
 The pause menu followed a different render path. Its Options label had
 about −34 px of disparity with HUD protection both on and off.
@@ -123,6 +128,12 @@ the seam and outer edges. For each eye boundary it counts rows whose first
 It excludes rows without detail across the nearby 4% of eye width. At 4K
 this tests 10 pixels per row. Compare the same view between builds. A
 uniform object near the boundary can increase this count naturally.
+Use `--gaps` on a lossless PNG to count identical runs in the interior,
+where a silhouette can reveal missing colour. At 4K this flags runs of
+at least 10 matching RGB pixels with a colour difference greater than
+20 levels between samples 12 pixels outside each end. Compare moving or
+stationary scenes separately. Menus and broad flat colours can also
+create these runs.
 
 ## Early lab measurements
 
@@ -181,3 +192,11 @@ GPU times exclude earlier copies of depth and the scene before UI.
 In a second Part I run at 1080p, the title prompt's horizontal offset
 was −0.05 px with protection enabled, +17.60 px with it disabled and
 0.00 px after re-enabling it without leaving the title screen.
+
+The updated fill was compared in the same 4K Hometown bedroom view in
+Part I runs 17 and 22. The `--gaps` count fell from 339 rows to 22 in
+the left eye and from 12 to 3 in the right. All four outer and seam
+edges still had zero repeated rows. The newer frame had 250 matches at
+−0.72 / 0.00 / +1.13%. A second capture during movement had two and
+three rows flagged respectively. These counts measure one symptom of
+missing scene detail and do not establish reconstruction accuracy.

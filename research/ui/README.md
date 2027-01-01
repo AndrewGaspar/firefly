@@ -26,11 +26,17 @@ the original swapchain buffer before half side-by-side packing. Readback
 is requested 50 frames later. This is a diagnostic timing heuristic.
 Discard any run with stalled or incomplete copies.
 
+For a specific view, launch with `env.QUIVER_UI_MANUAL=1` and create an
+empty `ui.capture` file in the active run directory once the view has
+settled. This replaces the timer with a one-shot request. Keep the scene
+visible until the `UI readback` lines appear. These lines identify the
+source resource for each file.
+
 Only lab runs with a run directory can write the raw files. They may include
 the entire game window. Keep them private and outside the repository.
 Files with `ui-8-4`, `ui-8-c0`, `ui-c0-4` and `ui-4-c0` in the name
 are snapshots immediately before the indicated hexadecimal state
-change, in RGB10A2 for Part I and RGBA8 for Part II. The `b` suffix marks
+change, in RGB10A2 for Part I and RGBA8 for Part II. A `b` or `c` suffix marks
 another distinct resource with the same
 transition. `ui-rgba8.raw` is an optional RGBA8 target. Use the logged
 format and row pitch to decode the two `ui-final` snapshots. Compare

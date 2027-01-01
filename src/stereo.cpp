@@ -15,6 +15,9 @@
 #ifdef FIREFLY_UI_PROBE
 #include "../research/ui/probe.h"
 #endif
+#ifdef QUIVER_DEPTH_PROBE
+#include "../research/depth/probe.h"
+#endif
 
 namespace stereo {
 namespace {
@@ -380,6 +383,9 @@ struct Renderer {
 #ifdef FIREFLY_UI_PROBE
         if (active) ui_probe::arm(list, w, h, back.Get());
 #endif
+#ifdef QUIVER_DEPTH_PROBE
+        depth_probe::arm(list);
+#endif
         transition(list, back.Get(), display, source);
         copy(list, f.colour.Get(), back.Get());
         transition(list, back.Get(), source, target);
@@ -511,6 +517,9 @@ void capture(ID3D12GraphicsCommandList* list, ID3D12Resource* depth,
     r.projection = {0, 0, width, height, inverted ? nearInv - farInv : farInv - nearInv,
                     inverted ? farInv : nearInv, 0, 0, 0};
     r.srv = fmt.srv;
+#ifdef QUIVER_DEPTH_PROBE
+    if (depth_probe::armed.load()) depth_probe::event("dlss", list, depth);
+#endif
     if ((state & source) == 0) transition(list, depth, state, source);
     copy(list, r.depth.Get(), depth);
     r.marker.write(list, true);

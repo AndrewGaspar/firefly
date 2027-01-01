@@ -22,6 +22,9 @@
 #include "log.h"
 #include "settings.h"
 #include "stereo.h"
+#ifdef QUIVER_DEPTH_PROBE
+#include "../research/depth/probe.h"
+#endif
 
 namespace hooks {
 namespace {
@@ -312,6 +315,9 @@ void patch(IUnknown* object, size_t index, T& original, T replacement) {
 
 void (STDMETHODCALLTYPE *originalExecute)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
 void STDMETHODCALLTYPE execute(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {
+#ifdef QUIVER_DEPTH_PROBE
+    depth_probe::submitted(queue, count, lists);
+#endif
     // Confirm evaluation and presentation use the same queue in lab logs.
     if (auto* target = firstList.load(std::memory_order_relaxed)) {
         static std::atomic<unsigned> batches;
