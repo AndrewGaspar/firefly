@@ -51,8 +51,8 @@ arrives the presenter displays the preceding complete pair again, preserving
 the original backbuffer sequence. This gives 60 new pairs per second at
 120 game renders per second. A complete pair must wait for its second
 render. A high physical refresh count alone cannot establish latency,
-matching simulation time or eye alignment. Only a fully virtualized Part I
-chain can safely hold the physical flip while advancing its logical index.
+matching simulation time or eye alignment. A fully virtualized swapchain
+can hold the physical flip while advancing its logical index.
 
 After a resize, camera cut or missing partner, the presenter drops stale
 views and shows the current image in both halves until another pair is
@@ -61,6 +61,29 @@ flat image from a completed pair. Loading screens, movies and two-dimensional
 interfaces may have no view-dependent content even with a completed pair.
 Camera hooks require a recognized game build. Check the output status if
 the game updates.
+
+### Frame generation with independent cameras
+
+In a build with **Prepare DLSS frame generation**, use SDR, disable VSync
+and in-game frame generation, and choose a fixed DLSS mode or DLAA.
+Enable preparation and restart the game. Set **Frame generation multiplier**
+in Quiver after launch. See [live controls](settings.md) for GPU and
+profile requirements. The legacy depth method cannot use this option.
+
+Preparation creates a logical swapchain for the game. The presenter tracks
+the actual image written by the game in that chain. It can then hold the
+left render without flipping the display, preserving the sequence of
+buffers the game expects. Each newly completed pair supplies two
+full-resolution colour images to separate DLSS frame generation features.
+Each feature uses its own camera, motion vectors, depth and history.
+The presenter packs the two generated images at each matching interpolation
+time, then presents the real pair. Eye swap applies to both kinds of output.
+
+A 2× request adds one generated pair between consecutive real pairs when
+generation succeeds. There are still two game renders per real pair.
+Scene cuts or missing inputs may interrupt generation. The interface is
+part of the input colour images, so text and indicators can show artifacts
+during interpolation. Check animated scenes as well as the menu.
 
 ## Legacy depth reprojection
 

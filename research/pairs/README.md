@@ -81,3 +81,29 @@ motion test. An adjacent repeat has identical pixels by design.
 The lab flags and capture files are independent of Quiver's stereo
 controls. The burst file trigger and readback allocation are excluded
 from ordinary builds.
+
+## Check the physical output with frame generation
+
+Use an instrumented build as above. Enable `env.QUIVER_PAIR_TAG=1`
+and launch the lab with Sight. Leave the file trigger off. It captures
+the input pair before frame generation and cannot measure generated
+output. Instead save consecutive Vulkan presents using
+[`tests/lab_burst.py`](../../tests/lab_burst.py) on the lab host.
+
+Each half of a complete pair contains a 16-pixel tag in its bottom row,
+starting at the left edge of that half. The compositor stamps this after
+packing the two eyes. A white pixel sets a bit and a black pixel clears
+it. Read left to right, least significant bit first.
+
+| Bits | Meaning |
+| --- | --- |
+| 0–7 | Pair number modulo 256 |
+| 8 | Source camera (0 left, 1 right), including eye swap |
+| 9–11 | Interpolation index (0 real, 1 through 5 generated) |
+| 12–15 | Sentinel 0xA (black, white, black, white) |
+
+Two halves must have opposite eye numbers and agree on pair and
+interpolation index. A generated sequence should count up from 1, then
+finish at 0 with the same pair number. Check the uncoded image region
+for motion between frames too. A changing tag alone cannot prove that
+the images contain new interpolated content.

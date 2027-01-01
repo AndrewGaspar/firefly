@@ -2,10 +2,11 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
-// Part I laboratory experiment. The game indexes by frame number modulo
-// three, while additional presentations advance the physical buffers.
+// The game advances one logical buffer per rendered view. Generated
+// presentations and held left views alter only the physical flip count.
 namespace flip {
 bool requested();
+bool active(IDXGISwapChain* chain);
 void track(IDXGISwapChain3* chain);
 bool buffer(IDXGISwapChain* chain, UINT index, REFIID iid, void** out, HRESULT& hr);
 UINT index(IDXGISwapChain3* chain, UINT physical);

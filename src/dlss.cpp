@@ -637,7 +637,7 @@ int permitted() {
     // Jackson applies packing after the scene tags. A generated frame
     // made from those mono guides can alternate with a correctly packed
     // real frame. Resume the requested multiplier on returning to mono.
-    if ((s.enabled && s.separation > 0) || custom.load().mode) return 1;
+    if (s.prepareMfg || (s.enabled && s.separation > 0) || custom.load().mode) return 1;
     if (s.mfg >= 2 && U(s.mfg - 1) > maxGenerated) return 0;
     return s.mfg;
 }

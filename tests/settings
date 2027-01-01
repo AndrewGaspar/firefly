@@ -96,6 +96,11 @@ def test_components(tmp, env):
         build = latest_dir if latest else stock_dir
         Path(tmp, ini).write_bytes((build / mod / ini).read_bytes())
         subprocess.run(["wine", f"{mod}.exe"], env=env, cwd=tmp, timeout=45, check=True)
+        if latest:
+            Path(tmp, ini).write_text("[stereo]\nenabled=1\nmethod=cameras\n"
+                                      "[dlss]\nprepare_mfg=1\nmfg=2\nmfg_hz=165\nscale=6\n")
+            subprocess.run(["wine", f"{mod}.exe", "prepared"], env=env, cwd=tmp,
+                           timeout=45, check=True)
 
 
 parser = argparse.ArgumentParser(description=__doc__)

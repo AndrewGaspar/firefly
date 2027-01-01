@@ -14,6 +14,7 @@
 #include <wrl/client.h>
 #include "hud.h"
 #include "game_buffer.h"
+#include "flip.h"
 #ifdef QUIVER_PAIR_BURST
 #include "../research/pairs/burst.h"
 #endif
@@ -253,6 +254,8 @@ void captureFinal(game_buffer::List*, ID3D12Resource*, UINT, game_buffer::Barrie
 
 struct Renderer {
     static constexpr unsigned count = 4;
+    static constexpr unsigned generatedSlots = 16;
+    ComPtr<ID3D12DescriptorHeap> generatedViews, generatedTargets;
     static_assert(count >= 3); // current render and both previous views
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12Fence> fence;
@@ -283,6 +286,12 @@ struct Renderer {
     bool trace = traceEnabled();
 
     Frame& frame() { return frames[serial % count]; }
+    Frame* lastPair() {
+        if (!serial || failed) return nullptr;
+        auto& f = frames[(serial - 1) % count];
+        return f.sampled && f.traceSerial + 1 == serial && f.expected.stereo &&
+               f.expected.eye == 1 && f.firstEye && f.secondEye ? &f : nullptr;
+    }
 
     // Never reset an allocator or rewrite shader-visible descriptors still
     // in flight. Bound the wait even if the device has stopped responding.
@@ -390,7 +399,7 @@ struct Renderer {
         f.secondEye.Reset();
         auto list = f.list.Get();
         const bool follow = camera && !(d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) &&
-                            game_buffer::label(list, sc.Get(), back.Get(), captureFinal) &&
+                            game_buffer::label(list, sc.Get(), back.Get(), captureFinal, flip::active(sc.Get())) &&
                             texture(device.Get(), delivered, w, h, d.Format);
         const bool consume = follow && following;
         game_buffer::enabled.store(follow, std::memory_order_relaxed);
@@ -545,6 +554,7 @@ struct Renderer {
         colours(read, dest);
         if (!hold) {
 #ifdef QUIVER_PAIR_BURST
+            if (paired) burst::stamp(list, rtv, w, h, camera->pair - unsigned(output.action == Action::repeat), output.swap, 0);
             if (camera && burst::requested(serial)) {
                 transition(list, back.Get(), target, source);
                 f.shot.record(device.Get(), list, back.Get(), serial);
@@ -771,6 +781,97 @@ Presentation present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float sep
 
 bool hasDepth() {
     return latestDepth.load(std::memory_order_relaxed);
+}
+
+bool pairColors(const eyes::Frame& right, ID3D12Resource** left, ID3D12Resource** rightColor) {
+    if (!left || !rightColor || !right.stereo || right.eye != 1) return false;
+    Guard guard;
+    auto* f = renderer().lastPair();
+    if (!f || f->expected.number != right.number || f->expected.pair != right.pair ||
+        f->expected.swap != right.swap) return false;
+    // The references inside the frame follow display order. Frame
+    // generation needs stable, independent camera order even on a swap.
+    (right.swap ? f->secondEye : f->firstEye).CopyTo(left);
+    (right.swap ? f->firstEye : f->secondEye).CopyTo(rightColor);
+    return true;
+}
+
+bool packGenerated(ID3D12GraphicsCommandList* list, ID3D12Resource* left,
+                   ID3D12Resource* right, ID3D12Resource* physical, bool swap,
+                   unsigned slot, unsigned interpolation) {
+    if (!list || !left || !right || !physical || left == right || left == physical ||
+        right == physical || slot >= Renderer::generatedSlots || !interpolation ||
+        list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) return false;
+    Guard guard;
+    auto& r = renderer();
+    auto* pair = r.lastPair();
+    if (!pair || swap != pair->expected.swap) return false;
+    auto d = physical->GetDesc();
+    if (d.Format != r.format || d.SampleDesc.Count != 1 ||
+        !(d.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) return false;
+    for (auto* image : {left, right}) {
+        auto s = image->GetDesc();
+        if (s.Width != d.Width || s.Height != d.Height || s.Format != d.Format ||
+            s.SampleDesc.Count != 1 || (s.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)) return false;
+    }
+    UINT own = 1;
+    if (FAILED(list->SetPrivateData(game_buffer::indexKey, sizeof(own), &own))) return false;
+    auto* dev = r.device.Get();
+    D3D12_DESCRIPTOR_HEAP_DESC h{};
+    h.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    h.NumDescriptors = Renderer::generatedSlots;
+    if (!r.generatedTargets && !ok(dev->CreateDescriptorHeap(&h, IID_PPV_ARGS(&r.generatedTargets)),
+                                    "generated target heap")) return false;
+    h.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    h.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    h.NumDescriptors *= 3;
+    if (!r.generatedViews && !ok(dev->CreateDescriptorHeap(&h, IID_PPV_ARGS(&r.generatedViews)),
+                                  "generated image heap")) return false;
+    auto rtv = r.generatedTargets->GetCPUDescriptorHandleForHeapStart();
+    rtv.ptr += slot * dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    dev->CreateRenderTargetView(physical, nullptr, rtv);
+    const auto step = dev->GetDescriptorHandleIncrementSize(h.Type);
+    auto cpu = r.generatedViews->GetCPUDescriptorHandleForHeapStart();
+    auto gpu = r.generatedViews->GetGPUDescriptorHandleForHeapStart();
+    cpu.ptr += 3 * slot * step;
+    gpu.ptr += 3 * slot * step;
+    view(dev, swap ? right : left, d.Format, cpu);
+    cpu.ptr += step;
+    view(dev, nullptr, DXGI_FORMAT_R32_FLOAT, cpu);
+    cpu.ptr += step;
+    view(dev, swap ? left : right, d.Format, cpu);
+    const UINT w = UINT(d.Width), ht = d.Height;
+    D3D12_VIEWPORT viewport{0, 0, float(w), float(ht), 0, 1};
+    D3D12_RECT rect{0, 0, LONG(w), LONG(ht)};
+    Projection constants{};
+    constants.invWidth = 1.f / w;
+    constants.invHeight = 1.f / ht;
+    constants.useScene = 2;
+    constexpr auto generated = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    transition(list, physical, display, target);
+    transition(list, left, generated, read);
+    transition(list, right, generated, read);
+    list->SetPipelineState(r.pso.Get());
+    list->RSSetViewports(1, &viewport);
+    list->RSSetScissorRects(1, &rect);
+    list->SetGraphicsRootSignature(r.root.Get());
+    ID3D12DescriptorHeap* heaps[]{r.generatedViews.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetGraphicsRootDescriptorTable(0, gpu);
+    list->SetGraphicsRoot32BitConstants(1, 10, &constants, 0);
+    // The camera branch ignores freshness. Bind the immutable upload
+    // buffer to satisfy the root signature without touching live flags.
+    list->SetGraphicsRootShaderResourceView(2, r.marker.words->GetGPUVirtualAddress());
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    list->DrawInstanced(3, 1, 0, 0);
+#ifdef QUIVER_PAIR_BURST
+    burst::stamp(list, rtv, w, ht, pair->expected.pair, swap, interpolation);
+#endif
+    transition(list, left, read, generated);
+    transition(list, right, read, generated);
+    transition(list, physical, target, display);
+    return true;
 }
 
 void resize() {

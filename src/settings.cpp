@@ -96,7 +96,7 @@ bool live(string_view id) {
 #endif
     return id.starts_with("stereo.") || id.starts_with("graphics.") || id.starts_with("comfort.") ||
            id.starts_with("audio.") ||
-           (id == "dlss.mfg_hz" && !jackson && latest) ||
+           (id == "dlss.mfg_hz" && latest) ||
            (id == "dlss.model" && (jackson || latest)) ||
            (id == "dlss.mfg" && (jackson || latest)) ||
            (id == "dlss.dlaa" && (latest || jackson)) || id == "dlss.scale";
@@ -120,9 +120,9 @@ void publish(const Settings& s, const char* source) {
     active.graphicsRevision = revision;
     ReleaseSRWLockExclusive(&valueLock);
     audio::setGains(s.audioMaster, s.audioSfx, s.audioMusic, s.audioDialog, s.audioMovie);
-    modLog("%s: enabled=%d method=%s separation=%.4f convergence=%.2f max_crossed=%.4f swap_eyes=%d dlaa=%d model=%d mfg=%d scale=%d",
+    modLog("%s: enabled=%d method=%s separation=%.4f convergence=%.2f max_crossed=%.4f swap_eyes=%d dlaa=%d model=%d mfg=%d scale=%d prepare_mfg=%d mfg_hz=%d",
            source, s.enabled, s.independent ? "cameras" : "depth", s.separation, s.convergence, s.maxCrossed,
-           s.swapEyes, s.dlaa, s.model, s.mfg, s.scale);
+           s.swapEyes, s.dlaa, s.model, s.mfg, s.scale, s.prepareMfg, s.mfgHz);
 }
 
 bool toggle(string_view value, bool& dest) {
@@ -149,7 +149,8 @@ bool effect(string_view value, float& dest) {
     return true;
 }
 
-constexpr int multiplierLimit = jackson ? (streamline214 ? 6 : 4) : (latest ? 6 : 0);
+constexpr int nativeLimit = jackson ? (streamline214 ? 6 : 4) : 0;
+constexpr int multiplierLimit = latest ? 6 : nativeLimit;
 
 bool set(Settings& s, string_view id, string_view value) {
     if (value.empty()) return false;
@@ -186,8 +187,8 @@ bool set(Settings& s, string_view id, string_view value) {
 #ifdef LOCAL_DLSSNR
     if (id == "dlss.neural") return toggle(value, s.neural);
 #endif
-    if (id == "dlss.prepare_mfg") return !jackson && latest && toggle(value, s.prepareMfg);
-    if (id == "dlss.mfg_hz" && !jackson && latest) {
+    if (id == "dlss.prepare_mfg") return latest && toggle(value, s.prepareMfg);
+    if (id == "dlss.mfg_hz" && latest) {
         if (value == "0") { s.mfgHz = 0; return true; }
         return number(value, 60, 480, s.mfgHz);
     }
@@ -200,7 +201,30 @@ bool set(Settings& s, string_view id, string_view value) {
 }
 
 unsigned frameLimit() {
-    return jackson ? dlss::maxFrameMultiplier() : fg::maxMultiplier();
+    if (!jackson || fg::requested()) return fg::maxMultiplier();
+    const auto available = dlss::maxFrameMultiplier();
+    return available > nativeLimit ? nativeLimit : available;
+}
+
+const char* generationBlocker(const Settings& s) {
+    const bool stereo = s.enabled && s.separation > 0;
+    if (s.requestedMode() >= 33 || dlss::appliedScale())
+        return "Choose a named DLSS mode or DLAA.";
+    if (s.neural) return "Turn off neural rendering first.";
+    if (stereo && !s.independent) return "Choose Independent cameras or mono.";
+    if (fg::requested()) {
+        if (!graphics::nativeFgDisabled() || dlss::gameFrameGenerationEnabled())
+            return "Disable in-game frame generation.";
+        if (auto issue = fg::presentationIssue()) return issue;
+        if (!fg::prepared()) return "Waiting for virtual back buffers.";
+    } else if (!jackson || (latest && (stereo || s.mfg > nativeLimit || s.prepareMfg))) {
+        return "Enable preparation and restart.";
+    } else if (stereo) {
+        return "This build requires mono for generation.";
+    } else if (!dlss::gameFrameGenerationEnabled()) {
+        return "Enable DLSS Frame Generation in the game first.";
+    }
+    return nullptr;
 }
 
 const char* unavailable(string_view id, const Settings& s) {
@@ -222,7 +246,7 @@ const char* unavailable(string_view id, const Settings& s) {
         return "Field of view control is unavailable on this game build.";
     if (id.starts_with("audio.") && !audio::available())
         return "Audio control is unavailable on this game build.";
-    if (!jackson && ((id == "dlss.mfg_hz" && s.mfgHz) || (id == "dlss.mfg" && s.mfg > 1))) {
+    if (id == "dlss.mfg_hz" && s.mfgHz) {
         if (!fg::requested()) return "Enable frame generation preparation and restart.";
         if (auto issue = fg::presentationIssue()) return issue;
         if (!fg::prepared()) return "Waiting for virtual back buffers.";
@@ -236,7 +260,7 @@ const char* unavailable(string_view id, const Settings& s) {
     if ((!jackson && id == "dlss.model") || id == "dlss.dlaa" || id == "dlss.scale") {
         if (!graphics::canRefreshDlss())
             return "This game build cannot refresh DLSS during play.";
-        if (!graphics::nativeFgDisabled() || s.mfg > 1 || dlss::gameFrameGenerationEnabled())
+        if (!graphics::nativeFgDisabled() || s.generationBlocksRefresh() || dlss::gameFrameGenerationEnabled())
             return "Turn off frame generation before changing DLSS.";
         if (s.requestedMode() >= 33) {
             if (!graphics::fixedDlss()) return "Select a fixed DLSS quality in the game first.";
@@ -245,13 +269,7 @@ const char* unavailable(string_view id, const Settings& s) {
         }
     }
     if (id == "dlss.mfg" && s.mfg > 1) {
-        if (s.requestedMode() >= 33 || dlss::appliedScale())
-            return "Choose a named DLSS mode before enabling frame generation.";
-        if (s.neural) return "Turn off neural rendering first.";
-        if (jackson && !dlss::gameFrameGenerationEnabled())
-            return "Enable DLSS Frame Generation in the game first.";
-        if (!jackson && !graphics::nativeFgDisabled())
-            return "Turn off in-game frame generation first.";
+        if (auto issue = generationBlocker(s)) return issue;
         if (static_cast<unsigned>(s.mfg) > frameLimit())
             return "The active DLSS runtime has not reported support for this multiplier.";
     }
@@ -269,12 +287,15 @@ int onValues(void*, const quiver_value* data, int n) {
         else
             next = candidate;
     };
-    // A single edit can turn off Force DLAA and choose a quality. Honor
-    // that edit in either wire order, including a rejected toggle.
-    for (int i = 0; i < n; ++i)
-        if (string_view(data[i].id) != "dlss.scale") apply(data[i]);
-    for (int i = 0; i < n; ++i)
-        if (string_view(data[i].id) == "dlss.scale") apply(data[i]);
+    // Set the stereo method before validating generation, and validate the
+    // resolution against the final multiplier and Force DLAA state.
+    for (int pass = 0; pass < 3; ++pass) {
+        for (int i = 0; i < n; ++i) {
+            const string_view id = data[i].id;
+            const int order = id == "dlss.scale" ? 2 : id == "dlss.mfg" ? 1 : 0;
+            if (order == pass) apply(data[i]);
+        }
+    }
     publish(next, "Quiver settings");
     return 0;
 }
@@ -408,7 +429,7 @@ void init() {
         if constexpr (jackson || latest) {
             frameGeneration = quiver_metric_declare(sdk, "generation", QUIVER_TEXT, R"({"label":"Frame generation request"})");
             presented = quiver_metric_declare(sdk, "presented", QUIVER_GAUGE,
-                R"({"label":"Presents per frame","unit":"x","help":"Average presents per rendered frame over 30 frames. Zero means unavailable."})");
+                R"({"label":"Presents per frame/pair","unit":"x","help":"Average presents per rendered frame or complete stereo pair. Zero means unavailable."})");
         }
         modLog(MOD_NAME " " MOD_VERSION " initialized");
     });
@@ -483,6 +504,7 @@ static void reportFrame(const eyes::Frame* frame, bool packed, const char* pairI
         quiver_text(sdk, packing, output);
         quiver_text(sdk, pairStatus, status);
     }
+    const bool showingPair = complete;
     ReleaseSRWLockExclusive(&outputLock);
 
     // The SDK keeps the last value while connected. Format text at HUD
@@ -537,31 +559,32 @@ static void reportFrame(const eyes::Frame* frame, bool packed, const char* pairI
         quiver_text(sdk, scaling, text);
     }
     if constexpr (jackson || latest) {
-        unsigned limit = frameLimit();
-        const char* blocker = jackson ? nullptr : fg::presentationIssue();
-        if (fgBlocksStereo) quiver_text(sdk, frameGeneration, stereoBlocker);
-        else if (wantsStereo) quiver_text(sdk, frameGeneration, "Off during stereo");
-        else if (dlss::appliedScale() || (!jackson && s.requestedMode() >= 33))
-            quiver_text(sdk, frameGeneration, "Off during custom scaling");
-        else if (s.mfg == 1) quiver_text(sdk, frameGeneration, "Off");
-        else if (!jackson && !s.mfg) quiver_text(sdk, frameGeneration, "Game setting");
-        else if (!jackson && !fg::requested())
-            quiver_text(sdk, frameGeneration, "Enable preparation and restart");
-        else if (blocker) quiver_text(sdk, frameGeneration, blocker);
-        else if (!jackson && !fg::prepared())
-            quiver_text(sdk, frameGeneration, "Waiting for virtual back buffers");
-        else if (!jackson && !graphics::nativeFgDisabled())
-            quiver_text(sdk, frameGeneration, "Disable in-game frame generation");
-        else if (jackson && !dlss::gameFrameGenerationEnabled())
-            quiver_text(sdk, frameGeneration, s.mfg ? "Enable DLSS frame generation in game" : "Inactive");
-        else if (s.mfg && !limit) quiver_text(sdk, frameGeneration, "Waiting for runtime capabilities");
+        const bool direct = fg::requested();
+        const auto limit = frameLimit();
+        const char* status = nullptr;
+        float ratio = 0;
+        if (fgBlocksStereo) status = stereoBlocker;
+        else if (s.mfg == 1) status = "Off";
+        else if (!s.mfg && direct) status = "Prepared path, choose a multiplier";
+        else if (!s.mfg && wantsStereo) status = "Off during stereo";
+        else if (!s.mfg) {
+            status = "Game setting";
+            if (jackson) ratio = dlss::presentationRatio();
+        } else if (auto reason = generationBlocker(s)) status = reason;
+        else if (!limit) status = "Waiting for runtime capabilities";
+        else if (static_cast<unsigned>(s.mfg) > limit) {
+            std::snprintf(text, sizeof text, "Unsupported, limit %ux", limit);
+            status = text;
+        } else if (direct && !dlss::superResolutionActive()) status = "Select fixed DLSS or DLAA";
+        else if (wantsStereo && !showingPair) status = "Waiting for a complete camera pair";
         else {
-            if (s.mfg == 0) std::snprintf(text, sizeof text, "Game setting");
-            else if (static_cast<unsigned>(s.mfg) > limit) std::snprintf(text, sizeof text, "Unsupported, limit %ux", limit);
-            else std::snprintf(text, sizeof text, "%dx requested, limit %ux", s.mfg, limit);
-            quiver_text(sdk, frameGeneration, text);
+            std::snprintf(text, sizeof text, "%dx requested, %s, limit %ux", s.mfg,
+                          wantsStereo ? "stereo pairs" : direct ? "mono" : "in-game", limit);
+            status = text;
+            ratio = direct ? fg::presentationRatio() : dlss::presentationRatio();
         }
-        quiver_gauge(sdk, presented, jackson ? dlss::presentationRatio() : fg::presentationRatio());
+        quiver_text(sdk, frameGeneration, status);
+        quiver_gauge(sdk, presented, ratio);
     }
 }
 

@@ -16,6 +16,9 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--depth", action="store_true", help="Require recent legacy depth in half-SBS mode")
     mode.add_argument("--cameras", action="store_true", help="Require a completed independent camera pair")
+    parser.add_argument("--dlaa", action="store_true", help="Require a current DLAA submission")
+    parser.add_argument("--mfg", type=int, choices=range(2, 7), metavar="N",
+                        help="Check the generation request and measured presents per frame or pair")
     parser.add_argument("--right-first", action=argparse.BooleanOptionalAction, default=None)
     args = parser.parse_args()
     if (args.depth or args.cameras) and args.layout == "mono":
@@ -60,10 +63,26 @@ def main():
         errors.append(f"Expected a completed camera pair, got {output!r} and {pair!r}")
     if args.depth and output != "Half SBS, depth":
         errors.append(f"Expected recent half-SBS depth, got {output!r}")
+    extra = []
+    if args.dlaa:
+        scale = metrics.get(f"{surface}.dlss", {}).get("value")
+        if not str(scale).startswith("DLAA,"):
+            errors.append(f"Expected active DLAA, got {scale!r}")
+        extra.append(str(scale))
+    if args.mfg:
+        request = metrics.get(f"{surface}.generation", {}).get("value")
+        measured = metrics.get(f"{surface}.presented", {}).get("value")
+        expected = f"{args.mfg}x requested, " + ("stereo pairs" if args.cameras else "")
+        if not str(request).startswith(expected):
+            errors.append(f"Expected {expected!r}, got {request!r}")
+        if not isinstance(measured, (float, int)) or not abs(measured - args.mfg) <= 0.2:
+            errors.append(f"Expected {args.mfg} ± 0.2 presents, got {measured!r}")
+        extra.append(f"{measured}× measured")
     if errors:
         raise SystemExit("\n".join(errors))
     print(f"{surface} {conn['version']} via {conn['sdk']}, {len(live)} live controls, "
-          f"{len(schema['metric'])} metrics, {output}" + (f", {pair}" if pair else ""))
+          f"{len(schema['metric'])} metrics, {output}" + (f", {pair}" if pair else "") +
+          "".join(f", {note}" for note in extra))
 
 
 if __name__ == "__main__":

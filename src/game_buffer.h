@@ -52,11 +52,14 @@ inline bool install(List* list, Capture fn) {
     return previous == expected;
 }
 
-inline bool label(List* list, IDXGISwapChain3* chain, Resource* back, Capture fn) {
+inline bool label(List* list, IDXGISwapChain3* chain, Resource* back, Capture fn, bool virtualized) {
     static const bool installed = install(list, fn);
     if (!installed) return false;
     UINT own = 1, n = sizeof(own);
     if (FAILED(list->SetPrivateData(indexKey, n, &own))) return false;
+    // flip::buffer labels the images returned to the game. The physical
+    // blit may come from a different index and must not replace that copy.
+    if (virtualized) return true;
     if (SUCCEEDED(back->GetPrivateData(indexKey, &n, &own))) return true;
     DXGI_SWAP_CHAIN_DESC1 desc{};
     if (FAILED(chain->GetDesc1(&desc)) || desc.BufferCount > 16) return false;

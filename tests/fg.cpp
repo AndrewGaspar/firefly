@@ -17,6 +17,12 @@ bool inGame;
 int scale;
 int appliedScale() { return scale; }
 bool gameFrameGenerationEnabled() { return inGame; }
+bool stereoCompatible() { return !inGame; }
+}
+namespace stereo {
+bool pairColors(const eyes::Frame&, ID3D12Resource**, ID3D12Resource**) { return false; }
+bool packGenerated(ID3D12GraphicsCommandList*, ID3D12Resource*, ID3D12Resource*, ID3D12Resource*,
+                   bool, unsigned, unsigned) { return false; }
 }
 
 namespace fg {
@@ -42,7 +48,7 @@ void check(const std::string_view scenario) {
 #else
     constexpr bool latest = false;
 #endif
-    const bool expectProxy = firefly && latest && s.prepareMfg;
+    const bool expectProxy = latest && s.prepareMfg;
     assert(requested() == expectProxy);
     assert(!prepared() && !enabled() && !neuralActive());
     // The real option is latched before the initial swapchain is created.
@@ -70,7 +76,14 @@ void check(const std::string_view scenario) {
         assert(enabled() && maxMultiplier() == 6);
         s.mfg = 4;
         s.enabled = true;
+        s.dlaa = true;
+        assert(enabled());
+        s.independent = false;
         assert(!enabled());
+        s.independent = true;
+        dlss::inGame = true;
+        assert(!enabled());
+        dlss::inGame = false;
         s.enabled = false;
         graphics::disabled = false;
         assert(!enabled());
@@ -98,8 +111,8 @@ void check(const std::string_view scenario) {
             step();
         }
         assert(presentationRatio() == 4.f);
-        // Allow all three command lists to be recorded before Execute.
-        for (UINT i = 1; i <= 3; ++i) {
+        // Allow three pairs of command lists to be recorded before Execute.
+        for (UINT i = 1; i <= std::size(g.frames); ++i) {
             auto* slot = g.reserve();
             assert(slot);
             slot->id = i;
@@ -142,6 +155,8 @@ void check(const std::string_view scenario) {
         unsigned char constants[420]{};
         constants[416] = constants[418] = 1;
         camera(constants, 0, true);
+        Camera latestView{};
+        assert(views.take(0, {}, latestView));
         assert(latestView.ortho && !latestView.paused && latestView.jittered);
         step(1, 0);
         assert(!enabled() && !neuralAvailable());

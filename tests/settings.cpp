@@ -49,7 +49,7 @@ bool prepared() { return ready; }
 const char* blocker;
 const char* presentationIssue() { return blocker; }
 unsigned maxMultiplier() { return 6; }
-float presentationRatio() { return 0; }
+float presentationRatio() { return 2.0f; }
 }
 namespace audio {
 bool supported;
@@ -104,9 +104,60 @@ void rewrite(const char* text) {
     Sleep(300);
     settings::poll();
 }
+
+void checkPrepared() {
+    openPeer(settings::poll);
+    settings::init();
+    auto s = settings::get();
+    assert(s.prepareMfg && s.mfg == 2 && s.mfgHz == 165 && s.enabled && s.independent);
+    assert(s.requestedMode() == 6 && !s.generationBlocksRefresh());
+    assert(ConnectNamedPipe(pipeHandle, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED);
+    assert(receive().find("\"mod\":\"" MOD_ID "\"") != std::string::npos);
+    send(R"({"t":"welcome","proto":3,"caps":["options","metrics"],"values":{}})");
+    assert(receive().find("dlss.mfg_hz") != std::string::npos);
+    assert(receive().find(MOD_ID ".generation") != std::string::npos);
+    fg::ready = dlss::sr = dlss::split = graphics::canRefresh = graphics::fixed = true;
+    send(R"({"t":"set","seq":70,"values":{"dlss.scale":{"text":"75"}}})");
+    assert(receive().find("Turn off frame generation") != std::string::npos);
+    send(R"({"t":"set","seq":71,"values":{"dlss.scale":{"text":"3"},"dlss.mfg_hz":{"text":"144"}}})");
+    assert(receive().find("rejected") == std::string::npos);
+    assert(settings::get().requestedMode() == 3 && settings::get().mfgHz == 144);
+    send(R"({"t":"set","seq":72,"values":{"dlss.dlaa":{"text":"1"},"dlss.model":{"text":"11"}}})");
+    assert(receive().find("rejected") == std::string::npos);
+    assert(settings::get().requestedMode() == 6 && settings::get().model == 11);
+    dlss::fgEnabled = true;
+    send(R"({"t":"set","seq":73,"values":{"dlss.mfg":{"text":"3"}}})");
+    assert(receive().find("Disable in-game") != std::string::npos);
+    dlss::fgEnabled = false;
+    send(R"({"t":"set","seq":74,"values":{"dlss.mfg":{"text":"3"},"stereo.method":{"text":"depth"}}})");
+    assert(receive().find("Independent cameras") != std::string::npos && settings::get().mfg == 2);
+    send(R"({"t":"set","seq":75,"values":{"dlss.mfg":{"text":"6"},"stereo.method":{"text":"cameras"}}})");
+    assert(receive().find("rejected") == std::string::npos && settings::get().mfg == 6);
+    // Preparation is latched at startup. Changing the INI can adjust the
+    // multiplier immediately, but cannot uninstall the virtual buffers.
+    rewrite("[stereo]\nenabled=1\n[dlss]\nprepare_mfg=0\nmfg=3\n");
+    assert(settings::get().prepareMfg && settings::get().mfg == 3);
+    send(R"({"t":"set","seq":76,"values":{"dlss.mfg":{"text":"2"}}})");
+    assert(receive().find("rejected") == std::string::npos);
+    send(R"({"t":"metrics_ok","ids":{")" MOD_ID R"(.generation":1,")" MOD_ID R"(.presented":2}})");
+    settings::reportPair({}, true, "Waiting for matching eyes");
+    expect({"Waiting for a complete camera pair"});
+    Sleep(110);
+    settings::reportPair({2, 1, 1, true}, true);
+    expect({"2x requested, stereo pairs", "\"2\":2"});
+    Sleep(110);
+    fg::blocker = "Turn off VSync";
+    settings::reportPair({4, 2, 1, true}, true);
+    expect({"Turn off VSync", "\"2\":0"});
+    std::puts(MOD_ID " prepared stereo generation settings passed");
+}
 }
 
-int main() {
+int main(int argc, char**) {
+    if (argc > 1) {
+        checkPrepared();
+        return 0;
+    }
 #ifdef LOCAL_DLSSNR
     const bool neural = true;
 #else
@@ -141,6 +192,7 @@ int main() {
     assert((ids.find("dlss.model") != std::string::npos) == (jackson || latest));
     assert(ids.find("audio.master") != std::string::npos);
     assert((ids.find("dlss.mfg") != std::string::npos) == (jackson || latest));
+    assert((ids.find("dlss.mfg_hz") != std::string::npos) == latest);
     assert((ids.find("dlss.neural") != std::string::npos) == neural);
     assert(ids.find("dlss.prepare_mfg") == std::string::npos);
     auto metrics = receive();
@@ -249,6 +301,8 @@ int main() {
         assert(receive().find("rejected") == std::string::npos && !settings::get().model);
     }
     graphics::canRefresh = false;
+    send(R"({"t":"set","seq":65,"values":{"stereo.enabled":{"text":"0"}}})");
+    assert(receive().find("rejected") == std::string::npos);
     if (!jackson && latest) {
         send(R"({"t":"set","seq":13,"values":{"dlss.mfg":{"text":"3"}}})");
         assert(receive().find("rejected") != std::string::npos && !settings::get().mfg);
@@ -293,6 +347,8 @@ int main() {
         assert(receive().find("rejected") == std::string::npos && settings::get().mfg == 3);
     }
 
+    send(R"({"t":"set","seq":66,"values":{"stereo.enabled":{"text":"1"}}})");
+    assert(receive().find("rejected") == std::string::npos);
     // Preserve the session-only stereo override on an unrelated file edit.
     rewrite("[stereo]\r\nenabled = 0\r\nseparation=0.04 ; larger\r\n[dlss]\r\ndlaa=1\r\n");
     auto s = settings::get();

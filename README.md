@@ -38,7 +38,9 @@ Both games ran with 3840×2160 half side-by-side output on an RTX 5090 under Pro
 | [Multi Frame Generation](docs/dlss.md#setting-up-frame-generation) | Live 2–6× after enabling preparation and restarting | Live 2–4× with native DLSS Frame Generation, up to 6× with optional Streamline 2.14 |
 | [11 graphics settings, camera shake, field of view and five audio controls](docs/settings.md) | Live | Live |
 
-Use a **mono profile for frame generation**. Both mods suspend NVIDIA frame generation in stereo. In Part I, turn off VSync and the game's own frame generation before using the mod's multiplier.
+For **0.5.0**, use a mono profile for frame generation. Both mods suspend NVIDIA frame generation in stereo on that version. In Part I, turn off VSync and the game's own frame generation before using the mod's multiplier.
+
+**Development builds on main** add a separate experimental path for frame generation with independent cameras. It runs DLSS-G separately for each eye and packs the corresponding generated views. See the [live controls](docs/settings.md) and [validation plan](docs/stereo-test-plan.md) before testing.
 
 Quiver Tweaks can supply the DLSS model, quality mode and frame multiplier on supported builds. To change the quality mode, turn off **Force DLAA** first. The 5× and 6× multipliers are experimental. At a 165 Hz output cap, 6× leaves the game about 27.5 real frames per second for input and simulation.
 

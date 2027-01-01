@@ -108,3 +108,24 @@ python3 tests/pair_views.py --zero move-01.png move-02.png move-03.png move-04.p
 Use consecutive completed pairs during a pan, in time order. At zero baseline the 95th percentile absolute disparity must be at most one packed pixel. At least three transitions must change by 0.5 luminance levels or more on average out of 255. The 90th percentile mean absolute eye difference divided by the same-eye change between frames must be at most 0.5. Inspect clips with substantial subject motion and camera motion separately. A still picture is inconclusive.
 
 For consecutive raw back buffers, configure a separate lab build with `-DCMAKE_CXX_FLAGS=-DQUIVER_PAIR_BURST`. Set `env.QUIVER_PAIR_BURST=1` at launch, touch `pair.capture` in the lab run directory and compare the files with `python3 research/pairs/check.py moving.log pair-*.raw`. Convert captures to PNG with `python3 research/pairs/unpack.py pair-*.raw`. Check repeat events against the prior complete frame. Use the trace's `action=pair` serials for the motion test. A flat fallback or a stale eye is a failure in the gameplay interval. A zero-baseline image alone cannot distinguish independent identical views from a duplicated screen, so include the nonzero run and trace checks in the result.
+
+## Final stereo output with frame generation
+
+An in-game screenshot taken before frame generation misses interpolated images. The Lab test below reads the packed swapchain at Vulkan presentation through Quiver Sight. It measures what the game submitted to the compositor. Monitor scan-out and display-side drops require separate observation.
+
+* Use a disposable instance you control with `sight=on`, SDR and the real clock. Hide the Quiver HUD. Use a separate lab build with `-DCMAKE_CXX_FLAGS=-DQUIVER_PAIR_BURST` and request `env.QUIVER_PAIR_TRACE=1` and `env.QUIVER_PAIR_TAG=1`. Leave the older pre-generation capture trigger off.
+* Enable independent 3D and prepare frame generation. Restart with the game's own generation off. Confirm the startup settings, native-resolution DLAA input and two distinct DLSS histories via the pair trace. Try a textured scene with visible foreground and background. Pan horizontally by about 10–20 packed-eye pixels per real pair. Hold the movement throughout each burst.
+* Run the capture on the Lab host. Use a new private output folder per trial. A burst stores 16 raw images, about 506 MiB at 3840×2160. Keep the corresponding mod log and all images out of version control.
+
+```sh
+python3 tests/lab_burst.py INSTANCE OUT
+python3 tests/mfg_output.py OUT --multiplier 4
+python3 tests/mfg_trace.py game.log --first 120 --last 239 --multiplier 4
+python3 -B tests/test_mfg.py -v
+```
+
+Choose actual steady-state pair numbers from the same run. The first eight pixels of the last row of each half carry the low byte of the pair number. The next four carry eye and interpolation index. Index zero marks a real view. The final four carry a fixed pattern. These markers come after packing, and only lab builds can draw them. Match the reported sequence to a single trace interval, accounting for wrap at 256. Reject missing or ambiguous evidence. Test a swap with `--swap`. Use `--multiplier 1 --untagged` to inspect an older build with generation off. At 1× some implementations repeat a complete pair during the next left-eye render. The report lists those repeats.
+
+Require consecutive successful Vulkan presents, both eyes at the same time sample, the ordered interpolations followed by the real pair, and no exact eye repeats. All presented images must pass the spatial checks above. Between consecutive real images, the checker tracks horizontal motion separately in each eye. At least 20 reliable moving patches must survive, including 25% of the selected tracks. Median progress must be within 0.45 output intervals of the requested phase, the 75th percentile error within 0.7 intervals, and median left and right progress within 0.35 intervals. A still or under-textured capture cannot establish interpolation. Inspect moving silhouettes, disocclusions and HUD elements manually too.
+
+The trace checker independently requires distinct, stable NGX generation histories with successful evaluations for both eyes and one successful Present per requested time sample. Compare the measured base and output rates, interval percentiles and short or long gaps to Sight's pre-capture timing and a longer uninstrumented `quiver lab bench --frames` run. Do not infer smooth delivery from the selected multiplier. Repeat at gameplay resolution, across chapter changes and on both sides of a live multiplier change.

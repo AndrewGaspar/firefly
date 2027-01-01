@@ -1,5 +1,8 @@
 #include "fg.h"
+#include "fg_camera.h"
+#include "stereo.h"
 #include "fg_metrics.h"
+#include "fg_motion.h"
 #include "dlss.h"
 
 #include "log.h"
@@ -51,19 +54,13 @@ int testMode() {
 int neuralMode() {
     static const int mode = [] {
         if (int labMode = testMode()) return labMode;
-        return neuralAllowed() && !(firefly && settings::get().prepareMfg) ? 2 : 0;
+        return neuralAllowed() && !settings::get().prepareMfg ? 2 : 0;
     }();
     return mode;
 }
 
 const char* label() { return neuralMode() ? "DLSS-NR" : "DLSS-G"; }
 
-struct Camera {
-    float matrices[5][16], jitter[2], scale[2], pinhole[2], basis[4][3];
-    float nearZ, farZ, fov, aspect, invalid;
-    unsigned char inverted, motion, is3D, reset, paused, ortho, dilated, jittered;
-};
-static_assert(offsetof(Camera, inverted) == 412 && sizeof(Camera) == 420);
 struct Tag {
     Texture resource;
     State state{};
@@ -72,6 +69,7 @@ struct Tag {
 struct Format {
     UINT width{}, height{}, rw{}, rh{};
     DXGI_FORMAT format{};
+    bool paired{};
     bool operator==(const Format&) const = default;
 };
 
@@ -126,9 +124,13 @@ struct Frame {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<List> list;
     Texture depth, motion, real, generated[5];
+    MotionSamples motionSamples;
     neural::Timer timer;
+    UINT timedCount{};
+    UINT64 timedPair{};
     metrics::Patches patches;
     Camera camera{};
+    eyes::Frame eye{};
     UINT rw{}, rh{};
     UINT64 serial{};
     // id runs from recording until the present thread has signalled reuse.
@@ -182,7 +184,7 @@ struct Pacer {
         if (hz == cap) return;
         *this = {};
         hz = cap;
-        modLog("Firefly DLSS-G cap=%d Hz", hz);
+        modLog(MOD_NAME " DLSS-G cap=%d Hz", hz);
     }
     void present() {
         using namespace std::chrono;
@@ -219,7 +221,10 @@ struct Pacer {
 struct Generator {
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12Fence> fence;
-    Frame frames[3];
+    Frame frames[6]; // three in-flight pairs of guide captures
+    UINT64 packedFence[3]{}, pairId{};
+    unsigned nextDescriptor{};
+    void* companion{};
     Pacer pacer;
     UINT64 serial{}, realCount{}, extraCount{};
     ngx::Api api{};
@@ -315,6 +320,7 @@ struct Generator {
     bool create(Frame& f, ID3D12CommandQueue* queue, const Format& format) {
         if (handle && previous == format) return true;
         if (!wait(serial)) return false;
+        if (companion) api.release(std::exchange(companion, nullptr));
         if (handle) api.release(std::exchange(handle, nullptr));
         creation.number("CreationNodeMask", 1);
         creation.number("VisibilityNodeMask", 1);
@@ -335,21 +341,26 @@ struct Generator {
         UINT result = api.create(f.list.Get(), feature, creation.object, &handle);
         modLog(MOD_NAME " %s create %ux%u -> %ux%u fmt=%u result=0x%x", label(), format.rw, format.rh,
                format.width, format.height, format.format, result);
+        if (format.paired && result == 1 && handle) {
+            result = api.create(f.list.Get(), feature, creation.object, &companion);
+            modLog(MOD_NAME " DLSS-G stereo features left=%p right=%p result=%#x", handle, companion, result);
+            if (handle == companion) companion = nullptr;
+        }
         if (!f.submit(queue)) return stop("creation submission");
         modLog(MOD_NAME " %s creation submitted", label());
         if (FAILED(queue->Signal(fence.Get(), ++serial))) return stop("creation signal");
         f.serial = serial;
-        if (!wait(serial) || result != 1 || !handle || !f.next()) return stop("feature creation");
+        if (!wait(serial) || result != 1 || !handle || (format.paired && !companion) || !f.next()) return stop("feature creation");
         modLog(MOD_NAME " %s creation completed", label());
         previous = format;
         reset = true;
         return true;
     }
 
-    void inputs(Frame& f, UINT count) {
+    void inputs(Frame& f, UINT count, ID3D12Resource* color) {
         auto& c = f.camera;
         const auto& p = params;
-        p.resource("DLSSG.Backbuffer", f.real.Get());
+        p.resource("DLSSG.Backbuffer", color);
         p.resource("DLSSG.MVecs", f.motion.Get());
         p.resource("DLSSG.Depth", f.depth.Get());
         p.number("DLSSG.MultiFrameCount", count);
@@ -393,13 +404,14 @@ struct Generator {
         p.number("DLSSG.OutputInterpolatedSubrectHeight", previous.height);
     }
 
-    void sample(Frame& f, UINT count) {
+    void sample(Frame& f, UINT count, List* list = nullptr, ID3D12Resource* color = nullptr) {
         if (!metrics::requested() || previous.width < 2 * metrics::Patches::width ||
             previous.height < 2 * metrics::Patches::height || (realCount % 120 != 20 && realCount != 4) ||
             !f.patches.prepare(device.Get(), previous.format, count)) return;
-        auto* list = f.list.Get();
+        if (!list) list = f.list.Get();
+        if (!color) color = f.real.Get();
         for (UINT i = 0; i <= count; ++i) {
-            auto* image = i ? f.generated[i - 1].Get() : f.real.Get();
+            auto* image = i ? f.generated[i - 1].Get() : color;
             auto initial = i ? write : read;
             transition(list, image, initial, source);
             f.patches.sample(list, image, i);
@@ -439,7 +451,7 @@ struct Generator {
     }
 
     void render(Frame& f, IDXGISwapChain* chain, ID3D12CommandQueue* q,
-                UINT interval, UINT flags, Present original, UINT count, bool virtualBuffers) {
+                UINT interval, UINT flags, Present original, UINT count, bool virtualBuffers, Frame* left = nullptr) {
         ComPtr<IDXGISwapChain3> swap;
         Texture back;
         if (FAILED(chain->QueryInterface(IID_PPV_ARGS(&swap))) ||
@@ -460,7 +472,14 @@ struct Generator {
             stop("unsupported format");
             return;
         }
-        const Format format{UINT(d.Width), d.Height, f.rw, f.rh, d.Format};
+        const Format format{UINT(d.Width), d.Height, f.rw, f.rh, d.Format, left != nullptr};
+        Texture colors[2];
+        if (left && !stereo::pairColors(f.eye, &colors[0], &colors[1])) {
+            reset = true;
+            ++gaps;
+            if (gaps < 8) modLog("MFG pair=%llu missing colour inputs", f.eye.pair);
+            return;
+        }
         if (!stable(format) || !start()) return;
         if (count > maximum) {
             reset = true;
@@ -472,17 +491,22 @@ struct Generator {
             return;
         }
         for (UINT i = 0; i < std::max(count, 1u); ++i) {
-            if (!ensure(device.Get(), f.generated[i], format.width, format.height, d.Format, write)) {
+            if (!ensure(device.Get(), f.generated[i], format.width, format.height, d.Format, write) ||
+                (left && !ensure(device.Get(), left->generated[i], format.width, format.height, d.Format, write))) {
                 stop("generated allocation");
                 return;
             }
         }
-        f.patches.report();
         if (!create(f, q, format)) return;
         auto now = Clock::now();
         auto period = now - last;
         last = now;
         if (period > std::chrono::milliseconds(80) || f.camera.reset == 1) reset = true;
+        if (left) {
+            if (left->camera.reset == 1 || pairId + 1 != f.eye.pair) reset = true;
+            pairId = f.eye.pair;
+            if (!wait(packedFence[nextDescriptor])) return;
+        }
         ++realCount;
         if (realCount == 1) modLog(MOD_NAME " %s preparing first evaluation", label());
         auto* list = f.list.Get();
@@ -494,31 +518,74 @@ struct Generator {
 
         if (neuralMode()) { infer(f, back.Get(), q); return; }
         pacer.configure(interval ? -1 : settings::get().mfgHz);
-        inputs(f, count);
-        // Keep the real frame aside while Present advances the swapchain.
-        // Warm the motion history without showing generated images after cuts.
+        static const bool trace = [] {
+            char v[2]{};
+            return metrics::requested() || (GetEnvironmentVariableA("QUIVER_PAIR_TRACE", v, 2) == 1 && v[0] == '1');
+        }();
+        // The two cameras have different optical flow, camera motion and
+        // occlusions. Only combine outputs at the same interpolation time.
         bool changed = false, interrupted = false;
-        for (UINT i = 1; i <= count; ++i) {
-            params.number("DLSSG.MultiFrameIndex", i);
-            params.resource("DLSSG.OutputInterpolated", f.generated[i - 1].Get());
-            if (realCount == 1) modLog(MOD_NAME " DLSS-G first evaluation %u/%u", i, count);
-            UINT result = api.evaluate(list, handle, params.object, nullptr);
-            if (realCount == 1) modLog(MOD_NAME " DLSS-G first evaluation %u result=%#x", i, result);
-            if (result != 1) {
-                modLog(MOD_NAME " DLSS-G evaluation index=%u result=0x%x", i, result);
-                stop("evaluation");
-                // No generated frame is shown until every index succeeds.
-                list->Close();
-                return;
+        const bool timed = left && metrics::requested() && f.timer.init(device.Get(), q);
+        if (timed) f.timer.start(list);
+        for (unsigned eye = 0; eye < (left ? 2u : 1u); ++eye) {
+            Frame& view = left && !eye ? *left : f;
+            auto* color = left ? colors[eye].Get() : f.real.Get();
+            if (left) transition(list, color, dest, read);
+            inputs(view, count, color);
+            void* feature = eye ? companion : handle;
+            for (UINT i = 1; i <= count; ++i) {
+                params.number("DLSSG.MultiFrameIndex", i);
+                params.resource("DLSSG.OutputInterpolated", view.generated[i - 1].Get());
+                const UINT result = api.evaluate(list, feature, params.object, nullptr);
+                if (trace || realCount == 1 || result != 1)
+                    modLog("MFG evaluate pair=%llu eye=%u index=%u count=%u handle=%p reset=%u result=%#x",
+                           view.eye.pair, eye, i, count, feature, unsigned(reset), result);
+                if (result != 1) {
+                    stop("evaluation");
+                    // Never show a partial result if one eye failed.
+                    list->Close();
+                    return;
+                }
             }
+            if (left && !reset) sample(view, count, list, color);
+            if (left) transition(list, color, read, dest);
         }
-        if (!reset) sample(f, count);
+        if (timed) {
+            f.timer.stop(list);
+            f.timedPair = f.eye.pair;
+            f.timedCount = count;
+        }
+        if (!left && !reset) sample(f, count);
         for (UINT i = 0; !reset && i < count; ++i) {
-            copyBack(list, f.generated[i].Get(), write, back.Get());
+            if (left) {
+                auto* l = left->generated[i].Get();
+                auto* r = f.generated[i].Get();
+                transition(list, l, write, read);
+                transition(list, r, write, read);
+                if (!stereo::packGenerated(list, l, r, back.Get(), f.eye.swap, nextDescriptor * 5 + i, i + 1)) {
+                    list->Close();
+                    stop("generated packing");
+                    if (changed && f.next()) {
+                        copyBack(f.list.Get(), f.real.Get(), read, back.Get());
+                        f.submit(q);
+                    }
+                    return;
+                }
+                transition(list, l, read, write);
+                transition(list, r, read, write);
+            } else {
+                copyBack(list, f.generated[i].Get(), write, back.Get());
+            }
             if (!f.submit(q)) { stop("generated submission"); return; }
             changed = true;
             pacer.present();
             HRESULT hr = original(chain, interval, flags);
+            if (trace || hr != S_OK) {
+                LARGE_INTEGER time{};
+                QueryPerformanceCounter(&time);
+                modLog("MFG generated pair=%llu index=%u count=%u result=%#x qpc=%llu",
+                       f.eye.pair, i + 1, count, UINT(hr), UINT64(time.QuadPart));
+            }
             if (hr == S_OK) ++extraCount;
             if (!f.next() || FAILED(swap->GetBuffer(swap->GetCurrentBackBufferIndex(),
                                                        IID_PPV_ARGS(&back)))) {
@@ -543,6 +610,7 @@ struct Generator {
     }
     void clear() {
         if (!wait(serial)) return;
+        if (companion) api.release(std::exchange(companion, nullptr));
         if (handle) api.release(std::exchange(handle, nullptr));
         if (params.object) api.destroy(std::exchange(params.object, nullptr));
         if (creation.object) api.destroy(std::exchange(creation.object, nullptr));
@@ -554,9 +622,18 @@ struct Generator {
 };
 
 std::mutex presentMutex, captureMutex, tagsMutex;
-Tag guides[2];
-Camera latestView;
-UINT cameraViewport = UINT_MAX;
+struct Guides {
+    UINT64 number{};
+    Tag depth, motion;
+};
+std::array<Guides, 8> guides;
+Guides& guideSet(const eyes::Frame& frame) {
+    auto number = frame.stereo ? frame.number : 0;
+    auto& slot = guides[number % guides.size()];
+    if (slot.number != number) slot = {number, {}, {}};
+    return slot;
+}
+ViewHistory views;
 // Avoid COM teardown in DllMain during process exit under Wine.
 Generator& generator() {
     static auto* g = new Generator;
@@ -581,23 +658,24 @@ bool active() { return requested() || neuralMode(); }
 bool enabled() {
     if (!active() || !sdr || !compatiblePresent || failed) return false;
     auto options = settings::get();
-    if ((options.enabled && options.separation > 0) || !graphics::nativeFgDisabled()) return false;
-    if (neuralMode()) return (testMode() || options.neural) && neuralSupported &&
-                              options.mfg <= 1 && !dlss::gameFrameGenerationEnabled();
+    const bool stereo = options.enabled && options.separation > 0;
+    if (!graphics::nativeFgDisabled() || dlss::gameFrameGenerationEnabled() || !dlss::stereoCompatible()) return false;
+    if (stereo && (neuralMode() || !options.independent)) return false;
+    if (neuralMode()) return (testMode() || options.neural) && neuralSupported && options.mfg <= 1;
     // INI changes can bypass the live option validator. Never start
     // generation while a custom render size is pending or still applied.
     if (options.requestedMode() >= 33 || dlss::appliedScale()) return false;
-    return firefly && proxyReady && options.mfg >= 2 && UINT(options.mfg) <= maxMultiplier();
+    return proxyReady && options.mfg >= 2 && UINT(options.mfg) <= maxMultiplier();
 }
 } // namespace
 
 bool requested() {
     static const bool enabled = [] {
-        if (!firefly || neuralMode()) return false;
+        if (neuralMode()) return false;
 #ifdef LATEST_DLSS
         if (settings::get().prepareMfg) return true;
 #endif
-        if (!isolated()) return false;
+        if (!firefly || !isolated()) return false;
         char value[2]{};
         return GetEnvironmentVariableA("FIREFLY_FG_PROXY", value, sizeof value) == 1 && value[0] == '1';
     }();
@@ -639,32 +717,21 @@ void initialize(ID3D12CommandQueue* queue) {
     g.device = device;
 }
 
-void tag(UINT type, ID3D12Resource* resource, UINT state, UINT width, UINT height, UINT viewport) {
+void tag(UINT type, ID3D12Resource* resource, UINT state, UINT width, UINT height, UINT viewport,
+         const eyes::Frame& frame) {
     if (type > 1 || !enabled()) return;
     std::lock_guard lock(tagsMutex);
-    guides[type] = {resource, State(state), width, height, viewport};
+    auto& slot = guideSet(frame);
+    (type ? slot.motion : slot.depth) = {resource, State(state), width, height, viewport};
 }
 
-void camera(const void* constants, UINT viewport, bool modern) {
+void camera(const void* constants, UINT viewport, bool modern, const eyes::Frame& frame) {
     if (!constants || !enabled()) return;
     std::lock_guard lock(tagsMutex);
-    if (modern) {
-        // SL2 removed the paused flag. The prefix through reset is unchanged.
-        constexpr auto prefix = offsetof(Camera, paused);
-        static_assert(prefix == 416);
-        const auto* bytes = static_cast<const unsigned char*>(constants);
-        std::memcpy(&latestView, bytes, prefix);
-        latestView.paused = 0;
-        latestView.ortho = bytes[prefix];
-        latestView.dilated = bytes[prefix + 1];
-        latestView.jittered = bytes[prefix + 2];
-    } else {
-        std::memcpy(&latestView, constants, sizeof(latestView));
-    }
-    cameraViewport = viewport;
+    views.record(constants, viewport, modern, frame);
 }
 
-void capture(List* list, UINT viewport) {
+void capture(List* list, UINT viewport, const eyes::Frame& frame) {
     if ((requested() && prepared() && !limit.load()) || (neuralMode() && !neuralSupported)) {
         static std::once_flag once;
         std::call_once(once, [] {
@@ -677,7 +744,7 @@ void capture(List* list, UINT viewport) {
             } else {
                 if (caps.available("FrameGeneration.Available") == 1)
                     limit = 1 + std::clamp(caps.limit("DLSSG.MultiFrameCountMax"), 1u, 5u);
-                modLog("Firefly DLSS-G prepared maxMultiplier=%u", limit.load());
+                modLog(MOD_NAME " DLSS-G prepared maxMultiplier=%u", limit.load());
             }
             api.destroy(caps.object);
         });
@@ -687,10 +754,10 @@ void capture(List* list, UINT viewport) {
     Camera view;
     {
         std::lock_guard lock(tagsMutex);
-        depth = std::exchange(guides[0], {});
-        mv = std::exchange(guides[1], {});
-        if (cameraViewport != viewport) return;
-        view = latestView;
+        auto& slot = guideSet(frame);
+        depth = std::exchange(slot.depth, {});
+        mv = std::exchange(slot.motion, {});
+        if (!views.take(viewport, frame, view)) return;
     }
     // Recording must proceed while the previous frame's synthetic presents
     // are still in flight. Only the slot handoff takes the capture lock.
@@ -713,9 +780,24 @@ void capture(List* list, UINT viewport) {
     if (!width || !height || width > d.Width || height > d.Height || width > m.Width || height > m.Height ||
         d.SampleDesc.Count != 1 || m.SampleDesc.Count != 1 || (mv.width && mv.width != width) ||
         (mv.height && mv.height != height) || view.paused == 1 || view.ortho == 1) return;
+    if (frame.stereo && frame.pair % 300 == 1) {
+        const auto m = cameraMetrics(view, frame);
+        modLog("FG view frame=%llu pair=%llu eye=%u mv=%g,%g shift=%g projError=%g motionError=%g lens=%g",
+               frame.number, frame.pair, frame.eye, view.scale[0], view.scale[1], view.matrices[0][8],
+               m.inverse, m.motion, view.matrices[2][0]);
+    }
     Frame* slot = g.reserve();
     if (!slot) return;
     Frame& f = *slot;
+    f.motionSamples.report();
+    if (f.timedCount) {
+        const double ms = f.timer.milliseconds();
+        if (ms >= 0) modLog("MFG timing pair=%llu count=%u gpuMs=%.3f", f.timedPair, f.timedCount, ms);
+        f.timedCount = 0;
+    }
+    if (f.patches.count && f.eye.stereo)
+        modLog("MFG sample pair=%llu eye=%u", f.eye.pair, f.eye.eye);
+    f.patches.report();
     // The game's list may be a Streamline proxy. Create all private
     // resources and lists on the presenting queue's native device.
     if (!g.device) return;
@@ -735,7 +817,9 @@ void capture(List* list, UINT viewport) {
     if (FAILED(list->SetPrivateData(captureKey, sizeof id, &id))) return;
     copyGuide(list, depth, f.depth.Get());
     copyGuide(list, mv, f.motion.Get());
+    f.motionSamples.record(list, f.motion.Get(), frame, width, height);
     f.camera = view;
+    f.eye = frame;
     f.rw = width;
     f.rh = height;
     f.id = id;
@@ -760,7 +844,7 @@ void submitted(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* 
 }
 
 void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
-             UINT flags, Present original, bool virtualBuffers) {
+             UINT flags, Present original, bool virtualBuffers, const eyes::Frame& frame, bool completed) {
     if (!active()) return;
     std::lock_guard lock(presentMutex);
     auto& g = generator();
@@ -778,46 +862,74 @@ void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
     if (!enabled()) {
         neuralVisible = false;
         std::lock_guard lockTags(tagsMutex);
-        guides[0] = guides[1] = {};
-        cameraViewport = UINT_MAX;
+        guides = {};
+        views.clear();
     }
-    Frame* rendering;
+    // A held left stays in the ring until its right reaches the same
+    // direct queue. Match by render ID rather than whichever list the
+    // worker happened to submit first. Retire stale, never future, eyes.
+    const bool ready = enabled();
+    const auto options = settings::get();
+    const bool wantPair = options.enabled && options.independent && options.separation > 0;
+    Frame *rendering{}, *left{}, *retired[6]{};
+    unsigned n{};
     {
         std::lock_guard handoff(captureMutex);
-        rendering = g.submittedFrame();
-        if (!rendering) {
-            neuralVisible = false;
-            if (enabled()) {
-                if (g.realCount) ++g.gaps;
-                else if (nextId) {
-                    static unsigned missing;
-                    if (++missing == 120)
-                        modLog(MOD_NAME " %s waiting for submissions outstanding=%u pendingDrops=%u busyDrops=%u",
-                               label(), awaiting.load(), pendingDrops.load(), busyDrops.load());
+        if (frame.stereo) {
+            for (auto& f : g.frames) {
+                if (!f.owner) continue;
+                auto& e = f.eye;
+                if (e.stereo && e.number > frame.number) continue;
+                const bool matches = e.stereo && e.pair == frame.pair && e.swap == frame.swap;
+                if (ready && matches && !e.eye && !frame.eye && e.number == frame.number) continue;
+                if (ready && matches && frame.eye == 1) {
+                    if (!e.eye && e.number + 1 == frame.number) left = &f;
+                    if (e.eye == 1 && e.number == frame.number) rendering = &f;
                 }
+                retired[n++] = &f;
             }
-            g.observe();
-            g.reset = true;
-            return;
+        } else {
+            rendering = g.submittedFrame();
+            if (rendering && !rendering->eye.stereo) retired[n++] = rendering;
+            else if (rendering && (!wantPair || rendering->eye.number <= frame.number)) {
+                retired[n++] = rendering;
+                rendering = nullptr;
+            } else rendering = nullptr;
         }
     }
-    Frame& f = *rendering;
-    if (queue == f.owner.Get() && original && !failed && enabled()) {
-        UINT count = neuralMode() ? 0u : UINT(settings::get().mfg - 1);
-        g.render(f, chain, queue, interval, flags, original, count, virtualBuffers);
-    } else {
-        static unsigned skips;
-        if (enabled() && !failed && skips++ < 3)
-            modLog(MOD_NAME " %s bypassed queueMatch=%d present=%d interval=%u flags=%#x proxy=%d",
-                   label(), int(queue == f.owner.Get()), int(original != nullptr), interval, flags,
-                   int(virtualBuffers));
-        g.reset = true;
+    bool attempted{};
+    if (!frame.stereo || frame.eye) {
+        const bool match = !frame.stereo || (completed && left && rendering &&
+            left->owner.Get() == queue && left->rw == rendering->rw && left->rh == rendering->rh);
+        if (ready && frame.stereo == wantPair && rendering && rendering->owner.Get() == queue && match && original) {
+            const auto m = options.mfg;
+            const UINT count = neuralMode() || m <= 1 ? 0 : UINT(m - 1);
+            if (neuralMode() || (count && count <= 5)) {
+                attempted = true;
+                g.render(*rendering, chain, queue, interval, flags, original, count, virtualBuffers, left);
+            }
+        }
+        if (!attempted) {
+            neuralVisible = false;
+            if (ready && ++g.gaps % 120 == 1)
+                modLog(MOD_NAME " %s gap pair=%llu left=%d current=%d submitted=%u complete=%d "
+                       "present=%d outstanding=%u pending=%u busy=%u overlap=%u", label(), frame.pair,
+                       int(left != nullptr), int(rendering != nullptr), n, int(completed), int(original != nullptr),
+                       awaiting.load(), pendingDrops.load(), busyDrops.load(), lockDrops.load());
+            g.reset = true;
+        }
+        if (!frame.stereo || completed) g.observe();
     }
-    g.finish(f.owner.Get(), f);
-    g.observe();
+    for (unsigned i = 0; i < n; ++i) g.finish(retired[i]->owner.Get(), *retired[i]);
+    if (attempted && left) {
+        g.packedFence[g.nextDescriptor] = rendering->serial;
+        g.nextDescriptor = (g.nextDescriptor + 1) % std::size(g.packedFence);
+    }
     std::lock_guard handoff(captureMutex);
-    f.owner.Reset();
-    f.id = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        retired[i]->owner.Reset();
+        retired[i]->id = 0;
+    }
 }
 
 void resize() {
@@ -828,8 +940,8 @@ void resize() {
     syncRequested = false;
     neuralVisible = false;
     measured = 0.f;
-    guides[0] = guides[1] = {};
-    cameraViewport = UINT_MAX;
+    guides = {};
+    views.clear();
     auto& g = generator();
     for (auto& f : g.frames) {
         if (!f.owner) continue;

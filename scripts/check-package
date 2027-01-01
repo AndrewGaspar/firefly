@@ -44,7 +44,7 @@ def verify_options(schema):
     opts = schema["option"]
     jackson = name == "jackson"
     supports_mfg = jackson or args.latest_dlss
-    prepares_mfg = not jackson and args.latest_dlss
+    prepares_mfg = args.latest_dlss
     for key, expected in {
         "dlss.dlaa": jackson or args.latest_dlss,
         "dlss.scale": True,
@@ -93,11 +93,11 @@ def verify_options(schema):
         choices("dlss.model", ["0", *presets.values()])
         provider("dlss.sr.model", "dlss.model", presets)
     if supports_mfg:
-        stop = 7 if prepares_mfg or args.streamline else 5
+        stop = 7 if prepares_mfg else 5
         require(opts["dlss.mfg"].get("experimental") is True, "MFG must be marked experimental")
         choices("dlss.mfg", range(stop))
         provider("dlss.fg.frames", "dlss.mfg", {f"{n}x": str(n) for n in range(2, stop)},
-                 {"dlss.prepare_mfg": True} if prepares_mfg else None)
+                 {"dlss.prepare_mfg": True} if not jackson else None)
     if prepares_mfg:
         cap = opts["dlss.mfg_hz"]
         require((cap["min"], cap["max"], cap["default"]) == (60, 480, 0), "incorrect frame cap")

@@ -25,6 +25,6 @@ label = "Frame generation request"
 
 [metric.presented]
 kind = "gauge"
-label = "Presents per frame"
+label = "Presents per frame/pair"
 unit = "x"
-help = "Average presents per rendered frame over 30 frames. Zero means unavailable."
+help = "Average presents per rendered frame or complete stereo pair. Zero means unavailable."

@@ -289,6 +289,14 @@ int main(int argc, char**) {
     settings::config.separation = 0;
     beforePresent();
     assert(generated.mode == 1 && generated.count == 3);
+    // A direct NGX startup profile suppresses Streamline even if the
+    // player changes to mono during play.
+    settings::config.prepareMfg = true;
+    beforePresent();
+    assert(generated.mode == 0 && stereoCompatible());
+    settings::config.prepareMfg = false;
+    beforePresent();
+    assert(generated.mode == 1 && generated.count == 3);
     // A successful fallback to the game's active FG request must not
     // authorize stereo, even when suppression was requested live.
     settings::config.separation = 0.02f;

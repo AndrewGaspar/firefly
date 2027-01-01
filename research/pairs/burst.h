@@ -7,6 +7,32 @@
 #include "log.h"
 
 namespace burst {
+// Sequence proof for the final Vulkan presenter. Write after all generation
+// and packing so synthetic images never inherit blended source tags.
+inline void stamp(ID3D12GraphicsCommandList* list, D3D12_CPU_DESCRIPTOR_HANDLE target,
+                  UINT width, UINT height, UINT64 pair, bool swap, unsigned interpolation) {
+    static const bool enabled = [] {
+        wchar_t value[2]{};
+        return GetEnvironmentVariableW(L"QUIVER_LAB", nullptr, 0) &&
+               GetEnvironmentVariableW(L"QUIVER_PAIR_TAG", value, 2) == 1 && value[0] == L'1';
+    }();
+    if (!enabled || width < 32 || !height) return;
+    D3D12_RECT rect[2][32]{};
+    UINT count[2]{};
+    for (UINT i = 0; i < 2; ++i) {
+        const UINT tag = 0xa000u | ((interpolation & 7u) << 9u) |
+                         ((i ^ UINT(swap)) << 8u) | (UINT(pair) & 255u);
+        for (UINT bit = 0; bit < 16; ++bit) {
+            const LONG x = LONG(i * (width / 2) + bit);
+            const UINT value = (tag >> bit) & 1;
+            rect[value][count[value]++] = {x, LONG(height - 1), x + 1, LONG(height)};
+        }
+    }
+    constexpr float colours[2][4]{{0, 0, 0, 1}, {1, 1, 1, 1}};
+    for (UINT i = 0; i < 2; ++i)
+        list->ClearRenderTargetView(target, colours[i], count[i], rect[i]);
+}
+
 inline std::wstring directory() {
     wchar_t dir[MAX_PATH]{}, value[2]{};
     UINT n = GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", dir, MAX_PATH);

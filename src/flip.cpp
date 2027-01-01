@@ -1,5 +1,7 @@
 #include "flip.h"
+#include "flip_policy.h"
 #include "fg.h"
+#include "game_buffer.h"
 #include "log.h"
 #include <wrl/client.h>
 #include <algorithm>
@@ -10,7 +12,8 @@ namespace flip {
 namespace {
 using Microsoft::WRL::ComPtr;
 using Texture = ComPtr<ID3D12Resource>;
-constexpr UINT count = 3;
+constexpr UINT capacity = 4;
+std::atomic<IDXGISwapChain*> activeChain{};
 constexpr auto display = D3D12_RESOURCE_STATE_PRESENT;
 
 struct Slot {
@@ -21,7 +24,8 @@ struct Slot {
 };
 
 struct Ring {
-    Slot slots[count];
+    Slot slots[capacity];
+    UINT count{};
     ComPtr<ID3D12Fence> fence;
     UINT current{}, acquired{};
     UINT64 serial{};
@@ -40,7 +44,9 @@ struct Ring {
     // A failed allocation must never mix real and virtual images.
     bool create(IDXGISwapChain3* chain, ID3D12Resource* physical) {
         DXGI_SWAP_CHAIN_DESC1 desc{};
-        if (FAILED(chain->GetDesc1(&desc)) || desc.BufferCount != count) return false;
+        if (FAILED(chain->GetDesc1(&desc)) || desc.BufferCount < 2 ||
+            desc.BufferCount > capacity || current >= desc.BufferCount) return false;
+        count = desc.BufferCount;
         auto d = physical->GetDesc();
         if (d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
             d.DepthOrArraySize != 1 || d.MipLevels != 1 || d.SampleDesc.Count != 1 ||
@@ -53,19 +59,27 @@ struct Ring {
         heap.CreationNodeMask = heap.VisibleNodeMask = 1;
         d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
         d.Alignment = 0;
-        for (auto& slot : slots) {
+        for (UINT i = 0; i < count; ++i) {
+            auto& slot = slots[i];
+            // The game can write a different logical buffer than the index
+            // reported by DXGI. Follow its actual final transition for stereo.
+            const UINT label = i + 1;
             if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, display,
                                                         nullptr, IID_PPV_ARGS(&slot.image))) ||
+                FAILED(slot.image->SetPrivateData(game_buffer::indexKey, sizeof(label), &label)) ||
                 FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
                                                        IID_PPV_ARGS(&slot.allocator))) ||
                 FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, slot.allocator.Get(),
                                                   nullptr, IID_PPV_ARGS(&slot.list))) ||
+                // The blit returns the logical buffer to PRESENT too.
+                // Exclude that transition from the game's final-image hook.
+                FAILED(slot.list->SetPrivateData(game_buffer::indexKey, sizeof(label), &label)) ||
                 FAILED(slot.list->Close())) return false;
         }
         // The game's initial index matches the real swap chain. Its next
         // index advances once per game frame, including non-generated frames.
-        modLog("Virtual back buffers: %llux%u fmt=%u flags=%#x current=%u", d.Width, d.Height,
-               unsigned(d.Format), unsigned(d.Flags), current);
+        modLog("Virtual back buffers: %llux%u fmt=%u flags=%#x current=%u buffers=%u",
+               d.Width, d.Height, unsigned(d.Format), unsigned(d.Flags), current, count);
         return true;
     }
 
@@ -103,6 +117,7 @@ Ring* ring;
 bool attempted;
 
 void clear() {
+    activeChain.store(nullptr);
     if (ring) {
         if (ring->complete(ring->serial)) delete ring;
         else modLog("Virtual buffers: fence timeout, retaining in-flight images");
@@ -116,6 +131,10 @@ bool requested() {
     return fg::requested();
 }
 
+bool active(IDXGISwapChain* chain) {
+    return chain && activeChain.load() == chain;
+}
+
 void track(IDXGISwapChain3* chain) {
     std::lock_guard guard(mutex);
     if (chain == tracked) return;
@@ -124,7 +143,7 @@ void track(IDXGISwapChain3* chain) {
 }
 
 bool buffer(IDXGISwapChain* chain, UINT i, REFIID iid, void** out, HRESULT& hr) {
-    if (!out || !*out || i >= count) return false;
+    if (!out || !*out || i >= capacity) return false;
     // Obtain the initial index before taking the lock (the index is hooked).
     ComPtr<IDXGISwapChain3> sc;
     if (FAILED(chain->QueryInterface(IID_PPV_ARGS(&sc)))) return false;
@@ -134,7 +153,7 @@ bool buffer(IDXGISwapChain* chain, UINT i, REFIID iid, void** out, HRESULT& hr) 
     if (!attempted) {
         attempted = true;
         Texture physical;
-        if (initial >= count ||
+        if (initial >= capacity ||
             FAILED(static_cast<IUnknown*>(*out)->QueryInterface(IID_PPV_ARGS(&physical)))) return false;
         auto* staged = new (std::nothrow) Ring;
         if (!staged) return false;
@@ -145,8 +164,9 @@ bool buffer(IDXGISwapChain* chain, UINT i, REFIID iid, void** out, HRESULT& hr) 
             return false;
         }
         ring = staged;
+        activeChain.store(chain);
     }
-    if (!ring) return false;
+    if (!ring || i >= ring->count) return false;
     static_cast<IUnknown*>(*out)->Release();
     *out = nullptr;
     hr = ring->slots[i].image->QueryInterface(iid, out);
@@ -168,12 +188,12 @@ bool blit(IDXGISwapChain* chain, ID3D12CommandQueue* queue) {
         logged = true;
         return false;
     }
-    return ring->acquired == (1u << count) - 1;
+    return ring->acquired == (1u << ring->count) - 1;
 }
 
 void advance(IDXGISwapChain* chain, HRESULT hr) {
     std::lock_guard guard(mutex);
-    if (chain == tracked && ring && hr == S_OK) ring->current = (ring->current + 1) % count;
+    if (chain == tracked && ring && hr == S_OK) ring->current = next(ring->current, ring->count);
 }
 
 void resize(IDXGISwapChain* chain) {

@@ -19,6 +19,7 @@
 #include "dlss.h"
 #include "fg.h"
 #include "flip.h"
+#include "flip_policy.h"
 #include "log.h"
 #include "settings.h"
 #include "stereo.h"
@@ -156,7 +157,11 @@ Projection evaluated(uintptr_t token, UINT viewport) {
         const auto& p = history[(nextCamera - i - 1) % std::size(history)];
         if (p.token == token && p.viewport == viewport) return p;
     }
-    return projection;
+    // Never adopt a newer eye when the requested camera token is absent.
+    // The invalid viewport also suppresses depth capture and guide use.
+    Projection missing{};
+    missing.viewport = UINT_MAX;
+    return missing;
 }
 
 Depth depthOf(const Resource* r, Extent e, UINT viewport) {
@@ -232,7 +237,7 @@ bool tag1(const Resource* resource, UINT type, UINT viewport, const Extent* exte
     if (type <= 1) {
         auto d = ok ? depthOf(resource, extent ? *extent : Extent{}, viewport) : Depth{};
         if (type == depthTag) setDepth(d);
-        fg::tag(type, d.texture, d.state, d.extent.width, d.extent.height, viewport);
+        fg::tag(type, d.texture, d.state, d.extent.width, d.extent.height, viewport, eyes::render());
     }
     return ok;
 }
@@ -247,7 +252,7 @@ bool camera1(const Constants1* camera, UINT frame, UINT viewport) {
     }
     if (camera) {
         setCamera(&camera->value, viewport, eye, frame);
-        fg::camera(&camera->value, viewport);
+        fg::camera(&camera->value, viewport, false, eye);
     }
     return originalCamera1(camera, frame, viewport);
 }
@@ -257,7 +262,7 @@ bool eval1(ID3D12GraphicsCommandList* list, UINT feature, UINT frame, UINT viewp
         if (pairTrace()) modLog("SL legacy eval token=%u render=%llu", frame, p.camera.number);
         dlss::beforeEvaluate(p.camera);
         capture(list, viewport, nullptr, &p);
-        fg::capture(list, viewport);
+        if (p.viewport == viewport) fg::capture(list, viewport, p.camera);
     }
     return originalEval1(list, feature, frame, viewport);
 }
@@ -298,7 +303,7 @@ int camera2(const Constants2* camera, const void* frame, const Viewport* view) {
     }
     if (camera && view) {
         setCamera(&camera->value, view->id, eye, reinterpret_cast<uintptr_t>(frame));
-        fg::camera(&camera->value, view->id, true);
+        fg::camera(&camera->value, view->id, true, eye);
     }
     return originalCamera2(camera, frame, view);
 }
@@ -326,11 +331,11 @@ int eval2(UINT feature, const void* frame, const Header** inputs, UINT count,
         capture(list, viewport, local ? &d : nullptr, &p);
         // Both tags must be supplied on this evaluation. Do not mix in
         // earlier global resources or guides from another viewport.
-        if (local && motion) {
+        if (local && motion && p.viewport == viewport) {
             auto mv = depthOf(*motion, viewport);
-            fg::tag(0, d.texture, d.state, d.extent.width, d.extent.height, viewport);
-            fg::tag(1, mv.texture, mv.state, mv.extent.width, mv.extent.height, viewport);
-            fg::capture(list, viewport);
+            fg::tag(0, d.texture, d.state, d.extent.width, d.extent.height, viewport, p.camera);
+            fg::tag(1, mv.texture, mv.state, mv.extent.width, mv.extent.height, viewport, p.camera);
+            fg::capture(list, viewport, p.camera);
         }
     }
     return originalEval2(feature, frame, inputs, count, list);
@@ -438,21 +443,26 @@ HRESULT STDMETHODCALLTYPE getBuffer(IDXGISwapChain* chain, UINT i, REFIID iid, v
     return hr;
 }
 
-bool beforePresent(IDXGISwapChain* chain, UINT interval, UINT flags, fg::Present real) {
-    if (flags & DXGI_PRESENT_TEST) return false;
+struct Display {
+    bool held{};
+    UINT64 pair{};
+};
+
+Display beforePresent(IDXGISwapChain* chain, UINT interval, UINT flags, fg::Present real) {
+    if (flags & DXGI_PRESENT_TEST) return {};
     static std::atomic<bool> entered;
     const bool first = !entered.load(std::memory_order_relaxed) && !entered.exchange(true);
     if (first) modLog("First present on %p, interval=%u flags=%#x", chain, interval, flags);
     auto queue = presentingQueue(chain);
-    if (!queue) return false;
+    if (!queue) return {};
     settings::poll();
     dlss::beforePresent();
     auto s = settings::get();
-    const bool expectsProxy = firefly && flip::requested();
+    const bool expectsProxy = flip::requested();
     const bool virtualized = expectsProxy && flip::blit(chain, queue.Get());
     const bool packed = wantsStereo(s);
     const auto frame = eyes::present();
-    // Part I advances the game's logical buffer even for a held left
+    // Advance the game's logical buffer even for a held left
     // eye. Never skip a flip while the game renders to physical buffers.
     const bool mayHold = virtualized && real && !(flags & ~DXGI_PRESENT_ALLOW_TEARING);
     const auto result = stereo::present(chain, queue.Get(), packed ? s.separation : 0.0f,
@@ -468,11 +478,31 @@ bool beforePresent(IDXGISwapChain* chain, UINT interval, UINT flags, fg::Present
         }
         settings::reportPair(frame, result.packed, issue);
     } else settings::report(result.packed);
-    // Drain outstanding captures, but never rotate a partially virtualized
-    // swap chain or write interpolated output over a stereo pair.
-    const bool suppressGeneration = packed || (expectsProxy && !virtualized);
-    fg::present(chain, queue.Get(), interval, flags, suppressGeneration ? nullptr : real, virtualized);
-    return result.held;
+    // Always retire submitted guides. Only a fresh, packed right eye may
+    // generate a stereo output. A repeated pair never advances FG history.
+    const flip::Policy policy{expectsProxy, virtualized, s.enabled && s.separation > 0,
+                              packed && s.independent};
+    const bool completed = policy.completed(frame, result.packed && result.paired, result.held);
+    const bool generate = policy.allowGeneration(frame, completed);
+    fg::present(chain, queue.Get(), interval, flags, generate ? real : nullptr, virtualized,
+                frame, completed);
+    return {result.held, completed && virtualized && s.mfg >= 2 ? frame.pair : 0};
+}
+
+void afterPresent(IDXGISwapChain* chain, UINT flags, Display display, HRESULT hr) {
+    if (flags & DXGI_PRESENT_TEST) return;
+    if (flip::requested()) flip::advance(chain, hr);
+    if (display.pair && pairTrace()) {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        static const auto frequency = [] {
+            LARGE_INTEGER f{};
+            QueryPerformanceFrequency(&f);
+            return f.QuadPart;
+        }();
+        modLog("MFG real pair=%llu result=%#x qpc=%llu frequency=%llu",
+               display.pair, unsigned(hr), UINT64(now.QuadPart), UINT64(frequency));
+    }
 }
 
 void beforeResize(IDXGISwapChain* chain) {
@@ -485,7 +515,7 @@ void beforeResize(IDXGISwapChain* chain) {
         nextCamera = 0;
     }
     fg::resize();
-    if (firefly && flip::requested()) flip::resize(chain);
+    if (flip::requested()) flip::resize(chain);
     stereo::resize();
 }
 
@@ -508,18 +538,19 @@ HRESULT STDMETHODCALLTYPE colorSpace(IDXGISwapChain3* chain, DXGI_COLOR_SPACE_TY
 HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT flags) {
     if (inPresent) return originalPresent(chain, interval, flags);
     inPresent = true;
-    const bool held = beforePresent(chain, interval, flags, originalPresent);
-    auto hr = held ? S_OK : originalPresent(chain, interval, flags);
-    if (firefly && flip::requested() && !(flags & DXGI_PRESENT_TEST)) flip::advance(chain, hr);
+    const auto display = beforePresent(chain, interval, flags, originalPresent);
+    auto hr = display.held ? S_OK : originalPresent(chain, interval, flags);
+    afterPresent(chain, flags, display, hr);
     inPresent = false;
     return hr;
 }
 HRESULT STDMETHODCALLTYPE present1(IDXGISwapChain1* chain, UINT interval, UINT flags, const DXGI_PRESENT_PARAMETERS* p) {
     if (inPresent) return originalPresent1(chain, interval, flags, p);
     inPresent = true;
-    beforePresent(chain, interval, flags, nullptr);
-    auto hr = originalPresent1(chain, interval, flags, p);
-    if (firefly && flip::requested() && !(flags & DXGI_PRESENT_TEST)) flip::advance(chain, hr);
+    const bool full = !p || (!p->DirtyRectsCount && !p->pScrollRect && !p->pScrollOffset);
+    const auto display = beforePresent(chain, interval, flags, full ? originalPresent : nullptr);
+    auto hr = display.held ? S_OK : originalPresent1(chain, interval, flags, p);
+    afterPresent(chain, flags, display, hr);
     inPresent = false;
     return hr;
 }
@@ -552,7 +583,7 @@ void track(IUnknown* device, IDXGISwapChain* chain) {
     patch(sc.Get(), 13, originalResize, resize);
     patch(sc.Get(), 38, originalColorSpace, colorSpace);
     patch(sc.Get(), 39, originalResize1, resize1);
-    if (firefly && flip::requested() && originalPresent && originalResize) {
+    if (flip::requested() && originalPresent && originalResize) {
         patch(sc.Get(), 36, originalIndex, currentIndex);
         if (!originalIndex) return;
         flip::track(sc.Get());

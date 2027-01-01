@@ -133,7 +133,7 @@ bool dirty(void* frame) {
         return changed;
     const auto s = settings::get();
     if (dlss::configuredModel() == s.model && dlss::configuredMode() == s.requestedMode()) return changed;
-    if (s.mfg > 1 || !nativeFgDisabled() || waitingForScale(s)) return changed;
+    if (s.generationBlocksRefresh() || !nativeFgDisabled() || waitingForScale(s)) return changed;
     scaleBeforeDrain = s.requestedMode();
     refreshRequested = true;
     return true;
@@ -148,7 +148,7 @@ void released() {
     auto s = settings::get();
     // Releasing the old DLSS session clears the activity marker. Reuse
     // the request checked before the drain if it is still current.
-    if (s.mfg > 1 || !nativeFgDisabled() || s.requestedMode() != scaleBeforeDrain ||
+    if (s.generationBlocksRefresh() || !nativeFgDisabled() || s.requestedMode() != scaleBeforeDrain ||
         (scaleBeforeDrain >= 33 && !fixedDlss())) return;
     if (s.model != dlss::configuredModel() && !dlss::freeLegacyResources())
         modLog("Graphics DLSS preset will wait for the next NGX creation");
@@ -216,7 +216,8 @@ bool calculateSize(BYTE* context, const BYTE* config) {
     observeDisplay(config);
     int value = requestedScale.exchange(-1);
     const auto s = settings::get();
-    if (value < 0 || value != s.requestedMode() || s.mfg > 1 ||
+    if (value < 0 || value != s.requestedMode() || s.generationBlocksRefresh() ||
+        !nativeFgDisabled() || dlss::gameFrameGenerationEnabled() ||
         (value >= 33 && !fixedDlss())) return calculate(context, config);
     dlss::reconfigureMode(value, s.model);
     calculate(context, config);
@@ -246,7 +247,7 @@ bool enforce(BYTE* app) {
     static std::once_flag seen;
     std::call_once(seen, [] { modLog("Graphics render thread polling display settings"); });
     auto s = settings::get();
-    if (s.requestedMode() == dlss::configuredMode() || s.mfg > 1 || !nativeFgDisabled() ||
+    if (s.requestedMode() == dlss::configuredMode() || s.generationBlocksRefresh() || !nativeFgDisabled() ||
         dlss::gameFrameGenerationEnabled() || waitingForScale(s))
         return changed;
     // The native callback waits for the preceding frame before calling

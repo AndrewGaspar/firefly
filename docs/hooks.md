@@ -54,25 +54,51 @@ snapshot and a later snapshot. After changing a slider, check the original and
 overridden values in the next snapshot log. Setting the control back to the
 game's value should immediately restore the original number.
 
-## Part I flip chain experiment
+## Two buffer rotations
 
-The splash screen uses GetCurrentBackBufferIndex. Gameplay selects a texture
-by frame number modulo three in the tested build. Extra presentations can
-rotate DXGI to a different image from the one the engine writes. A 4×
-multiplier happens to add one complete rotation.
+Part I normally uses three images. Part II uses two on the measured
+swapchain. A generated presentation advances DXGI's current image while the
+game stays on the same render. A held left view advances the game while
+DXGI keeps displaying the previous complete pair. Each therefore needs
+its own buffer index.
 
-For a dedicated lab run with the optional DLSS runtimes, set
-`prepare_mfg=1` under `[dlss]` in `firefly.ini` **before launch**. Start in mono
-with frame generation off. Check the first three virtual frames, the acquired
-mask (0x7 means all three images), then check movement and transitions. The
-game receives three committed textures through GetBuffer. Before presentation
-the mod copies the logical image to DXGI's actual current buffer on the direct
-queue. Internal buffer requests access the physical images. Only the final
-successful game presentation advances the logical index. A resize discards
-the virtual chain after its copies finish. Generation waits until all three
-images have been acquired and the current copy has succeeded. During stereo
-the logical image still reaches DXGI, then stereo packs both eyes into that
-physical buffer while generation stays suspended.
+For the optional direct NGX path, select `prepare_mfg=1` under `[dlss]`
+before launching a build with the updated DLSS runtimes. The mod creates
+all logical images before returning the first one to the game. The game
+receives these textures through `GetBuffer` and sees the logical index
+through `GetCurrentBackBufferIndex`. Internal presentation code sees the
+physical buffers. A resize drains generation and releases the virtual
+chain after its queued copies finish.
+
+A game can write another buffer than the reported index. The compositor
+identifies the logical image at the game's final transition to PRESENT.
+It ignores the mod's own copy lists. The marker and image travel together
+on the direct queue. Capture remains in camera order even if the player
+swaps the displayed eyes.
+
+| Event | Logical rotation | Physical rotation |
+| --- | --- | --- |
+| Startup, invalid pair or unpaired render | Once on success | Normal game presentation |
+| New left view while a prior complete pair is visible | Once | Held on compatible virtual chains |
+| New right view completing a pair | Once on success | One per generated pair, then one for the real pair |
+| DXGI test | None | None |
+
+Generating stereo requires all logical images to have been acquired, a
+successful blit, a fresh pair, and matching guide and camera identities
+from both eyes. An unknown camera token cannot borrow a neighboring
+eye's projection. A repeated pair may remain visible but never seeds a
+new generated output. Mono generation and depth stereo cannot supply
+the independent pair input.
+
+In the lab, start with `mfg=1` and the game's frame generation disabled.
+Check the acquisition mask (`0x7` in Part I and `0x3` in Part II).
+With `QUIVER_PAIR_TRACE=1`, verify that a repeat with `held=1` alternates
+with a complete pair with `held=0` during continuous play. When testing an active
+multiplier, compare each `MFG generated` entry with its eventual
+`MFG real` pair ID. Their performance counter values measure presentation
+calls. Display scanout must be measured separately.
+
+### Earlier mono testing
 
 At 1920×1080 on the RTX 5090 the first three virtual indices followed the
 physical indices through splash and menu. After enabling 2× in the intro
@@ -81,7 +107,7 @@ through 6× and back to disabled preserved movement and the pause screen.
 These checks verify the engine's buffer rotation. See the [DLSS test
 notes](dlss.md) for generation counts and pacing limitations.
 
-The lab override `env.FIREFLY_FG_PROXY=1` can also activate this path. Remove
+The Part I lab override `env.FIREFLY_FG_PROXY=1` can also activate this path. Remove
 it with `quiver lab edit INSTANCE env.FIREFLY_FG_PROXY=` and turn off
 `prepare_mfg` before testing normal buffer behavior on a new launch.
 

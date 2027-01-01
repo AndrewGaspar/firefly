@@ -45,9 +45,9 @@ Quiver can route its standard Tweaks controls to the active mod. In a compatible
 | --- | --- | --- |
 | `dlss.sr.scale` and `dlss.sr.ratio` | `dlss.scale` | Game, DLAA, Quality, Balanced, Performance, Ultra Performance, Custom |
 | `dlss.sr.model` | `dlss.model` | J and K in stock Jackson, Recommended and J through M with updated runtimes |
-| `dlss.fg.frames` | `dlss.mfg` | 2× through 4× in Jackson, up to 6× with updated Streamline or in prepared Firefly |
+| `dlss.fg.frames` | `dlss.mfg` | 2× through 6× with preparation, subject to GPU support. Jackson also supports the game's generator in mono. |
 
-Turn off **Force DLAA** where available to change the render resolution. This switch preserves the native-resolution lock in older profiles. Firefly requires the [updated DLSS runtime](build.md) for DLAA. With Part I's original library, 100% requests DLSS Quality at native resolution. Disable frame generation before changing render resolution. Both games rebuild rendering resources during play. Dynamic frame generation remains unsupported.
+Turn off **Force DLAA** where available to change the render resolution. This switch preserves the native-resolution lock in older profiles. Firefly requires the [updated DLSS runtime](build.md) for DLAA. With Part I's original library, 100% requests DLSS Quality at native resolution. Turn off in-game frame generation before changing resolution. Both games rebuild rendering resources during play. Dynamic frame generation remains unsupported.
 
 For a custom size, choose a fixed DLSS quality in the game, turn off dynamic resolution and enter **50–100** under **DLSS render resolution**. In Tweaks, choose **Custom** and set the percentage. It applies to width and height. At 4K, 75% requests about 2880×1620, with small adjustments for buffer alignment. Wait a moment after moving the slider for the renderer to resize.
 
@@ -78,6 +78,19 @@ Use `quiver tweaks plan` to check which settings your profile and hardware suppo
 **Max frame rate** can change live through Quiver Sight. Without Sight, it uses the launch-time limiter. Leave **Stereo 3D frames** on **Auto** so the mod can signal each switch between mono and stereo.
 
 Quiver’s texture filtering and LOD bias overrides target older Direct3D games. Neither game uses them. Use the game's own low-latency settings where available.
+
+## Frame generation with independent cameras
+
+The experimental controls in 0.6 require [updated NVIDIA runtimes](build.md). Use a separate profile for generation so you can return to ordinary stereo without changing its settings.
+
+1. In the game, turn off frame generation, dynamic resolution, VSync and HDR. Select a fixed DLSS quality.
+2. In Quiver, enable **Half side-by-side 3D** and choose **Independent cameras**. Select **DLAA (native)** or another named DLSS mode.
+3. Turn on **Prepare DLSS frame generation** and restart the game. This startup choice reserves extra buffers. Turn it off and restart to release them.
+4. Start at **2×**. Check **Eye pair** and **Presents per frame/pair** during gameplay. A steady reading near 2 means the mod is presenting about two frames per rendered stereo pair. A request alone does not confirm generation.
+
+Adjust the multiplier or output cap while playing. The cap includes generated frames. At a 165 Hz cap, 6× allows just 27.5 newly rendered pairs per second, which can make input feel less responsive. Choose a lower multiplier if that happens.
+
+Legacy depth reprojection pauses generation. Custom render percentages and neural rendering require generation off. In Jackson, leave preparation off to use the game's own DLSS frame generation in mono. Enable that mode in the game first. The original Streamline runtime supports up to 4× this way, and the updated runtime supports up to 6×.
 
 ## Camera comfort
 
@@ -114,11 +127,11 @@ An accepted change can still depend on a game setting or a frame with valid dept
 | `eyes` | Shows the last complete pair number or the reason a pair is unavailable. A pair can repeat while the next left eye renders. **Split DLSS history** means the eyes use separate histories. **Reset requested** means the mod asked DLSS to discard history. **No DLSS history** means DLSS is inactive. If TAA leaves trails between the eyes, try fixed-quality DLSS. |
 | `graphics` | **Render snapshot active** means the mod has seen a compatible render settings copy. |
 | `dlss` | Reports the DLSS or DLAA request and preset hint submitted to the runtime. **Waiting for DLSS** means the game hasn't evaluated DLSS recently. Driver overrides may change the final model. |
-| `generation` | Reports the frame generation request and the runtime limit. Quiver rejects live requests above the supported limit. Stereo pauses generation until you return to mono. |
-| `presented` | Average DXGI presents per rendered frame over a 30-frame window. Zero means no recent measurement. |
+| `generation` | Reports the requested multiplier, generation mode and runtime limit, or the reason generation is waiting. Quiver rejects live requests above the supported limit. |
+| `presented` | Average DXGI presents per rendered mono frame or complete stereo pair. Zero means no recent measurement. |
 | `neural` (local neural builds only) | Indicates whether neural rendering is active or waiting for the runtime or an eligible frame. |
 
-The generation metrics appear in Jackson and the optional NVIDIA runtime build of Firefly. In Jackson, enable DLSS Frame Generation in the game first. In Firefly, select **Prepare DLSS frame generation** and restart with fixed-quality DLSS, VSync off, HDR off and native frame generation off. You can then change the multiplier and output cap while playing.
+The generation metrics appear in Jackson and the optional NVIDIA runtime build of Firefly. See [frame generation with independent cameras](#frame-generation-with-independent-cameras) for setup.
 
 For stereo, select a fixed DLSS quality level in the game and start with frame generation off. See [stereo tuning](stereo.md) and [DLSS controls](dlss.md) for runtime differences between games and builds.
 

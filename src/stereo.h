@@ -33,6 +33,16 @@ Presentation present(IDXGISwapChain* chain, ID3D12CommandQueue* queue,
                      float separation, float convergence, bool swapEyes,
                      const eyes::Frame* camera, bool mayHold);
 
+// Call after present() and before the next render or resize on the same
+// direct queue. Both returned textures are AddRef'd in COPY_DEST state,
+// in camera order regardless of the display swap. Restore after use.
+bool pairColors(const eyes::Frame& right, ID3D12Resource** left, ID3D12Resource** rightColor);
+// Inputs in NON_PIXEL_SHADER_RESOURCE, target in PRESENT, all restored
+// before returning. Caller fences slot [0,15] before reusing it.
+bool packGenerated(ID3D12GraphicsCommandList* list, ID3D12Resource* left,
+                   ID3D12Resource* right, ID3D12Resource* physical, bool swap, unsigned slot,
+                   unsigned interpolation);
+
 // Most recently retired GPU frame, about four frames behind the display.
 bool hasDepth();
 

@@ -21,6 +21,11 @@ struct Settings {
     int mfg = 0;
     int mfgHz = 0;
     bool prepareMfg = false;
+    // Prepared generation uses its own handles and follows named DLSS
+    // resolution changes. Custom sizing still requires generation off.
+    bool generationBlocksRefresh() const {
+        return mfg > 1 && (!prepareMfg || requestedMode() >= 33);
+    }
     bool neural = false;
     float filmGrain = -1.0f;
     float chromaticAberration = -1.0f;
