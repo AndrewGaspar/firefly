@@ -5,6 +5,10 @@ private [Quiver](https://github.com/AndrewGaspar/quiver) lab. The commands here
 run on the game host. Steam must already be running for Quiver's Steam barrier.
 Use a unique lab name and leave other instances alone.
 
+For independent cameras, see the [4K gameplay results](#4k-gameplay-on-050)
+and [camera test procedure](stereo-test-plan.md). The measurements from
+0.2 through 0.4 below cover the earlier depth reprojection mode.
+
 ## Prepare Part I
 
 ```bash
@@ -46,13 +50,17 @@ corresponding lab files. Keep these files, screenshots and logs private.
 
 ## Reach the intro
 
-Build the mod and use a private copy of the mod directory to change its INI.
+Build the mod and make a private copy of its `mod` directory. For example,
+use `scripts/build --latest-dlss firefly` and copy `build-latest/firefly/mod`.
 The tested profile uses NVIDIA DLSS Super Resolution, Quality, with frame
 generation off in **Options → Display**. At 1920×1080 the unmodified game
-reported 1280×720 rendered. Enable stereo in the copy's `firefly.ini`.
+reported 1280×720 rendered. In the copy's `firefly.ini`, use `enabled=1`,
+`method=cameras`, `separation=0.006` and `convergence=3` under `[stereo]`.
+In a latest-runtime build, `scale=3`, `model=11` and `dlaa=0` under
+`[dlss]` select Quality K. Keep `mfg=0` for stereo.
 
 ```bash
-lab launch firefly --mod build/firefly/mod --wait frame --bg
+lab launch firefly --mod /path/to/private/mod --wait frame --bg
 # Substitute the ID printed above.
 lab job wait JOB_ID
 lab shot firefly
@@ -81,6 +89,14 @@ lab shot firefly
 
 Once the player can move, leave the camera still on a textured scene with
 objects at several distances. Keep the screenshots outside the repository.
+Check `lab sight firefly` and collect `lab logs firefly` while playing.
+For 0.5.0 cameras, run the following SDK check on the downloaded run.
+
+```bash
+tests/lab-sdk /path/to/private/mod /path/to/run/sdk.json --cameras --no-right-first
+```
+
+Check normal, swapped and mono views in the same scene.
 
 ```bash
 lab shot firefly /tmp/first.png
@@ -88,8 +104,7 @@ lab set firefly 'mod:[stereo]swap_eyes=1' --wait
 lab shot firefly /tmp/swapped.png
 lab set firefly 'mod:[stereo]enabled=0' 'mod:[stereo]swap_eyes=0' --wait
 lab shot firefly /tmp/mono.png
-lab set firefly 'mod:[stereo]enabled=1' 'mod:[stereo]separation=0.012' \
-    'mod:[stereo]convergence=2' --wait
+lab set firefly 'mod:[stereo]enabled=1' --wait
 python3 tests/disparity.py /tmp/first.png --swapped /tmp/swapped.png --mono /tmp/mono.png
 lab kill firefly
 lab down firefly
@@ -102,6 +117,8 @@ Motion, lighting changes and repeated textures introduce outliers. The
 mono capture should have far fewer matches. Its remaining matches are
 usually coincidental, so their disparities aren't meaningful.
 
+## Legacy depth reprojection
+
 A 3840×2160 lab test using DLAA and preset K measured 248 matches in
 the bedroom. Horizontal 5th, median and 95th percentiles were −13.3,
 +0.2 and +26.7 pixels per 1920-pixel eye. After swapping eyes these
@@ -111,7 +128,7 @@ These checks cover the game output in the lab, without testing display
 hardware or comfort. The effect is depth reprojection, so occluded surfaces
 and reflections can appear wrong. Menus and subtitles need visual review.
 
-## Check HUD alignment
+### Check HUD alignment in depth mode
 
 On the English 1920×1080 SDR title screen, the **Press any key** text
 appeared over a dark patch of wall. Toggle protection without moving
@@ -136,7 +153,7 @@ In a 1080p DLAA preset M run, the horizontal text offset was −0.05 pixels
 with protection, +17.60 without, and 0 after restoring it. The median
 scene disparity stayed near +12 pixels throughout.
 
-## Preset M at 4K
+### Preset M at 4K in depth mode
 
 With commit `5c67e2e` built using `scripts/build --latest-dlss`, the
 Hometown run used stereo from startup, separation and near limit 0.020,
