@@ -1,4 +1,13 @@
 // Shared by the pixel shader and the native geometry regression tests.
+// For scene colour C and UI opacity a, a channel of the blended pixel must
+// be between (1-a)C and (1-a)C+a. Solve both inequalities for a, allowing
+// a small quantization error. The strongest bound across RGB wins.
+float opacityBound(float finalColour, float background) {
+    float delta = finalColour - background;
+    return saturate(max((delta - 0.002f) / max(1.0f - background, 0.003f),
+                        (-delta - 0.002f) / max(background, 0.003f)));
+}
+
 // Limit crossed disparity to the selected comfort range. Compress close-ups
 // smoothly so the actor's face keeps some shape even very near the camera.
 float offset(int x, int y, float farOffset, float limit) {

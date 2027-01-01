@@ -65,9 +65,21 @@ percentages of one packed eye's width.
 | Stream crossing | 415 | −1.812% | −1.422% | −0.254% | 0 px |
 | Farther along the trail | 342 | −1.758% | −1.412% | −0.315% | 1 px |
 
-The images show some stretching at the outer edges. This test covers
-the packed game image in the lab. A physical stereo display still needs
-an eye-order and comfort check.
+Those captures showed horizontal stretching at the image boundaries.
+With the edge taper introduced in `6cef017`, the disparity test's
+`--edges` check found zero and one repeated rows in the two ten-pixel
+strips along the center seam at the stream crossing. The earlier capture
+had 1,718 and 1,187 repeated rows. Farther along the trail, the new shader
+had zero repeated rows on all four eye boundaries. The new median
+disparities were −1.443% and −1.428% respectively. A physical stereo
+display still needs an eye-order and comfort check.
+
+In three consecutive 600-frame gameplay samples, all frames had fresh
+depth. Mean GPU time for the stereo composite was 0.387, 0.621 and
+0.561 ms per frame on the shared RTX 5090. These timings cover the
+composite alone. In the same run, live `fov_scale` changes widened
+the camera from 73° to 83.95° and back, and `camera_shake` changed from
+1 to 0 and back to 1.
 
 In a separate run on the same scene, switching eye order changed median
 disparity from −1.193% to +1.208%. With the driver override absent,
@@ -97,11 +109,23 @@ two seconds.
 | 4 | 4× | 4.015× |
 | 0 | Restore game setting | 2.012× |
 
+With the six optional Streamline 2.14.16 DLLs, the same hardware
+reported a limit of five generated frames. One Patrol round measured
+1.989×, 3.012×, 4.021×, 5.000× and 6.000× for the 2× through 6×
+requests. Returning to the game's setting restored 2.000×. These
+ratios count presentations relative to rendered frames. GPU load
+varied during the run, so they don't measure a frame rate increase.
+
 Keep frame generation **off** for stereo. With both features active
 at 2× in a development build, only 296 of the first 600 displayed frames
 had fresh depth. Two captures had median disparity of 0% and −1.209%.
 That alternation between identical views and stereo pairs can be
-uncomfortable.
+uncomfortable. Jackson now suppresses DLSS frame generation when stereo
+is active with nonzero separation. In the 2.14.16 run, one capture
+was still flat during the transition. After the switch settled, Quiver
+reported 1.00×, Jackson counted 30 presentations for 30 evaluations,
+and a capture showed −1.182% median disparity. Returning to mono
+resubmitted the native frame generation request successfully.
 
 ## Chapter checks
 

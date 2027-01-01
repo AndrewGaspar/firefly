@@ -42,6 +42,27 @@ void plane(float inverseZ, float displacement) {
 }
 
 int main() {
+    // A clean scene must move fully. Black and white overlays provide a
+    // tight bound, including translucent antialiased edges. An arbitrary
+    // tint can only provide a lower bound on the actual opacity.
+    for (int i = 0; i <= 255; ++i) {
+        float background = i / 255.f;
+        assert(opacityBound(background, background) == 0);
+        for (float alpha : {0.f, 0.1f, 0.5f, 0.9f, 1.f}) {
+            for (float tint : {0.f, 0.3f, 1.f}) {
+                float base = background + (tint - background) * alpha;
+                float bound = opacityBound(base, background);
+                assert(bound >= 0 && bound <= alpha + 1e-6f);
+                if ((tint == 1 && background < .75f) || (tint == 0 && background > .25f))
+                    assert(alpha - bound < .0081f);
+                for (float eye : {0.f, .4f, 1.f}) {
+                    float composite = saturate(base + (eye - background) * (1 - bound));
+                    if (alpha == 0) assert(abs(composite - eye) < 1e-6f);
+                }
+            }
+        }
+    }
+
     for (bool reverse : {false, true}) {
         depthScale = reverse ? 10.f : -10.f;
         depthBias = reverse ? 0.f : 10.f;

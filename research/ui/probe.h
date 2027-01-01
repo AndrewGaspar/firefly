@@ -9,6 +9,8 @@
 #include "log.h"
 
 namespace ui_probe {
+constexpr auto sceneFormat = std::string_view(MOD_ID) == "firefly" ?
+    DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
 using List = ID3D12GraphicsCommandList;
 using Barrier = void (STDMETHODCALLTYPE *)(List*, UINT, const D3D12_RESOURCE_BARRIER*);
 inline Barrier original;
@@ -88,7 +90,7 @@ inline void STDMETHODCALLTYPE barriers(List* list, UINT count, const D3D12_RESOU
             if (!t.pResource) continue;
             auto d = t.pResource->GetDesc();
             if (d.Width != width || d.Height != height) continue;
-            if (reading && d.Format == DXGI_FORMAT_R10G10B10A2_UNORM &&
+            if (reading && d.Format == sceneFormat &&
                 d.Flags == 5 && d.DepthOrArraySize == 1 && d.SampleDesc.Count == 1 &&
                 array[i].Flags == D3D12_RESOURCE_BARRIER_FLAG_NONE) {
                 if (t.StateBefore == 0xc0 && t.StateAfter == 4) candidate[0].capture(list, t, d);

@@ -29,9 +29,29 @@ Discard any run with stalled or incomplete copies.
 Only lab runs with a run directory can write the raw files. They may include
 the entire game window. Keep them private and outside the repository.
 Files with `ui-8-4`, `ui-8-c0`, `ui-c0-4` and `ui-4-c0` in the name
-are RGB10A2 snapshots immediately before the indicated hexadecimal state
-change. The `b` suffix marks another distinct resource with the same
+are snapshots immediately before the indicated hexadecimal state
+change, in RGB10A2 for Part I and RGBA8 for Part II. The `b` suffix marks
+another distinct resource with the same
 transition. `ui-rgba8.raw` is an optional RGBA8 target. Use the logged
 format and row pitch to decode the two `ui-final` snapshots. Compare
 scene edges and text against both snapshots, since command recording
 on several CPU threads can straddle a Present boundary.
+
+## Part I results
+
+At frame 250, run 12 still showed a partially loaded background in the
+first RGB10A2 copy. Delaying the capture to 20 seconds in run 15 revealed
+the following signatures on the title screen at 1920×1080.
+
+| RGB10A2 resource | Observed states | Result |
+| --- | --- | --- |
+| A | `0 → 4 → 8 → 4 → c0` | Background with differences over much of the image |
+| B | `0 → 4 → 8 → c0 → 4 → c0` | Scene immediately before and after the menu |
+
+Resource B at `8 → c0` and `c0 → 4` had identical RGB data. Comparing
+the latter with the first final backbuffer gave exactly 1,908 differing
+RGB pixels. Every one fell within the title prompt at x 118–320 and
+y 458–477. At the following `4 → c0` transition the same resource
+matched every RGB pixel of the backbuffer. Comparing against the next
+frame instead gave a difference greater than 1% in at least one channel
+at 38% of the pixels. Matching command order matters even in an idle menu.
