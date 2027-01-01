@@ -213,7 +213,7 @@ const char* generationBlocker(const Settings& s) {
     if (s.neural) return "Turn off neural rendering first.";
     if (stereo && !s.independent) return "Choose Independent cameras or mono.";
     if (fg::requested()) {
-        if (!graphics::nativeFgDisabled() || dlss::gameFrameGenerationEnabled())
+        if (!graphics::nativeFgDisabled() || dlss::gameFrameGenerationEnabled() || !dlss::stereoCompatible())
             return "Disable in-game frame generation.";
         if (auto issue = fg::presentationIssue()) return issue;
         if (!fg::prepared()) return "Waiting for virtual back buffers.";
@@ -398,6 +398,12 @@ void readIni(bool startup) {
     // Remember the raw value so an unsupported edit resets just the scale,
     // once. Later edits to other keys preserve session-only overrides.
     previous = parsed;
+    // The optional neural path and prepared generation use different
+    // presentation buffers selected at startup. Report the latched choice.
+    if (next.prepareMfg && next.neural) {
+        modLog("Ignoring dlss.neural while DLSS frame generation is prepared");
+        next.neural = false;
+    }
     if (!jackson && !latest && (next.dlaa || next.scale == 6)) {
         modLog("Stock DLSS has no DLAA support, returning to the game setting");
         next.dlaa = false;
@@ -565,7 +571,10 @@ static void reportFrame(const eyes::Frame* frame, bool packed, const char* pairI
         float ratio = 0;
         if (fgBlocksStereo) status = stereoBlocker;
         else if (s.mfg == 1) status = "Off";
-        else if (!s.mfg && direct) status = "Prepared path, choose a multiplier";
+        else if (!s.mfg && direct) {
+            status = generationBlocker(s);
+            if (!status) status = "Prepared, choose 2x or higher";
+        }
         else if (!s.mfg && wantsStereo) status = "Off during stereo";
         else if (!s.mfg) {
             status = "Game setting";

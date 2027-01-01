@@ -1,5 +1,6 @@
 [option."dlss.neural"]
 type = "bool"
+when = { "dlss.prepare_mfg" = false }
 label = "DLSS 5 neural rendering"
 help = "Requires a verified build, your own compatible runtime and fixed-quality DLSS in mono. Turn off frame generation, frame generation preparation, HDR and VSync."
 default = false

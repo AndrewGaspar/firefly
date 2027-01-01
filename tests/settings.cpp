@@ -109,7 +109,7 @@ void checkPrepared() {
     openPeer(settings::poll);
     settings::init();
     auto s = settings::get();
-    assert(s.prepareMfg && s.mfg == 2 && s.mfgHz == 165 && s.enabled && s.independent);
+    assert(s.prepareMfg && !s.neural && s.mfg == 2 && s.mfgHz == 165 && s.enabled && s.independent);
     assert(s.requestedMode() == 6 && !s.generationBlocksRefresh());
     assert(ConnectNamedPipe(pipeHandle, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED);
     assert(receive().find("\"mod\":\"" MOD_ID "\"") != std::string::npos);
