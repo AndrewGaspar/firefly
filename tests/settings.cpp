@@ -18,12 +18,14 @@ bool fgEnabled;
 unsigned limit;
 unsigned maxFrameMultiplier() { return limit; }
 bool gameFrameGenerationEnabled() { return fgEnabled; }
-bool stereoCompatible() { return true; }
+bool incompatible;
+bool stereoCompatible() { return !incompatible; }
 bool supportsCustomScale(int percent) { return percent != 98; }
 int scale;
 int appliedScale() { return scale; }
-bool superResolutionActive() { return false; }
-bool independentHistory() { return false; }
+bool sr, split;
+bool superResolutionActive() { return sr; }
+bool independentHistory() { return split; }
 bool appliedDlaa() { return false; }
 int appliedMode() { return 0; }
 int appliedModel() { return 0; }
@@ -126,7 +128,8 @@ int main() {
     settings::init();
     auto initial = settings::get();
     assert(!initial.enabled && initial.independent && !initial.swapEyes && !initial.dlaa && !initial.mfg && !initial.model);
-    assert(initial.separation == 0.02f && initial.convergence == 3.f);
+    assert(initial.separation == 0.006f && initial.convergence == 3.f);
+    assert(initial.maxCrossed == 0.02f);
     assert(ConnectNamedPipe(pipeHandle, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED);
     assert(receive().find("\"mod\":\"" MOD_ID "\"") != std::string::npos);
     send(R"({"t":"welcome","proto":3,"caps":["options","metrics"],"values":{}})");
@@ -307,15 +310,50 @@ int main() {
     rewrite("[graphics]\ndepth_of_field=-1\n");
     assert(settings::get().render == graphics::followGame);
 
-    rewrite("[stereo]\nmethod=depth\n");
-    rewrite("[stereo]\nmethod=cameras\n");
-    assert(settings::get().independent);
+    // Preserve an older profile's explicit separation across a method edit.
+    rewrite("[stereo]\nmethod=depth\nseparation=0.02\n");
+    assert(!settings::get().independent && settings::get().separation == 0.02f);
+    rewrite("[stereo]\nmethod=cameras\nseparation=0.02\n");
+    assert(settings::get().independent && settings::get().separation == 0.02f);
     rewrite("[stereo]\nmethod=invalid\n");
     assert(settings::get().independent);
     rewrite("[stereo]\nmethod=depth\n");
-    assert(!settings::get().independent);
+    assert(!settings::get().independent && settings::get().separation == 0.006f);
     settings::report(true);
     assert(receive().find("hsbs") != std::string::npos);
     checkPairs(MOD_ID, settings::reportPair, settings::report);
+    // Re-enter cameras after a legacy frame. No completed pair survives a
+    // method switch, frame generation block, or transition through mono.
+    send(R"({"t":"set","seq":63,"values":{"stereo.method":{"text":"cameras"}}})");
+    expect({"\"seq\":63"});
+    eyes::Frame frame{};
+    frame.stereo = true;
+    frame.pair = 20;
+    settings::reportPair(frame, true);
+    expect({"Half SBS, flat", "Waiting for both cameras"});
+    dlss::sr = true;
+    frame.eye = 1;
+    settings::reportPair(frame, true);
+    expect({"Pair 20 complete, reset requested"});
+    dlss::split = true;
+    ++frame.pair;
+    settings::reportPair(frame, true);
+    expect({"Pair 21 complete, split DLSS history"});
+    dlss::incompatible = true;
+    settings::reportPair({}, false, "Disable frame generation");
+    expect({"\"layout\":\"mono\"", "Disable DLSS frame generation", "\"1\":\"Mono\""});
+    dlss::incompatible = false;
+    frame.eye = 0;
+    ++frame.pair;
+    settings::reportPair(frame, true);
+    expect({"\"layout\":\"hsbs\"", "Half SBS, flat", "Waiting for both cameras"});
+    dlss::sr = false;
+    frame.eye = 1;
+    settings::reportPair(frame, true);
+    expect({"Pair 22 complete, no DLSS history"});
+    send(R"({"t":"set","seq":64,"values":{"stereo.separation":{"text":"0"}}})");
+    expect({"\"seq\":64"});
+    settings::report(false);
+    expect({"\"layout\":\"mono\"", "\"1\":\"Mono\"", "\"2\":\"Off\""});
     std::puts(latest ? MOD_ID " latest settings passed" : MOD_ID " stock settings passed");
 }

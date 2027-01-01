@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include "eyes.h"
+#include "settings.h"
 #include <cassert>
 #include <initializer_list>
 #include <string>

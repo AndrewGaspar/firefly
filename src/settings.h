@@ -8,7 +8,7 @@ namespace settings {
 struct Settings {
     bool enabled = false;
     bool independent = true;
-    float separation = 0.02f;
+    float separation = 0.006f;
     float convergence = 3.0f;
     float maxCrossed = 0.02f;
     bool swapEyes = false;

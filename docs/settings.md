@@ -15,7 +15,9 @@ For Part II, substitute `steam:2531310`, `jackson` and `"Jackson Stereo"`. Omit 
 
 In builds with a **Stereo method** selector, turn off in-game frame generation and enable **Half side-by-side 3D**. Stereo starts disabled in a new profile. **Independent cameras** is the default method, including when an older profile has no method saved. It renders each eye separately and needs two scene renders per pair. Check **Stereo output** and **Eye pair** in Quiver for a completed camera pair. An unavailable camera stays flat or mono and shows the reason. The mod never switches to depth reprojection automatically.
 
-Start with **Eye separation** at 0.020 and **Convergence distance** at 3. Objects three game units away then appear on the screen plane. Distant objects differ in horizontal position by 2% of one eye's width. Lower separation if nearby objects are uncomfortable, or set it to zero for mono. **Swap eyes** places the right eye on the left half of the display. With independent cameras, a new eye order takes effect on a complete pair.
+Start with **Eye separation** at 0.006 and **Convergence distance** at 3. Objects three game units away then appear on the screen plane. Distant objects differ in horizontal position by 0.6% of one eye's width. This starting point suits close scenes such as the bedroom in Part I. Increase separation gradually in open spaces, lower it if nearby objects are uncomfortable, or set it to zero for mono. Both methods share this setting. Older profiles keep any explicitly saved value.
+
+**Swap eyes** places the right eye on the left half of the display. With independent cameras, a new eye order takes effect on a complete pair.
 
 To compare the methods during play, run one command at a time. **Legacy depth reprojection** generates both views from a single image and its depth buffer. **Near depth limit** and **Keep HUD at screen depth** apply only to this method.
 
@@ -109,7 +111,7 @@ An accepted change can still depend on a game setting or a frame with valid dept
 | Metric | Meaning |
 | --- | --- |
 | `output` | **Half SBS, cameras** shows a complete camera pair. **Half SBS, depth** indicates recent valid depth for legacy reprojection. **Half SBS, flat** keeps the display in 3D mode with a flat image. **Mono** means the display is receiving a single view. |
-| `eyes` | Shows the last complete pair number or the reason a pair is unavailable. A pair can repeat while the next left eye renders. **Split DLSS history** means the eyes use separate histories. **Reset requested** means the mod asked DLSS to discard history. |
+| `eyes` | Shows the last complete pair number or the reason a pair is unavailable. A pair can repeat while the next left eye renders. **Split DLSS history** means the eyes use separate histories. **Reset requested** means the mod asked DLSS to discard history. **No DLSS history** means DLSS is inactive. If TAA leaves trails between the eyes, try fixed-quality DLSS. |
 | `graphics` | **Render snapshot active** means the mod has seen a compatible render settings copy. |
 | `dlss` | Reports the DLSS or DLAA request and preset hint submitted to the runtime. **Waiting for DLSS** means the game hasn't evaluated DLSS recently. Driver overrides may change the final model. |
 | `generation` | Reports the frame generation request and the runtime limit. Quiver rejects live requests above the supported limit. Stereo pauses generation until you return to mono. |

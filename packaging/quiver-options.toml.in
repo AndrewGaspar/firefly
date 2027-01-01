@@ -87,13 +87,13 @@ apply = "live"
 [option."stereo.separation"]
 type = "float"
 label = "Eye separation"
-help = "Distant objects shift apart by this fraction of one eye’s width. Start at 0.020 (2%) and lower it for a gentler effect."
+help = "Start at 0.006 (0.6% of one eye’s width at long distances). Lower it for close scenes or increase gradually in open spaces."
 min = 0.0
 max = 0.08
 step = 0.001
 precision = 3
 special = [{ value = 0, label = "Mono" }]
-default = 0.02
+default = 0.006
 apply = "live"
 
 [option."stereo.convergence"]

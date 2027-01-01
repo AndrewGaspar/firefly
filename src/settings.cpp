@@ -466,7 +466,7 @@ static void reportFrame(const eyes::Frame* frame, bool packed, const char* pairI
         char pairText[64];
         if (frame && complete) {
             output = "Half SBS, cameras";
-            const char* history = !dlss::superResolutionActive() ? "" :
+            const char* history = !dlss::superResolutionActive() ? ", no DLSS history" :
                                   dlss::independentHistory() ? ", split DLSS history" : ", reset requested";
             std::snprintf(pairText, sizeof pairText, "Pair %llu complete%s",
                           static_cast<unsigned long long>(pair), history);

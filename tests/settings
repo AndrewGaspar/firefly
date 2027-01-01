@@ -70,11 +70,12 @@ def test_components(tmp, env):
             subprocess.run(["wine", "fg.exe", scenario], env=env, cwd=tmp, timeout=45, check=True)
     # Configure only. This generates the current variant's INIs even when the
     # optional NVIDIA DLLs have never been downloaded.
-    latest_dir = Path(tmp, "build-latest")
-    subprocess.run([
-        "cmake", "-S", ".", "-B", latest_dir, "-G", "Ninja",
-        "--toolchain", "cmake/mingw-w64.cmake", "-DLATEST_DLSS=ON",
-    ], cwd=root, check=True)
+    stock_dir, latest_dir = Path(tmp, "build"), Path(tmp, "build-latest")
+    for build, flag in ((stock_dir, "OFF"), (latest_dir, "ON")):
+        subprocess.run([
+            "cmake", "-S", ".", "-B", build, "-G", "Ninja",
+            "--toolchain", "cmake/mingw-w64.cmake", f"-DLATEST_DLSS={flag}",
+        ], cwd=root, check=True)
     for mod, variant in product(["firefly", "jackson"], ["stock", "latest", "local"]):
         latest = variant != "stock"
         # Local-only feature tests use the same protocol peer and stubbed
@@ -92,7 +93,7 @@ def test_components(tmp, env):
             "src/settings.cpp", "tests/settings.cpp", "-o", f"{tmp}/{mod}.exe",
         ], cwd=root, check=True)
         ini = f"{mod}.ini"
-        build = latest_dir if latest else root / "build"
+        build = latest_dir if latest else stock_dir
         Path(tmp, ini).write_bytes((build / mod / ini).read_bytes())
         subprocess.run(["wine", f"{mod}.exe"], env=env, cwd=tmp, timeout=45, check=True)
 
