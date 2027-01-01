@@ -9,7 +9,7 @@ import re
 import sys
 
 
-EVENT = re.compile(r"(pair-clock|pair-camera|pair-render|DLSS history|stereo: camera) (.*)")
+EVENT = re.compile(r"(pair-clock|pair-camera|pair-render|SL eye|DLSS history|stereo: camera) (.*)")
 PRESENT = "stereo: camera"
 
 
@@ -98,7 +98,7 @@ def check(lines, first=None, last=None, minimum=10, zero=False, dlss=True):
             if reset:
                 require(left["action"] == "flat", "old eye reused after reset")
 
-            clocks, cameras, handles = [], [], []
+            clocks, cameras, handles, jitters = [], [], [], []
             for eye, number in enumerate((l, r)):
                 clock = event("pair-clock", number, eye)
                 camera = event("pair-camera", number, eye)
@@ -109,6 +109,18 @@ def check(lines, first=None, last=None, minimum=10, zero=False, dlss=True):
                     prior = 0 if reset else previous[("l", "r")[eye]]
                     require(int(camera["prior"]) == prior, "wrong previous camera")
                 if dlss:
+                    # The game can publish the intended eye at setup and then
+                    # read the next worker's pose when setting SR constants.
+                    actual = event("SL eye", number, eye)
+                    origin = vec(camera, "origin")
+                    position = vec(actual, "position")
+                    # SL positions are printed with six significant digits.
+                    tolerance = max(1e-5, 6e-6 * math.hypot(*origin))
+                    limit("streamline_origin_error", math.dist(position, origin), tolerance)
+                    px, py = map(float, actual["proj"].split(","))
+                    limit("streamline_projection_error", math.hypot(px - float(camera["shift"]), py), 1e-5)
+                    jx, jy = map(float, actual["jitter"].split(","))
+                    jitters.append((jx, jy))
                     history = event("DLSS history", number, eye)
                     handle = int(history["handle"], 16)
                     require(handle != 0 and history["twin"] == "1" and int(history["result"], 0) == 1,
@@ -121,6 +133,8 @@ def check(lines, first=None, last=None, minimum=10, zero=False, dlss=True):
                 clocks.append(clock)
                 cameras.append(camera)
             require(not dlss or handles[0] != handles[1], "shared DLSS history")
+            if dlss:
+                limit("streamline_jitter_skew", math.dist(*jitters), 1e-5)
             a, b = clocks
             limit("game_time_skew", abs(int(a["time"]) - int(b["time"])), 0)
             limit("right_game_delta", abs(float(b["dt"])), 1e-8)

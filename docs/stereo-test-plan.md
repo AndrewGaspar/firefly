@@ -24,7 +24,7 @@ python3 tests/pair_trace.py game.log --first 120 --last 239 --minimum 120
 
 Choose a contiguous interval of gameplay. A pass requires adjacent engine frames, opposite eyes from the same camera center, matching game clocks, a held second update and no extra simulation step. The previous camera must come from the same eye two engine frames earlier, or reset explicitly. DLSS evaluations must succeed with distinct, stable per-eye handles. An incomplete pair may repeat the previous complete view. After a reset the previous view cannot be reused.
 
-Use `--no-dlss` for native AA. This omits DLSS checks and leaves native temporal resource isolation unverified. Missing records fail the test. Confirm that the hook actually instruments that game and mode before interpreting an error. Check the reported vertical jitter and inspect fast moving edges for temporal trails. Logs alone cannot establish what reached the screen.
+The position and projection reaching Streamline must match the assigned eye. A later worker can otherwise replace a correct initial pose before evaluation. Both eyes must receive the same jitter. Use `--no-dlss` for native AA. This omits Streamline and DLSS checks and leaves native temporal resource isolation unverified. Missing records fail the test. Confirm that the hook actually instruments that game and mode before interpreting an error. Check the reported vertical jitter and inspect fast moving edges for temporal trails. Logs alone cannot establish what reached the screen.
 
 ## Spatial disparity and occlusion
 

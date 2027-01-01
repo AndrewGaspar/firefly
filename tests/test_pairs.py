@@ -23,6 +23,7 @@ def trace(zero=False):
             yield (f"pair-camera {tag} reset={reset} center=0,0,0 origin={step},0,0 offset={step} "
                    f"p00=-1 p20={-step} p21=0 shift={-step} prior={history}")
             yield f"pair-render {tag} reset={reset}"
+            yield f"SL eye {tag} position={step},0,0 proj={-step},0 jitter=0.1,-0.2 reset={reset}"
             yield f"DLSS history {tag} reset={reset} handle={16 + eye:x} twin=1 result=0x1"
             action = "pair" if eye else ("flat" if reset else "repeat")
             l = n - 2 + eye
@@ -47,6 +48,8 @@ class Trace(unittest.TestCase):
                          ("twin=1", "twin=0"),
                          ("result=0x1", "result=0"),
                          ("origin=1", "origin=0"),
+                         ("position=1", "position=-1"),
+                         ("proj=-1", "proj=1"),
                          ("p20=-1", "p20=0"),
                          ("action=repeat left=6", "action=repeat left=4"),
                          ("serial=5 ", "serial=6 "),
