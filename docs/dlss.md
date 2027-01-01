@@ -8,7 +8,7 @@ Choose a fixed DLSS quality mode in the game. The overrides modify an existing D
 | DLSS model | Live with the optional runtime | Live with DLSS active |
 | Frame generation multiplier | Live 2–6× after optional startup preparation | Live 2–4× or up to 6× with newer Streamline |
 | Frame generation cap | Live while prepared | Game and Streamline handle pacing |
-| DLSS 5 neural rendering | Live in the private build | Live in the private Streamline 2.14 variant |
+| DLSS 5 neural rendering | Live in the private build | Live in the private build |
 
 **Use a mono profile for frame generation.** Both mods suspend NVIDIA generation while stereo has nonzero separation. Jackson restores the requested multiplier on returning to mono. Interpolating a packed stereo image with mono guides can produce alternating flat and stereo frames. If the game uses FSR frame generation, turn it off before using stereo.
 
@@ -69,8 +69,8 @@ In the lab, set `FIREFLY_FG_METRICS=1` for timing and patch differences. `FIREFL
 
 [NVIDIA's public SDK releases](https://github.com/NVIDIA/DLSS/releases) omit neural rendering. Like the [Pharos experiment](https://github.com/AndrewGaspar/ac-dlss/blob/main/docs/DLSS5.md), this path uses an owner-supplied runtime. Neither mod downloads or distributes it. See [private build instructions](build.md#private-neural-rendering-builds).
 
-Use the private variant with fixed-quality DLSS and stereo, frame generation preparation, in-game frame generation, HDR and VSync off. The `dlss.neural` control is off by default. Firefly supports live activation in its private build. Jackson currently requires the private `--streamline --neural` build outside Quiver Lab. The mods borrow the game's NGX session and use its existing application identity. The experiment processes the full SDR image, including any HUD and menus.
+Use the private variant with fixed-quality DLSS and stereo, frame generation preparation, in-game frame generation, HDR and VSync off. The `dlss.neural` control is off by default. Both games support live activation with the private `--latest-dlss --neural` build. Jackson can also use `--streamline`. The mods borrow the game's NGX session and use its existing application identity. The experiment processes the full SDR image, including any HUD and menus.
 
-At 4K, Firefly switched neural rendering on, off and back on with DLSS Quality. The RTX 5090 averaged 9.174 ms per neural rendering pass over 600 samples. Enabling stereo suspended the effect. During 4K Patrol gameplay, Jackson switched neural rendering on and back off with DLAA and preset M active. The RTX 5090 averaged 9.315 ms over 360 samples. Allow extra time for the first activation while NGX initializes the network.
+At 4K, Firefly switched neural rendering on, off and back on with DLSS Quality. The RTX 5090 averaged 9.174 ms per neural rendering pass over 600 samples. Enabling stereo suspended the effect. During 4K Patrol gameplay, Jackson switched neural rendering on and back off with DLAA and preset M active. The RTX 5090 averaged 8.799 ms over 240 samples with Streamline 2.7.2 and 9.315 ms over 360 samples with 2.14.16. Concurrent GPU workloads varied between runs. Allow extra time for the first activation while NGX initializes the network.
 
 In Quiver Lab, `FIREFLY_DLSSNR=1` or `JACKSON_DLSSNR=1` measures offscreen inference via GPU timestamps. Mode 2 allows the output to reach the back buffer. At 1920×1080 with 1280×720 depth and motion guides, Firefly recorded 2,040 successful offscreen samples averaging 3.623 ms on the RTX 5090. A second run showing the result reached 3,360 samples at 1.735 ms mean GPU time. These times exclude input and output copies. Concurrent GPU work varied between runs.

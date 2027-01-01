@@ -603,14 +603,9 @@ bool requested() {
 bool tracking() { return active(); }
 bool neuralAllowed() {
 #if defined(LOCAL_DLSSNR) && defined(LATEST_DLSS)
-    // The private runtime is never part of a standard build. Only offer
-    // live activation outside the lab for validated game/plugin pairings.
-    if (firefly) return true;
-#ifdef STREAMLINE_214
+    // This flag is set only by the explicit private build. Runtime
+    // eligibility still depends on the game's own NGX capability result.
     return true;
-#else
-    return isolated();
-#endif
 #else
     return false;
 #endif

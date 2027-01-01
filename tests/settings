@@ -45,7 +45,7 @@ def test_components(tmp, env):
     # Fresh process for each startup choice. The frame generation harness
     # uses empty queues and stub capability data, with no GPU dependencies.
     for mod, variant in [("firefly", "stock"), ("firefly", "latest"), ("jackson", "latest"),
-                         ("firefly", "owner"), ("jackson", "owner-sl214")]:
+                         ("firefly", "owner"), ("jackson", "owner"), ("jackson", "owner-sl214")]:
         latest = variant != "stock"
         local = variant.startswith("owner")
         defines = ["-DLOCAL_DLSSNR=1"] if local else []
