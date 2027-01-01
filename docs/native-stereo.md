@@ -70,7 +70,7 @@ The retail render path has several independent limits.
 For a GPU census, use `env.FIREFLY_CAMERA_PROBE=gpu` with the same standalone build. The [replay research code](../research/replay) observes D3D12 commands and writes `firefly-replay.log` in the cloned install. It leaves camera poses and recorded commands untouched. Once every 180 frames it counts work between two global camera constant setups. Workers can overlap these boundaries, so treat the totals as samples. It compares camera vectors and matrices with CPU-visible constant buffers and logs matching byte offsets. A match identifies a candidate buffer, without proving that any particular shader reads it.
 
 * `matrix` gives the size of the view and the matched byte offset in decimal. `camera` is the hexadecimal byte offset in the CPU camera. `transpose=1` means the row and column indices are swapped. A matrix match compares all 16 elements.
-* `table` correlates descriptor copies with root table binds. `span` is the observed descriptor copy length at the table base. Without a recorded copy the probe only considers the base descriptor. A copy can span several tables. Verify the root signature before treating `slot` as a shader binding.
+* `table` correlates descriptor copies with root table binds. `span` is the observed descriptor copy length at the table base. When possible the probe checks the first 32 slots against bounded CBV ranges in the graphics root signature. Otherwise it uses the copy span, falling back to just the base descriptor. A copy can span several tables. Verify the root signature before treating `slot` as a shader binding.
 * The game can create views before it writes to the referenced upload memory. The probe defers comparisons until the next global setup and drops mappings released or replaced in the interim. Root CBVs have no explicit size, so the comparison there stops at 256 bytes. GPU-only constants and work outside the sampling interval remain invisible.
 
 In a Hometown cutscene sample at frame 3690 the probe saw 630 indexed draws, 402 indirect executions, 404 compute dispatches and 3,289 graphics descriptor table bindings. There were **no graphics root CBV calls**. It resolved 522 of 523 distinct sampled addresses to mapped buffers. Intercepting only direct CBV binds would miss the scene. GPU counters use the D3D12 SDK COM method index, including slots 13 for indexed draws, 14 for dispatch, 31 and 32 for compute and graphics descriptor tables, 37 and 38 for direct CBVs and 59 for indirect execution.
@@ -89,6 +89,19 @@ In a separate menu run, five consecutive samples matched the following CPU matri
 | 1,808 | `c0` | no |
 
 Allocation stacks for that size include `1ef05a5 → 219184f → 1f01532 → 1ee9d28` and `11c298d → 11c2f42 → 1efdd76 → 1ee9d28` (return addresses). The observed shader-visible resource heaps had 2,048 and 786,432 slots with stride 32. The probe did not establish a binding between these 2,816-byte views and a particular geometry draw.
+
+## Isolating material constants
+
+Mode `constants` uses the same `camera.millimetres` input as `bias`. The engine receives the original camera. The probe builds a separate eye copy and examines writes from the material constant buffer routine at `1efff3c`. It uses the GPU and CPU translations at `1ee8e80` and `1ed1448` to identify a newly registered CBV in the same live mapping. All three functions have independent build checks. When the offset is nonzero it replaces exact copies of selected camera matrices in the upload, including transposed copies. It skips the final 255 bytes of each view to exclude any padding from CBV size alignment.
+
+This tests which scene passes respond to material constants. The experiment does not adjust culling, per-eye history, depth reconstruction or downstream post-processing. A projected image with missed effects is possible. The isolated matrix test runs with a host C++20 compiler.
+
+```sh
+c++ -std=c++20 -Wall -Wextra -Werror research/replay/eyes_test.cpp -o /tmp/test-camera-transforms
+/tmp/test-camera-transforms
+```
+
+The first successful material-only run changed 28 matrices in 13 views of 2,816 bytes each at the main menu. Twelve views came through `1efff13`, one through `1f01562`. The bitmask `8a` indicates camera offsets `40`, `c0` and `1c0`. These changed while the two prepared engine cameras remained centred. At ±32 mm the same window region moved 44.08 pixels (159 matches) and the menu region moved less than 0.001 pixels (79 matches). The original camera setter experiment measured 44.35 pixels for the window. Both tests compare distinct moments. Matching the menu's parallax does not establish coverage of all passes or simultaneous rendering.
 
 ## What to try next
 

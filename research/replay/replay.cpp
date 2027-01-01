@@ -1,4 +1,4 @@
-// Inspect a sample of direct command list work without changing the commands.
+// Optional command telemetry and lab-only camera constant substitution.
 #include "replay.h"
 #include <d3d12.h>
 #include <dxgi1_4.h>
@@ -14,6 +14,7 @@
 #include <unordered_set>
 #include <cstring>
 #include "resources.h"
+#include "eyes.h"
 
 namespace replay {
 namespace {
@@ -48,6 +49,20 @@ std::mutex guard;
 FILE *logFile;
 Stats stats;
 std::atomic<bool> tracked;
+bool eyeMode;
+struct Candidate {
+    unsigned bytes;
+    UINT64 frame, generation;
+};
+struct Experiment {
+    UINT64 frame{};
+    int mm{};
+    Eye eye{};
+    std::map<Gpu, Candidate> views;
+    unsigned writes{}, matched{}, changes{}, mask{};
+    std::map<std::pair<unsigned, unsigned>, unsigned> callers;
+};
+Experiment experiment;
 
 struct Memory {
     void *data;
@@ -281,10 +296,31 @@ struct Counter<Slot, Method> {
     static void track(C *cl) { patch(cl, Slot, real, count); }
 };
 
+HRESULT(STDMETHODCALLTYPE *originalRoot)(ID3D12Device *, UINT, const void *, SIZE_T, REFIID, void **);
+HRESULT STDMETHODCALLTYPE root(ID3D12Device *d, UINT node, const void *blob, SIZE_T bytes, REFIID iid,
+                               void **out) {
+    HRESULT hr = originalRoot(d, node, blob, bytes, iid, out);
+    if (SUCCEEDED(hr) && out && *out && iid == __uuidof(ID3D12RootSignature))
+        Layout::remember(static_cast<ID3D12RootSignature *>(*out), blob, bytes);
+    return hr;
+}
+
 void(STDMETHODCALLTYPE *originalCbv)(ID3D12Device *, const D3D12_CONSTANT_BUFFER_VIEW_DESC *,
                                      D3D12_CPU_DESCRIPTOR_HANDLE);
 void STDMETHODCALLTYPE cbv(ID3D12Device *device, const D3D12_CONSTANT_BUFFER_VIEW_DESC *desc,
                            D3D12_CPU_DESCRIPTOR_HANDLE dst) {
+    if (eyeMode && desc && desc->BufferLocation && desc->SizeInBytes >= 768 &&
+        desc->SizeInBytes <= 3072) {
+        std::lock_guard lock(guard);
+        auto &e = experiment;
+        auto it = uploads.upper_bound(desc->BufferLocation);
+        if (e.views.size() < 8192 && it != uploads.begin()) {
+            --it;
+            auto delta = desc->BufferLocation - it->first;
+            if (delta < it->second.size && desc->SizeInBytes <= it->second.size - delta)
+                e.views[desc->BufferLocation] = {desc->SizeInBytes, e.frame, it->second.generation};
+        }
+    }
     if (desc && sampling.load(std::memory_order_relaxed)) {
         std::lock_guard lock(guard);
         // Attribute pass-local camera blocks to the engine allocators.
@@ -352,6 +388,7 @@ void track(IUnknown *device) {
     patch(dummy.Get(), 8, originalMap, map);
     patch(dummy.Get(), 9, originalUnmap, unmap);
     stride = d->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    patch(d.Get(), 16, originalRoot, root);
     patch(d.Get(), 17, originalCbv, cbv);
     patch(d.Get(), 23, originalCopy, copy);
     patch(d.Get(), 24, originalSimple, simple);
@@ -431,6 +468,59 @@ HRESULT STDMETHODCALLTYPE createHwnd(IDXGIFactory2 *f, IUnknown *device, HWND w,
     return hr;
 }
 } // namespace
+
+void enableEye() { eyeMode = true; }
+void placeEye(UINT64 frame, const void *camera, const void *shifted, int mm) {
+    if (!tracked || !eyeMode)
+        return;
+    std::lock_guard lock(guard);
+    auto &e = experiment;
+    if (e.frame && (e.frame % 30 == 0 || e.mm != mm)) {
+        std::fprintf(logFile,
+                     "eye frame=%llu mm=%d writers=%u candidates=%u matched=%u changed=%u mask=%x\n",
+                     e.frame, e.mm, e.writes, unsigned(e.views.size()), e.matched, e.changes, e.mask);
+        for (auto [k, n] : e.callers)
+            std::fprintf(logFile, " writer caller=%x bytes=%u count=%u\n", k.first, k.second, n);
+        std::fflush(logFile);
+    }
+    e.frame = frame;
+    e.mm = mm;
+    e.writes = e.matched = e.changes = e.mask = 0;
+    e.callers.clear();
+    std::erase_if(e.views, [&](const auto &kv) { return kv.second.frame + 1 < frame; });
+    e.eye = {Transforms::read(camera), Transforms::read(shifted)};
+}
+void written(UINT64 gpu, void *cpu, unsigned caller) {
+    if (!tracked || !eyeMode || !gpu || !cpu)
+        return;
+    std::lock_guard lock(guard);
+    auto &e = experiment;
+    ++e.writes;
+    auto candidate = e.views.find(gpu);
+    if (candidate == e.views.end())
+        return;
+    auto view = candidate->second;
+    e.views.erase(candidate);
+    auto it = uploads.upper_bound(gpu);
+    if (it == uploads.begin())
+        return;
+    --it;
+    auto delta = gpu - it->first;
+    // Both independent engine translations must identify the same bytes
+    // inside a currently mapped D3D12 resource. Exclude CBV alignment padding.
+    if (it->second.generation != view.generation || delta >= it->second.size ||
+        view.bytes > it->second.size - delta || static_cast<BYTE *>(it->second.data) + delta != cpu)
+        return;
+    ++e.matched;
+    if (!e.mm)
+        return;
+    auto result = e.eye.patch(cpu, view.bytes - 255);
+    if (result.count) {
+        ++e.callers[{caller, view.bytes}];
+        e.changes += result.count;
+        e.mask |= result.mask;
+    }
+}
 
 void observe(IUnknown *factory) {
     static std::mutex once;
