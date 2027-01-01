@@ -382,10 +382,26 @@ int main(int argc, char**) {
         assert(oldSizing(0, &legacy, &oldAnswer) && optimalMode == legacyExpected(wanted));
         assert(old(0, &legacy, 5, 0) && oldMode == legacyExpected(wanted) && legacy.mode == 3);
         assert(sizing(&o, &answer) == 0 && optimalMode == wanted);
-        assert((answer.min == answer.max) == (selection == 6 || selection == 4));
+        if (selection) assert(answer.min == answer.render && answer.max == answer.render);
+        else assert(answer.min != answer.max);
         assert(setSR(&v, &o) == 0 && observed.mode == wanted && o.mode == 3);
         assert(appliedMode() == int(wanted));
     }
+    // Dynamic 60 can select any size up to the display, even after a
+    // successful named-mode change. Keep the chosen input fixed until
+    // the user returns to Game. Do not alter invalid or extended answers.
+    graphics::fixed = false;
+    reconfigureMode(3, 0);
+    assert(sizing(&o, &answer) == 0 && answer.render == answer.min && answer.render == answer.max);
+    answer.header.next = &answer;
+    assert(sizing(&o, &answer) == 0 && answer.min != answer.max);
+    answer.header.next = nullptr;
+    brokenLimits = true;
+    assert(sizing(&o, &answer) == 0 && answer.min.width && !answer.max.width);
+    brokenLimits = false;
+    reconfigureMode(0, 0);
+    assert(sizing(&o, &answer) == 0 && answer.min != answer.max);
+    graphics::fixed = true;
     // Native selection in Game mode, extension chains and invalid limits
     // all retain the game's own minimum, even with a DLAA output.
     o.mode = 6;

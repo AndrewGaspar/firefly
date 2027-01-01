@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <string_view>
 #ifdef _WIN32
 #include <windows.h>
 #include <MinHook.h>
@@ -604,6 +605,21 @@ int optimal(const Options* data, Optimal* out) {
         suspendCustom(true);
         options.mode = data->mode;
         return query(&options, out);
+    }
+    // Part II's Dynamic 60 can keep a 4K input after a switch from DLAA
+    // to Quality. Lock an explicitly chosen preset to the final runtime
+    // recommendation. The original query ranges remain available to
+    // Game mode and to the separate custom-percentage path.
+#ifdef MOD_ID
+    if constexpr (std::string_view(MOD_ID) == "jackson")
+#endif
+    {
+        if (!result && valid && choice >= 1 && choice <= 4 && options.mode == U(choice) &&
+            out->min.width && out->min.height &&
+            out->min.width <= out->render.width && out->render.width <= out->max.width &&
+            out->min.height <= out->render.height && out->render.height <= out->max.height &&
+            out->max.width <= options.output.width && out->max.height <= options.output.height)
+            out->min = out->max = out->render;
     }
     // Part II's dynamic scaler may select 99% even with DLAA. Pin the
     // lower bound only for an explicit request and a verified native size.
