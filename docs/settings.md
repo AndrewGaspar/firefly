@@ -83,7 +83,7 @@ Quiver’s texture filtering and LOD bias overrides target older Direct3D games.
 
 The experimental controls in 0.6 require [updated NVIDIA runtimes](build.md). Use a [separate profile for generation](install.md#add-a-separate-stereo-mfg-profile) so you can return to ordinary stereo without changing its settings.
 
-1. In the game, turn off frame generation and HDR. Choose fixed-quality DLSS. Part II can also keep Dynamic 60 when using DLAA in Quiver. Turn off VSync in the game or use the profile override below.
+1. In the game, turn off frame generation and HDR. Choose fixed-quality DLSS. In Part II, Dynamic 60 can stay on with [a named DLSS mode](dlss.md#live-model-and-resolution-changes) in Quiver from 0.7.0. On 0.6.1 use DLAA for that combination. Turn off VSync in the game or use the profile override below.
 2. In Quiver, enable **Half side-by-side 3D** and choose **Independent cameras**. Select **DLAA (native)** or another named DLSS mode.
 3. Turn on **Prepare DLSS frame generation** and restart the game. This startup choice reserves extra buffers. Turn it off and restart to release them.
 4. Start at **2×**. Check **Eye pair** and **Presents per frame/pair** during gameplay. A steady reading near 2 means the mod is presenting about two frames per rendered stereo pair. A request alone does not confirm generation.

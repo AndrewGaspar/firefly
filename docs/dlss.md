@@ -1,6 +1,6 @@
 # DLSS controls
 
-Enable DLSS in the game. Choose a fixed quality for custom percentages. Jackson also supports [explicit DLAA with a dynamic target](#live-model-and-resolution-changes). The overrides modify an existing DLSS session and leave other upscalers alone. Quiver Tweaks can supply a render resolution, model and frame generation multiplier when the installed variant advertises support. Check for driver-level overrides before comparing models.
+Enable DLSS in the game. Choose a fixed quality for custom percentages. Jackson also supports [named modes with a dynamic target](#live-model-and-resolution-changes). The overrides modify an existing DLSS session and leave other upscalers alone. Quiver Tweaks can supply a render resolution, model and frame generation multiplier when the installed variant advertises support. Check for driver-level overrides before comparing models.
 
 | Quiver control | Firefly | Jackson |
 | --- | --- | --- |
@@ -59,7 +59,9 @@ If Streamline rejects a request to disable DLSS frame generation or reports unfa
 
 Choose **DLSS render resolution** to request Quality, Balanced, Performance, Ultra Performance or DLAA. **Game setting** passes through the game's mode. **Force DLAA** takes priority over this selection for compatibility with existing profiles. Turn it off to use a different resolution or let Quiver Tweaks supply the scaling mode.
 
-In Jackson, an explicit **DLAA** selection also works with the game's dynamic scaling target. When Streamline confirms native size as both the ideal and maximum, Jackson sets the minimum to match. In a 4K Patrol run with a 60 fps dynamic target, the reported minimum rose from 3802×2138 to 3840×2160. Both eye features kept 3840×2160 guides with stereo generation active. **Game setting** preserves the original dynamic range.
+In Jackson, an explicit named mode takes priority over the game's dynamic resolution target. For example, with Dynamic 60 enabled, switching from DLAA to Quality could leave both eyes rendering at 3840×2160 even after Streamline recommended 2560×1440. Jackson now fixes both limits to the recommended size after checking it falls inside the runtime's range on each axis. Choose **Game setting** to restore dynamic scaling.
+
+For **DLAA**, Streamline must confirm native size as both the ideal and maximum. In a 4K Patrol run with a 60 fps dynamic target, the reported minimum rose from 3802×2138 to 3840×2160. Both eye features kept 3840×2160 guides with stereo generation active.
 
 For a custom percentage, turn off in-game frame generation and dynamic resolution and choose a fixed DLSS quality. The mod waits for live DLSS input and checks both dimensions against the runtime's minimum and maximum. A saved percentage may take a moment to apply after launch. Prepared generation pauses while the game rebuilds and until the actual guide size matches the confirmed request. Both games switched from 4K DLAA to 75% (2880×1624 input) and back with 2× stereo generation active. In Jackson’s Seattle Day 2 test, each display reset created new left and right features. The first pair warmed the histories and the second resumed interpolation. Return to a named mode before enabling Jackson’s in-game generation.
 
@@ -113,3 +115,16 @@ The mod borrows the game's NGX session, including its application identity, and 
 **Subtle** uses model B and requests zero local tone change and zero structure enhancement on automatically detected skin. A second pass limits large differences, reduces colour shifts and blends back some of the original lighting. Automatic detection can miss faces and other detail. When a matching pre-HUD image is available, the compositor preserves pixels changed by the HUD. Moving text can still show frame generation artifacts. **Show original** and zero blend bypass neural evaluation without changing the saved look.
 
 In Quiver Lab, `QUIVER_PAIR_TRACE=1` records the NGX result and history handle for each camera. `FIREFLY_FG_METRICS=1` works in both games and compares small patches of raw and composited output against the original. GPU timings include the network, blending and any diagnostic copies for all views of one real frame or pair. They exclude game rendering and DLSS frame generation. `QUIVER_NEURAL_PRESET=1` selects the full network for an isolated trial instead of the faster preset 2. This network choice is separate from the live **Full** look.
+
+### Choosing a look for faces
+
+Start with **Subtle**, **Neural model B** and **Blend 1.0**. This applies the complete Subtle look, which mixes in at most 68% of the neural result. Keep Tone, Structure and Skin detail on **Follow look**. The B model determines the neural treatment. The K preset below controls DLSS anti-aliasing and upscaling independently.
+
+We compared the looks in daylight photo mode on the RTX 5090. These were stationary 3840×2160 **mono** portraits with DLAA K and frame generation off. Each value is the mean absolute change from **Show original** across the red, green and blue channels in the same face crop, on a 0–255 scale. Lower values indicate a closer match to the original shading. They cannot establish whether a character's identity is unchanged.
+
+| Portrait and crop | Subtle | Balanced | Full |
+| --- | ---: | ---: | ---: |
+| Firefly, Bill's Town woods, 480×595 at (972, 575) | 2.38 | 4.03 | 5.79 |
+| Jackson, snowy Patrol stream, 500×620 at (1730, 735) | 2.21 | 4.33 | 8.25 |
+
+Subtle retained the warmth in both portraits. In Firefly, Full brought out beard detail but made the light noticeably cooler. In Jackson, Full muted colour in the hair and shadows around freckles. Mean luma rose by 0.41 and 0.71 levels with Subtle, compared with 4.53 and 4.50 with Full. We used the SDR channel weights 0.2126, 0.7152 and 0.0722. The Firefly portrait build (DLL SHA-256 prefix `4960979e28b6`) used the final game image as input. The Jackson portrait build (`4137536a279f`) already selected the pre-HUD scene when available.

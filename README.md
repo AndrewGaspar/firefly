@@ -11,6 +11,10 @@ Two experimental [Quiver](https://github.com/AndrewGaspar/quiver) mods for the S
 
 **Stereo uses two independently rendered cameras.** The game draws a left and a right view of the same simulation step. The mod packs those views into one half side-by-side frame. Select **Independent cameras** under [Stereo method](docs/settings.md#stereo-method). The older 0.3 and 0.4 releases use depth reprojection only.
 
+**For DLSS 5**, use a [separate private profile](docs/install.md#add-a-private-dlss-5-profile) with 0.7.0 and your own compatible neural rendering library. The ordinary packages omit the library and its controls. Use SDR and turn off the game’s frame generation. Both mods apply neural rendering to each camera before generating intermediate frames.
+
+For the [closest match to the original character shading](docs/dlss.md#choosing-a-look-for-faces), start with **Subtle**, neural model **B** and the default blend. In Quiver, switch on **DLSS 5 → Show original** for a live comparison. The profile uses DLSS Quality preset K for upscaling. This is independent of the neural model.
+
 **For 4K half-SBS with DLAA and Multi Frame Generation**, follow the [Stereo MFG profile instructions](docs/install.md#add-a-separate-stereo-mfg-profile) for [0.6.1](https://github.com/AndrewGaspar/firefly/tree/v0.6.1). Use the updated NVIDIA libraries, select DLSS in the game and turn off the game's own frame generation. In Quiver, enable independent cameras and frame generation preparation, then relaunch. Check **Eye pair** for split DLSS history and **Presents per frame/pair** for the measured multiplier.
 
 Jackson 0.6.1 corrects the [previous animation time for materials](docs/native-stereo.md#part-ii-material-animation) such as flowing water. Firefly users on 0.6.0 can keep their existing build.
@@ -49,6 +53,7 @@ Both games ran with 3840×2160 half side-by-side output on an RTX 5090 under Pro
 | [Legacy depth reprojection](docs/stereo.md) | Live | Live |
 | DLAA and DLSS render resolution | Live. DLAA needs the updated runtime | Live with the game's frame generation off |
 | [DLSS model selection](docs/dlss.md) | Live with the updated runtime | Live |
+| [DLSS 5 looks and live comparison](docs/settings.md#compare-dlss-5-with-the-original-image) | Private build only | Private build only |
 | [Multi Frame Generation](docs/dlss.md#setting-up-frame-generation) | Live 2–6× with preparation | Live 2–6× with preparation. The native mono path also supports 2–4×, up to 6× with updated Streamline |
 | [11 graphics settings, camera shake, field of view and five audio controls](docs/settings.md) | Live | Live |
 
@@ -60,7 +65,7 @@ Quiver Tweaks can supply the DLSS model, quality mode and frame multiplier on su
 
 Each [camera pair](docs/native-stereo.md) requires two game renders. Without preparation the previous pair stays on screen while the game draws the left eye. A counter showing 100 presentations per second then means 50 new pairs per second. With 4× generation, 100 presentations per second means 25 rendered pairs and 75 generated pairs. Use DLSS or DLAA for separate temporal histories. The game's built-in TAA can mix the eyes. Viewing comfort on physical stereo hardware still needs testing.
 
-The [stereo test plan](docs/stereo-test-plan.md) covers timing, disparity, eye order and HUD placement. See the game-specific notes for additional native settings in [Part I](docs/options-part1.md) and [Part II](docs/options-part2.md). The [DLSS 5 lab experiment](docs/dlss.md#dlss-5-lab-experiment) requires a separate, privately supplied library.
+The [stereo test plan](docs/stereo-test-plan.md) covers timing, disparity, eye order and HUD placement. See the game-specific notes for additional native settings in [Part I](docs/options-part1.md) and [Part II](docs/options-part2.md). The [head tracking prototype](docs/head-tracking.md) uses synthetic positions offline. Neither mod reads a tracker in gameplay.
 
 ## Tests
 

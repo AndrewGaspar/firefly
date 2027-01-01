@@ -138,7 +138,7 @@ Run only the line for your game. Return to the original Stereo profile at the ne
 
 Start with the [Stereo MFG profile](#add-a-separate-stereo-mfg-profile) for your game. Build the [private packages](build.md#private-neural-rendering-builds) using your own compatible runtime. Stay in the private build directory and run the commands for your game. Skip the first command if that exact private version is already installed.
 
-These commands copy the existing monitor selection, independent cameras, prepared generation, frame cap and Tweaks. Only the new profile enables neural rendering. It shares the same in-game settings and saves. Keep the library and all generated files private.
+The copy keeps the original monitor selection, independent cameras, prepared generation, 165 Hz cap and profile VSync override. It shares in-game settings and saves. The new profile enables neural rendering and switches from DLAA to **DLSS Quality with preset K** to leave more GPU time for the two neural passes. The Stereo MFG profile stays on DLAA. Keep the library and generated files private.
 
 **Part I**
 
@@ -146,6 +146,7 @@ These commands copy the existing monitor selection, independent cameras, prepare
 quiver mods steam:1888930 version add firefly build-neural/firefly/package --label 0.7.0-private --no-update
 quiver profiles steam:1888930 create "Firefly Stereo DLSS 5" --from "Firefly Stereo MFG" --shared-settings --mods firefly@0.7.0-private
 quiver mods steam:1888930 options set firefly dlss.neural=true --profile "Firefly Stereo DLSS 5" --no-live --all-displays
+quiver tweaks set steam:1888930 dlss.sr.scale=quality dlss.sr.model=K dlss.fg.frames=4x --profile "Firefly Stereo DLSS 5" --all-displays
 quiver tweaks plan steam:1888930 --profile "Firefly Stereo DLSS 5"
 ```
 
@@ -155,10 +156,20 @@ quiver tweaks plan steam:1888930 --profile "Firefly Stereo DLSS 5"
 quiver mods steam:2531310 version add jackson build-sl214-neural/jackson/package --label 0.7.0-private --no-update
 quiver profiles steam:2531310 create "Jackson Stereo DLSS 5" --from "Jackson Stereo MFG" --shared-settings --mods jackson@0.7.0-private
 quiver mods steam:2531310 options set jackson dlss.neural=true --profile "Jackson Stereo DLSS 5" --no-live --all-displays
+quiver tweaks set steam:2531310 dlss.sr.scale=quality dlss.sr.model=K dlss.fg.frames=4x --profile "Jackson Stereo DLSS 5" --all-displays
 quiver tweaks plan steam:2531310 --profile "Jackson Stereo DLSS 5"
 ```
 
-[Select the copy](#select-the-profile) before launch. Keep HDR and in-game frame generation off. In Quiver, open **DLSS 5** and check **Neural rendering** while playing. Use [Show original](settings.md#compare-dlss-5-with-the-original-image) to compare the result without changing your look. Return to **Stereo MFG** for a launch without the private runtime.
+Check that the plan routes Quality (`dlss.scale = 3`), preset K (`dlss.model = 11`) and 4× generation to the mod in both games.
+
+**If the plan shows a conflict or the wrong values**, check the copy for inherited overrides under **Options**. Explicit values there take priority over Tweaks. To clear Force DLAA and let Tweaks control scale, preset and multiplier, run the matching line below on the copy and check the plan again. Omit any setting you want to keep pinned.
+
+```sh
+quiver mods steam:1888930 options set firefly dlss.dlaa= dlss.scale= dlss.model= dlss.mfg= --profile "Firefly Stereo DLSS 5" --no-live --all-displays
+quiver mods steam:2531310 options set jackson dlss.dlaa= dlss.scale= dlss.model= dlss.mfg= --profile "Jackson Stereo DLSS 5" --no-live --all-displays
+```
+
+[Select the copy](#select-the-profile) before launch. Use DLSS in the game, **SDR** (HDR off) and **in-game frame generation off**. In Quiver, open **DLSS 5** and check **Neural rendering** while playing. Use [Show original](settings.md#compare-dlss-5-with-the-original-image) to compare the result without changing your look. Return to **Stereo MFG** for a launch without the private runtime.
 
 ## Try the custom scale preview
 

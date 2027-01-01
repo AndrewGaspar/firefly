@@ -112,6 +112,22 @@ change. Use **Show original** to compare the effect on faces and lighting.
 colour than **Balanced**. **Full** uses the selected model's output at
 the requested blend.
 
+In [same-frame comparisons](../research/pairs/README.md#verify-neural-blending-against-the-same-render)
+at 3840×2160, Jackson's Photo Mode with **Full** and model B preserved
+all 1,858,806 fully protected pixels exactly. Hiding the interface left
+zero protected pixels. A 360×430 face crop contained no protected pixels
+in either case. Its mean absolute change per RGB channel was 7.37 with
+the interface visible and 6.93 with it hidden, on a 0–255 scale. These
+checks cover the real renders before frame generation.
+
+Firefly's title prompt showed a glow when the model received the finished
+frame. With **Full** and model B at 4K, the mean absolute channel change
+in the 2,272 pixels immediately surrounding the bright letters fell from
+7.07 to 0.83 on the same scale after switching to the pre-interface
+scene. The earlier measurement used two screenshots of the same menu.
+The new one compared images from a single render. All 5,967 fully
+protected prompt pixels matched the original at 10-bit precision.
+
 ## Legacy depth reprojection
 
 For `stereo.method=depth`, enable DLSS or DLAA in the game. This is the
