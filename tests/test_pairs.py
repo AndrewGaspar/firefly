@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Synthetic camera-pair controls. No game, GPU, or private capture needed."""
+
+import unittest
+
+import numpy as np
+
+import pair_trace
+import pair_views
+
+
+def trace(zero=False):
+    for pair in range(1, 13):
+        reset = int(pair == 1)
+        for eye in (0, 1):
+            n = pair * 2 + eye
+            tag = f"frame={n} pair={pair} eye={eye}"
+            step = 0 if zero else 1 - 2 * eye
+            history = 0 if reset else n - 2
+            dt = 0 if eye else 0.02
+            yield (f"pair-clock {tag} time={pair} dt={dt} other={pair} otherdt={dt} "
+                   f"sim={pair + eye} valid=1")
+            yield (f"pair-camera {tag} reset={reset} center=0,0,0 origin={step},0,0 offset={step} "
+                   f"p00=-1 p20={-step} p21=0 shift={-step} prior={history}")
+            yield f"pair-render {tag} reset={reset}"
+            yield f"DLSS history {tag} reset={reset} handle={16 + eye:x} twin=1 result=0x1"
+            action = "pair" if eye else ("flat" if reset else "repeat")
+            l = n - 2 + eye
+            r = l + 1 if l else 0
+            yield (f"stereo: camera serial={n} {tag} reset={reset} action={action} "
+                   f"left={l} right={r} swap=0 held=0 requested=0")
+
+
+class Trace(unittest.TestCase):
+    def test_complete(self):
+        for zero in (False, True):
+            report = pair_trace.check(trace(zero), zero=zero)
+            self.assertTrue(report["ok"], report)
+        self.assertFalse(pair_trace.check(trace(True))["ok"])
+        self.assertFalse(pair_trace.check([])["ok"])
+
+    def test_violations(self):
+        for old, new in (("time=4 dt=0 ", "time=5 dt=0 "),
+                         ("sim=5 valid", "sim=6 valid"),
+                         ("prior=8", "prior=9"),
+                         ("handle=11", "handle=10"),
+                         ("twin=1", "twin=0"),
+                         ("result=0x1", "result=0"),
+                         ("origin=1", "origin=0"),
+                         ("p20=-1", "p20=0"),
+                         ("action=repeat left=6", "action=repeat left=4"),
+                         ("serial=5 ", "serial=6 "),
+                         ("pair-render frame=5", "unused frame=5")):
+            with self.subTest(old=old):
+                report = pair_trace.check(line.replace(old, new) for line in trace())
+                self.assertFalse(report["ok"], report)
+
+
+class Views(unittest.TestCase):
+    def setUp(self):
+        rng = np.random.default_rng(11)
+        # Two textured planes with a sharp foreground silhouette.
+        self.back, self.front = rng.uniform(0, 255, (2, 140, 320)).astype(np.float32)
+
+    def view(self, side):
+        background = np.roll(self.back, -4 * side, axis=1)
+        start = 90 + 10 * side
+        background[:, start:start + 120] = self.front[:, :120]
+        return background
+
+    def test_occlusion(self):
+        eyes = (self.view(1), self.view(-1))
+        wide = (self.view(2), self.view(-2))
+        report = pair_views.analyze([eyes], radius=32, wide=wide, center=self.view(0))
+        self.assertTrue(report["ok"], report)
+        for side in ("left", "right"):
+            self.assertGreater(report["exposed"][side]["rows"], 10)
+        self.assertFalse(pair_views.analyze([eyes], radius=32, wide=eyes)["ok"])
+
+    def test_duplicate_and_flat_shift(self):
+        for dx in (0, 5):
+            pair = (self.back, np.roll(self.back, dx, axis=1))
+            self.assertFalse(pair_views.analyze([pair])["ok"])
+
+    def test_zero_baseline_motion(self):
+        frames = [np.roll(self.back, i * 4, axis=1) for i in range(6)]
+        good = pair_views.analyze(list(zip(frames, frames)), zero=True)
+        self.assertTrue(good["ok"], good)
+        self.assertFalse(pair_views.analyze(list(zip(frames, frames[1:])), zero=True)["ok"])
+        self.assertFalse(pair_views.analyze([(self.back, self.back)] * 5, zero=True)["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()
