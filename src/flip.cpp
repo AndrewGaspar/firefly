@@ -134,7 +134,11 @@ void clear() {
 }
 
 bool requested() {
-    return fg::requested();
+    // A private neural profile may switch between mono and cameras while
+    // running. Reserve the logical chain at startup even without MFG. The
+    // left eye can then hold the last enhanced physical pair instead of
+    // alternating it with a cached, unprocessed image.
+    return fg::tracking();
 }
 
 bool active(IDXGISwapChain* chain) {

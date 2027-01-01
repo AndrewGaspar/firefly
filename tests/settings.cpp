@@ -43,7 +43,7 @@ bool neuralAllowed() {
 #endif
 }
 bool neuralAvailable() { return neural; }
-bool neuralActive() { return false; }
+bool neuralActive() { return neural; }
 bool requested() { return ready; }
 bool prepared() { return ready; }
 const char* blocker;
@@ -109,7 +109,7 @@ void checkPrepared() {
     openPeer(settings::poll);
     settings::init();
     auto s = settings::get();
-    assert(s.prepareMfg && !s.neural && s.mfg == 2 && s.mfgHz == 165 && s.enabled && s.independent);
+    assert(s.prepareMfg && s.neural == fg::neuralAllowed() && s.mfg == 2 && s.mfgHz == 165 && s.enabled && s.independent);
     assert(s.requestedMode() == 6 && !s.generationBlocksRefresh());
     assert(ConnectNamedPipe(pipeHandle, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED);
     assert(receive().find("\"mod\":\"" MOD_ID "\"") != std::string::npos);
@@ -146,9 +146,18 @@ void checkPrepared() {
     // multiplier immediately, but cannot uninstall the virtual buffers.
     rewrite("[stereo]\nenabled=1\n[dlss]\nprepare_mfg=0\nmfg=3\n");
     assert(settings::get().prepareMfg && settings::get().mfg == 3);
+    assert(!settings::get().neural);
+#ifdef LOCAL_DLSSNR
+    fg::neural = true;
+    send(R"({"t":"set","seq":76,"values":{"dlss.mfg":{"text":"2"},"dlss.neural":{"text":"1"}}})");
+    assert(receive().find("rejected") == std::string::npos);
+    assert(settings::get().neural && settings::get().mfg == 2);
+    send(R"({"t":"metrics_ok","ids":{")" MOD_ID R"(.generation":1,")" MOD_ID R"(.presented":2,")" MOD_ID R"(.neural":3}})");
+#else
     send(R"({"t":"set","seq":76,"values":{"dlss.mfg":{"text":"2"}}})");
     assert(receive().find("rejected") == std::string::npos);
     send(R"({"t":"metrics_ok","ids":{")" MOD_ID R"(.generation":1,")" MOD_ID R"(.presented":2}})");
+#endif
     dlss::scale = 75;
     settings::reportPair({}, true, "Waiting for matching eyes");
     expect({"Waiting for DLSS resolution change"});
@@ -160,6 +169,19 @@ void checkPrepared() {
     settings::reportSyncOverride(true);
     settings::reportPair({2, 1, 1, true}, true);
     expect({"2x requested, stereo pairs", "VSync off", "\"2\":2"});
+#ifdef LOCAL_DLSSNR
+    send(R"({"t":"set","seq":79,"values":{"dlss.neural_look":{"text":"1"},"dlss.neural_style":{"text":"2"},"dlss.neural_blend":{"text":"0.45"}}})");
+    expect({"\"seq\":79"});
+    Sleep(110);
+    settings::reportPair({4, 2, 1, true}, true);
+    expect({"Active, Balanced C, blend 45%"});
+    send(R"({"t":"set","seq":80,"values":{"dlss.neural_original":{"text":"1"}}})");
+    expect({"\"seq\":80"});
+    Sleep(110);
+    settings::reportPair({6, 3, 1, true}, true);
+    expect({"Original, Balanced C, blend 45%"});
+    assert(settings::get().neuralStrength() == 0 && settings::get().neuralBlend == 0.45f);
+#endif
     settings::reportSyncOverride(false);
     Sleep(110);
     fg::blocker = "Turn off VSync";
@@ -197,6 +219,9 @@ int main(int argc, char**) {
     assert(!initial.enabled && initial.independent && !initial.swapEyes && !initial.dlaa && !initial.mfg && !initial.model);
     assert(initial.separation == 0.006f && initial.convergence == 3.f);
     assert(initial.maxCrossed == 0.02f);
+    assert(!initial.neural && !initial.neuralOriginal && initial.neuralLook == 0 && initial.neuralStyle == 1);
+    assert(initial.neuralBlend == 1.f && initial.neuralSkin == -1.f && initial.neuralTone == -1.f &&
+           initial.neuralStructure == -1.f);
     assert(ConnectNamedPipe(pipeHandle, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED);
     assert(receive().find("\"mod\":\"" MOD_ID "\"") != std::string::npos);
     send(R"({"t":"welcome","proto":3,"caps":["options","metrics"],"values":{}})");
@@ -210,6 +235,8 @@ int main(int argc, char**) {
     assert((ids.find("dlss.mfg") != std::string::npos) == (jackson || latest));
     assert((ids.find("dlss.mfg_hz") != std::string::npos) == latest);
     assert((ids.find("dlss.neural") != std::string::npos) == neural);
+    for (const auto id : {"original", "look", "blend", "style", "skin", "structure", "tone"})
+        assert((ids.find(std::string("dlss.neural_") + id) != std::string::npos) == neural);
     assert(ids.find("dlss.prepare_mfg") == std::string::npos);
     auto metrics = receive();
     constexpr std::string_view label = R"("label":")";
@@ -257,11 +284,26 @@ int main(int argc, char**) {
     assert(receive().find("rejected") == std::string::npos && !settings::get().protectHud);
     if (neural) {
         send(R"({"t":"set","seq":16,"values":{"dlss.neural":{"text":"1"}}})");
-        assert(receive().find("rejected") != std::string::npos && !settings::get().neural);
+        assert(receive().find("Independent cameras") != std::string::npos && !settings::get().neural);
+        send(R"({"t":"set","seq":81,"values":{"dlss.neural":{"text":"1"},"stereo.method":{"text":"cameras"}}})");
+        assert(receive().find("neural runtime") != std::string::npos && !settings::get().neural);
         fg::neural = true;
+        dlss::fgEnabled = true;
+        send(R"({"t":"set","seq":82,"values":{"dlss.neural":{"text":"1"}}})");
+        assert(receive().find("in-game frame generation") != std::string::npos && !settings::get().neural);
+        dlss::fgEnabled = false;
         send(R"({"t":"set","seq":17,"values":{"dlss.neural":{"text":"1"}}})");
         assert(receive().find("rejected") == std::string::npos && settings::get().neural);
-        send(R"({"t":"set","seq":18,"values":{"dlss.neural":{"text":"0"}}})");
+        send(R"({"t":"set","seq":83,"values":{"dlss.neural_look":{"text":"2"},"dlss.neural_blend":{"text":"0.55"},"dlss.neural_style":{"text":"0"},"dlss.neural_skin":{"text":"0"},"dlss.neural_tone":{"text":"0.25"},"dlss.neural_structure":{"text":"2"}}})");
+        assert(receive().find("rejected") == std::string::npos);
+        auto selected = settings::get();
+        assert(selected.neuralLook == 2 && selected.neuralStrength() == .55f && selected.neuralStyle == 0 &&
+               selected.neuralSkin == 0 && selected.neuralTone == .25f && selected.neuralStructure == 2);
+        send(R"({"t":"set","seq":84,"values":{"dlss.neural_style":{"text":"3"},"dlss.neural_blend":{"text":"NaN"},"dlss.neural_structure":{"text":"2.1"},"dlss.neural_skin":{"text":"-0.5"}}})");
+        assert(receive().find("rejected") != std::string::npos);
+        selected = settings::get();
+        assert(selected.neuralStyle == 0 && selected.neuralBlend == .55f && selected.neuralSkin == 0 && selected.neuralStructure == 2);
+        send(R"({"t":"set","seq":18,"values":{"dlss.neural":{"text":"0"},"stereo.method":{"text":"depth"}}})");
         assert(receive().find("rejected") == std::string::npos && !settings::get().neural);
     }
     send(R"({"t":"set","seq":10,"values":{"dlss.dlaa":{"text":"1"},"audio.master":{"text":"0.4"}}})");

@@ -38,10 +38,16 @@ Presentation present(IDXGISwapChain* chain, ID3D12CommandQueue* queue,
 // in camera order regardless of the display swap. Restore after use.
 bool pairColors(const eyes::Frame& right, ID3D12Resource** left, ID3D12Resource** rightColor);
 // Inputs in NON_PIXEL_SHADER_RESOURCE, target in PRESENT, all restored
-// before returning. Caller fences slot [0,15] before reusing it.
+// before returning. Caller fences slot [0,17] before reusing it.
 bool packGenerated(ID3D12GraphicsCommandList* list, ID3D12Resource* left,
                    ID3D12Resource* right, ID3D12Resource* physical, bool swap, unsigned slot,
                    unsigned interpolation);
+
+// Full native and neural inputs in NON_PIXEL_SHADER_RESOURCE, a distinct
+// output in UNORDERED_ACCESS. All states restored, slot [0,5] caller-fenced.
+bool blendNeural(ID3D12GraphicsCommandList* list, ID3D12Resource* native,
+                 ID3D12Resource* enhanced, ID3D12Resource* target, unsigned slot,
+                 float amount, int look, const eyes::Frame& frame);
 
 // Most recently retired GPU frame, about four frames behind the display.
 bool hasDepth();

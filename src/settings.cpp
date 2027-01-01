@@ -81,7 +81,8 @@ constexpr auto options = [] {
         "dlss.dlaa", "dlss.scale", "dlss.model", "dlss.mfg", "dlss.prepare_mfg", "dlss.mfg_hz",
         "comfort.camera_shake", "comfort.fov_scale",
 #ifdef LOCAL_DLSSNR
-        "dlss.neural",
+        "dlss.neural", "dlss.neural_original", "dlss.neural_look", "dlss.neural_blend",
+        "dlss.neural_style", "dlss.neural_tone", "dlss.neural_structure", "dlss.neural_skin",
 #endif
         "audio.master", "audio.sfx", "audio.music", "audio.dialog", "audio.movie"
     };
@@ -93,7 +94,7 @@ constexpr auto options = [] {
 }();
 bool live(string_view id) {
 #ifdef LOCAL_DLSSNR
-    if (id == "dlss.neural") return true;
+    if (id == "dlss.neural" || id.starts_with("dlss.neural_")) return true;
 #endif
     return id.starts_with("stereo.") || id.starts_with("graphics.") || id.starts_with("comfort.") ||
            id.starts_with("audio.") ||
@@ -125,6 +126,11 @@ void publish(const Settings& s, const char* source) {
     modLog("%s: enabled=%d method=%s separation=%.4f convergence=%.2f max_crossed=%.4f swap_eyes=%d dlaa=%d model=%d mfg=%d scale=%d prepare_mfg=%d mfg_hz=%d",
            source, s.enabled, s.independent ? "cameras" : "depth", s.separation, s.convergence, s.maxCrossed,
            s.swapEyes, s.dlaa, s.model, s.mfg, s.scale, s.prepareMfg, s.mfgHz);
+#ifdef LOCAL_DLSSNR
+    modLog("%s: neural=%d original=%d look=%d blend=%.2f style=%d tone=%.2f structure=%.2f skin=%.2f",
+           source, s.neural, s.neuralOriginal, s.neuralLook, s.neuralBlend, s.neuralStyle,
+           s.neuralTone, s.neuralStructure, s.neuralSkin);
+#endif
 }
 
 bool toggle(string_view value, bool& dest) {
@@ -144,9 +150,9 @@ bool number(string_view value, T lo, T hi, T& dest) {
     return true;
 }
 
-bool effect(string_view value, float& dest) {
+bool effect(string_view value, float& dest, float maximum = 1.f) {
     float v;
-    if (!number(value, -1.f, 1.f, v) || (v < 0.f && v != -1.f)) return false;
+    if (!number(value, -1.f, maximum, v) || (v < 0.f && v != -1.f)) return false;
     dest = v;
     return true;
 }
@@ -188,6 +194,13 @@ bool set(Settings& s, string_view id, string_view value) {
     }
 #ifdef LOCAL_DLSSNR
     if (id == "dlss.neural") return toggle(value, s.neural);
+    if (id == "dlss.neural_original") return toggle(value, s.neuralOriginal);
+    if (id == "dlss.neural_look") return number(value, 0, 2, s.neuralLook);
+    if (id == "dlss.neural_blend") return number(value, 0.f, 1.f, s.neuralBlend);
+    if (id == "dlss.neural_style") return number(value, 0, 2, s.neuralStyle);
+    if (id == "dlss.neural_tone") return effect(value, s.neuralTone);
+    if (id == "dlss.neural_structure") return effect(value, s.neuralStructure, 2.f);
+    if (id == "dlss.neural_skin") return effect(value, s.neuralSkin);
 #endif
     if (id == "dlss.prepare_mfg") return latest && toggle(value, s.prepareMfg);
     if (id == "dlss.mfg_hz" && latest) {
@@ -214,7 +227,7 @@ const char* generationBlocker(const Settings& s) {
         return "Choose a named DLSS mode or DLAA.";
     if (s.requestedMode() >= 33 && !graphics::fixedDlss())
         return "Select a fixed DLSS quality in the game.";
-    if (s.neural) return "Turn off neural rendering first.";
+    if (s.neural && !s.prepareMfg) return "Enable preparation and restart.";
     if (stereo && !s.independent) return "Choose Independent cameras or mono.";
     if (fg::requested()) {
         if (!graphics::nativeFgDisabled() || dlss::gameFrameGenerationEnabled() || !dlss::stereoCompatible())
@@ -231,16 +244,23 @@ const char* generationBlocker(const Settings& s) {
     return nullptr;
 }
 
+#ifdef LOCAL_DLSSNR
+const char* neuralBlocker(const Settings& s) {
+    if (!fg::neuralAllowed()) return "Requires a compatible neural build";
+    if (s.enabled && s.separation > 0 && !s.independent)
+        return "Choose Independent cameras or mono";
+    if (!graphics::nativeFgDisabled() || dlss::gameFrameGenerationEnabled() ||
+        !dlss::stereoCompatible() || (!s.prepareMfg && s.mfg > 1))
+        return "Disable in-game frame generation";
+    if (auto issue = fg::presentationIssue()) return issue;
+    if (!fg::neuralAvailable()) return "Check DLSS and the local neural runtime";
+    return nullptr;
+}
+#endif
+
 const char* unavailable(string_view id, const Settings& s) {
 #ifdef LOCAL_DLSSNR
-    if (id == "dlss.neural" && s.neural) {
-        if (!fg::neuralAllowed()) return "This neural build currently requires Quiver Lab.";
-        if (s.prepareMfg || s.mfg > 1 || !graphics::nativeFgDisabled() || dlss::gameFrameGenerationEnabled())
-            return "Turn off frame generation and preparation first.";
-        if (auto issue = fg::presentationIssue()) return issue;
-        if (!fg::neuralAvailable())
-            return "Enable fixed-quality DLSS and check your local neural rendering runtime.";
-    }
+    if (id == "dlss.neural" && s.neural) return neuralBlocker(s);
 #endif
     if (id.starts_with("graphics.") && !graphics::available())
         return "This game build has no compatible graphics hook.";
@@ -293,10 +313,10 @@ int onValues(void*, const quiver_value* data, int n) {
     };
     // Set the stereo method before validating generation, and validate the
     // resolution against the final multiplier and Force DLAA state.
-    for (int pass = 0; pass < 3; ++pass) {
+    for (int pass = 0; pass < 4; ++pass) {
         for (int i = 0; i < n; ++i) {
             const string_view id = data[i].id;
-            const int order = id == "dlss.scale" ? 2 : id == "dlss.mfg" ? 1 : 0;
+            const int order = id == "dlss.neural" ? 3 : id == "dlss.scale" ? 2 : id == "dlss.mfg" ? 1 : 0;
             if (order == pass) apply(data[i]);
         }
     }
@@ -362,7 +382,7 @@ void readIni(bool startup) {
 #ifdef LOCAL_DLSSNR
     if (parsed.neural && !fg::neuralAllowed()) {
         parsed.neural = false;
-        modLog("Ignoring dlss.neural outside Quiver Lab");
+        modLog("Ignoring dlss.neural on unsupported build");
     }
 #endif
     Settings next = parsed;
@@ -398,16 +418,17 @@ void readIni(bool startup) {
         if (parsed.mfg != previous.mfg) next.mfg = parsed.mfg;
         if (parsed.mfgHz != previous.mfgHz) next.mfgHz = parsed.mfgHz;
         if (parsed.neural != previous.neural) next.neural = parsed.neural;
+        if (parsed.neuralOriginal != previous.neuralOriginal) next.neuralOriginal = parsed.neuralOriginal;
+        if (parsed.neuralLook != previous.neuralLook) next.neuralLook = parsed.neuralLook;
+        if (parsed.neuralStyle != previous.neuralStyle) next.neuralStyle = parsed.neuralStyle;
+        if (parsed.neuralBlend != previous.neuralBlend) next.neuralBlend = parsed.neuralBlend;
+        if (parsed.neuralTone != previous.neuralTone) next.neuralTone = parsed.neuralTone;
+        if (parsed.neuralStructure != previous.neuralStructure) next.neuralStructure = parsed.neuralStructure;
+        if (parsed.neuralSkin != previous.neuralSkin) next.neuralSkin = parsed.neuralSkin;
     }
     // Remember the raw value so an unsupported edit resets just the scale,
     // once. Later edits to other keys preserve session-only overrides.
     previous = parsed;
-    // The optional neural path and prepared generation use different
-    // presentation buffers selected at startup. Report the latched choice.
-    if (next.prepareMfg && next.neural) {
-        modLog("Ignoring dlss.neural while DLSS frame generation is prepared");
-        next.neural = false;
-    }
     if (!jackson && !latest && (next.dlaa || next.scale == 6)) {
         modLog("Stock DLSS has no DLAA support, returning to the game setting");
         next.dlaa = false;
@@ -530,11 +551,16 @@ static void reportFrame(const eyes::Frame* frame, bool packed, const char* pairI
     nextUpdate = now + 100;
     quiver_text(sdk, renderSettings, graphics::available() ? "Render snapshot active" : "No render snapshot");
 #ifdef LOCAL_DLSSNR
-    const char* issue = fg::presentationIssue();
-    const char* neuralStatus = !s.neural ? "Off" : wantsStereo ? "Off during stereo" :
-        (s.prepareMfg || s.mfg > 1 || !graphics::nativeFgDisabled() || dlss::gameFrameGenerationEnabled()) ?
-        "Disable frame generation" : issue ? issue : !fg::neuralAvailable() ? "Waiting for runtime" :
-        fg::neuralActive() ? "Active" : "Waiting for eligible frame";
+    const char* neuralStatus = !s.neural ? "Off" : neuralBlocker(s);
+    char description[80];
+    if (!neuralStatus) {
+        constexpr const char* looks[] = {"Subtle", "Balanced", "Full"};
+        const char* state = s.neuralStrength() == 0 ? "Original" :
+                            fg::neuralActive() ? "Active" : "Waiting";
+        std::snprintf(description, sizeof description, "%s, %s %c, blend %.0f%%",
+                      state, looks[s.neuralLook], 'A' + s.neuralStyle, s.neuralBlend * 100);
+        neuralStatus = description;
+    }
     quiver_text(sdk, neural, neuralStatus);
 #endif
 

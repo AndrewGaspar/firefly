@@ -66,7 +66,7 @@ def test_components(tmp, env):
             "-DLATEST_DLSS=1" if latest else "-ULATEST_DLSS",
             *defines, "tests/fg.cpp", "-o", f"{tmp}/fg.exe",
         ], cwd=root, check=True)
-        for scenario in (("owner",) if local else ("default", "proxy", "lab", "probe")):
+        for scenario in (("owner", "proxy", "probe") if local else ("default", "proxy", "lab", "probe")):
             subprocess.run(["wine", "fg.exe", scenario], env=env, cwd=tmp, timeout=45, check=True)
     # Configure only. This generates the current variant's INIs even when the
     # optional NVIDIA DLLs have never been downloaded.

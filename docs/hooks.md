@@ -70,6 +70,15 @@ through `GetCurrentBackBufferIndex`. Internal presentation code sees the
 physical buffers. A resize drains generation and releases the virtual
 chain after its queued copies finish.
 
+Private neural builds reserve the logical images at startup even with
+`prepare_mfg=0`. This keeps the last enhanced pair visible while the
+game renders the next left eye. Without the separate index, alternating
+left and right calls could show the original and enhanced versions of
+the same pair. Direct frame generation still requires `prepare_mfg=1`.
+If allocation fails before the game receives a virtual image, standalone
+mono inference can use the physical surface. Camera inference waits for
+both eyes and a working virtual chain.
+
 A game can write another buffer than the reported index. The compositor
 identifies the logical image at the game's final transition to PRESENT.
 It ignores the mod's own copy lists. The marker and image travel together

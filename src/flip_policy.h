@@ -5,7 +5,7 @@ namespace flip {
 // Presentation order can change independently of game frame order. A switch
 // from camera stereo to mono may still have old eye frames in the queue.
 struct Policy {
-    bool virtualRequested;
+    bool virtualRequired;
     bool virtualReady;
     bool stereoRequested;
     bool camerasActive;
@@ -18,7 +18,7 @@ struct Policy {
     constexpr bool allowGeneration(const eyes::Frame& frame, bool freshPair) const {
         if (frame.suppress) return false;
         if (stereoRequested) return freshPair && virtualReady;
-        return !frame.stereo && (!virtualRequested || virtualReady);
+        return !frame.stereo && (!virtualRequired || virtualReady);
     }
 };
 

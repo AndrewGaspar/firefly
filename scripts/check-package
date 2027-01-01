@@ -39,9 +39,44 @@ def verify_runtime(script, *paths):
     require(result.returncode == 0, f"checksum verification failed in {script}")
 
 
+def verify_neural(schema):
+    """Private builds expose the full tuning page. Ordinary builds omit it entirely."""
+    options = schema["option"]
+    pages = [page for page in schema["page"] if page["id"] == "dlss5"]
+    keys = {key for key in options if key.startswith("dlss.neural")}
+    if not args.neural:
+        require(not pages and not keys, "private neural controls in an ordinary build")
+        return
+    defaults = {
+        "dlss.neural": False, "dlss.neural_original": False,
+        "dlss.neural_look": "0", "dlss.neural_style": "1", "dlss.neural_blend": 1,
+        "dlss.neural_tone": -1, "dlss.neural_structure": -1, "dlss.neural_skin": -1,
+    }
+    require(len(pages) == 1 and set(pages[0]["options"]) == keys == set(defaults),
+            "incomplete or unexpected DLSS 5 controls")
+    for key, default in defaults.items():
+        control = options[key]
+        when = None if key == "dlss.neural" else {"dlss.neural": True}
+        require(control.get("when") == when and control.get("experimental") is True,
+                f"incorrect visibility or experimental flag for {key}")
+        require(control["default"] == default, f"incorrect private default for {key}")
+        if isinstance(default, bool):
+            require(control["type"] == "bool" and control["default"] is False, f"invalid toggle {key}")
+        elif isinstance(default, str):
+            require(control["type"] == "enum" and [v["value"] for v in control["values"]] == ["0", "1", "2"],
+                    f"incorrect choices for {key}")
+        else:
+            maximum = 2 if key == "dlss.neural_structure" else 1
+            require((control["type"], control["min"], control["max"], control["step"]) ==
+                    ("float", 0, maximum, 0.05), f"incorrect range for {key}")
+            require([v["value"] for v in control.get("special", [])] == ([-1] if default == -1 else []),
+                    f"incorrect preset override for {key}")
+
+
 def verify_options(schema):
     """Check the capabilities advertised by this specific game and runtime."""
     opts = schema["option"]
+    verify_neural(schema)
     jackson = name == "jackson"
     supports_mfg = jackson or args.latest_dlss
     prepares_mfg = args.latest_dlss

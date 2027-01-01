@@ -17,6 +17,10 @@ def main():
     mode.add_argument("--depth", action="store_true", help="Require recent legacy depth in half-SBS mode")
     mode.add_argument("--cameras", action="store_true", help="Require a completed independent camera pair")
     parser.add_argument("--dlaa", action="store_true", help="Require a current DLAA submission")
+    parser.add_argument("--neural", choices=("off", "original", "subtle", "balanced", "full"),
+                        help="Require the original comparison or a specific active neural look")
+    parser.add_argument("--style", choices=("A", "B", "C"), help="Require this DLSS 5 neural model")
+    parser.add_argument("--blend", type=int, metavar="PERCENT", help="Require the selected relative blend")
     parser.add_argument("--mfg", type=int, choices=range(2, 7), metavar="N",
                         help="Check the generation request and measured presents per frame or pair")
     parser.add_argument("--vsync-overridden", action="store_true",
@@ -27,6 +31,8 @@ def main():
         parser.error("Stereo output checks require half-SBS")
     if args.vsync_overridden and not args.mfg:
         parser.error("--vsync-overridden requires --mfg")
+    if (args.style or args.blend is not None) and args.neural in (None, "off"):
+        parser.error("--style and --blend require an active or original --neural check")
     layout = "hsbs" if args.depth or args.cameras else args.layout
 
     manifest = tomllib.loads((args.package / "quiver-mod.toml").read_text())
@@ -68,6 +74,20 @@ def main():
     if args.depth and output != "Half SBS, depth":
         errors.append(f"Expected recent half-SBS depth, got {output!r}")
     extra = []
+    if args.neural:
+        state = metrics.get(f"{surface}.neural", {}).get("value")
+        match = re.fullmatch(r"(Active|Original), (Subtle|Balanced|Full) ([ABC]), blend (\d+)%", str(state))
+        if args.neural == "off":
+            if state != "Off":
+                errors.append(f"Expected neural rendering off, got {state!r}")
+        elif not match:
+            errors.append(f"Expected neural preview, got {state!r}")
+        else:
+            shown = "original" if match[1] == "Original" else match[2].lower()
+            if shown != args.neural or (args.style and match[3] != args.style) or (
+                    args.blend is not None and int(match[4]) != args.blend):
+                errors.append(f"Unexpected neural preview {state!r}")
+        extra.append(str(state))
     if args.dlaa:
         scale = metrics.get(f"{surface}.dlss", {}).get("value")
         if not str(scale).startswith("DLAA,"):
@@ -83,7 +103,7 @@ def main():
             if not str(request).endswith(", VSync off"):
                 errors.append(f"Expected VSync override, got {request!r}")
             extra.append("VSync overridden")
-        if not isinstance(measured, (float, int)) or not abs(measured - args.mfg) <= 0.2:
+        if not isinstance(measured, (float, int)) or not args.mfg - 0.2 <= measured <= args.mfg + 0.2:
             errors.append(f"Expected {args.mfg} ± 0.2 presents, got {measured!r}")
         extra.append(f"{measured}× measured")
     if errors:

@@ -6,6 +6,9 @@
 #include "settings.h"
 #include "stereo_ps.h"
 #include "stereo_vs.h"
+#ifdef LOCAL_DLSSNR
+#include "neural_cs.h"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -198,6 +201,10 @@ struct Frame {
     ComPtr<ID3D12PipelineState> pipeline;
     Texture colour, depth, scene, readback, firstEye, secondEye, delivered;
     Texture recordedScene, recordedFinal;
+#ifdef LOCAL_DLSSNR
+    Texture clean, cleanFlag;
+    bool capturedClean{};
+#endif
     UINT64 submitted{};
     bool sampled = false, newPair = false;
     UINT64 traceSerial{};
@@ -257,7 +264,7 @@ void captureFinal(game_buffer::List*, ID3D12Resource*, UINT, game_buffer::Barrie
 
 struct Renderer {
     static constexpr unsigned count = 4;
-    static constexpr unsigned generatedSlots = 16;
+    static constexpr unsigned generatedSlots = 18;
     ComPtr<ID3D12DescriptorHeap> generatedViews, generatedTargets;
     ComPtr<ID3D12PipelineState> generatedPipelines[generatedSlots];
     static_assert(count >= 3); // current render and both previous views
@@ -282,6 +289,7 @@ struct Renderer {
     Marker marker;
     Texture depth, scene, delivered;
     bool following{}, colourRecorded{};
+    bool neural{};
     unsigned hudFrames = 0;
     DXGI_FORMAT srv{};
     Projection projection{};
@@ -292,7 +300,7 @@ struct Renderer {
 
     void stopCapture() {
         pairing.clear();
-        active = sceneBound = following = false;
+        active = sceneBound = following = neural = false;
         hud::disable();
         game_buffer::enabled.store(false, std::memory_order_relaxed);
         latestDepth.store(false, std::memory_order_relaxed);
@@ -435,15 +443,15 @@ struct Renderer {
         f.firstEye.Reset();
         f.secondEye.Reset();
         auto list = f.list.Get();
-        const bool follow = camera && !(d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) &&
+        const bool follow = (camera || neural) && !(d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) &&
                             game_buffer::label(list, sc.Get(), back.Get(), captureFinal, flip::active(sc.Get())) &&
                             texture(device.Get(), delivered, w, h, d.Format);
         const bool consume = follow && following;
         game_buffer::enabled.store(follow, std::memory_order_relaxed);
         following = follow;
         f.delivered = delivered;
-        if (!consume) pairing.clear();
-        if (consume) {
+        if (!consume || !camera) pairing.clear();
+        if (consume && camera) {
             output = pairing.next(*camera);
             if (output.action != Action::flat) {
                 // A repeat references the last displayed pair in its
@@ -475,7 +483,7 @@ struct Renderer {
         view(device.Get(), active ? depth.Get() : nullptr,
              active ? srv : DXGI_FORMAT_R32_FLOAT, cpu);
         const auto options = settings::get();
-        bool useScene = active && options.protectHud && sdr.load(std::memory_order_relaxed) &&
+        bool useScene = ((active && options.protectHud) || neural) && sdr.load(std::memory_order_relaxed) &&
                         d.Format == hud::format &&
                         hud::enable(f.list.Get(), w, h, captureScene) &&
                         texture(device.Get(), scene, w, h, d.Format);
@@ -494,7 +502,13 @@ struct Renderer {
         constants.halfCrossed = 0.5f * options.maxCrossed;
         // The first frame after enabling or resizing only arms capture.
         // Ignore any marker left by a previously recorded game list.
-        constants.useScene = paired ? 2 : UINT(useScene && sceneBound);
+        constants.useScene = neural && !camera ? 4 : paired ? 2 : UINT(useScene && sceneBound);
+#ifdef LOCAL_DLSSNR
+        f.capturedClean = neural && useScene && sceneBound &&
+            texture(device.Get(), f.clean, w, h, d.Format) &&
+            (f.cleanFlag || buffer(device.Get(), f.cleanFlag, D3D12_HEAP_TYPE_DEFAULT,
+                                   D3D12_RESOURCE_STATE_COMMON));
+#endif
         sceneBound = false;
 #ifdef QUIVER_NATIVE_DEPTH
         if (camera) native_depth::disable();
@@ -531,6 +545,16 @@ struct Renderer {
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         auto markerRead = read | source;
         transition(list, marker.flag.Get(), D3D12_RESOURCE_STATE_COMMON, markerRead);
+#ifdef LOCAL_DLSSNR
+        if (f.capturedClean) {
+            // Capture the GPU freshness bit and the matching pre-HUD image
+            // before the game can overwrite either for the other eye.
+            list->CopyBufferRegion(f.cleanFlag.Get(), 0, marker.flag.Get(), 4, 4);
+            transition(list, scene.Get(), dest, source);
+            copy(list, f.clean.Get(), scene.Get());
+            transition(list, scene.Get(), source, dest);
+        }
+#endif
         if (consume) {
             // Vulkan conditional rendering doesn't apply to transfer
             // operations. Select the queue-ordered game copy in a draw.
@@ -585,7 +609,7 @@ struct Renderer {
         marker.write(list, false, 4);
         if (trace) marker.write(list, false, 16);
         if (trace) marker.write(list, false, 20);
-        if (camera) {
+        if (camera || neural) {
             marker.write(list, false, 24);
             marker.write(list, false, 28);
         }
@@ -637,8 +661,8 @@ struct Renderer {
         }
         depthFrames += unsigned(hadDepth);
         if (serial == 0 || (serial + 1) % 600 == 0) {
-            modLog("stereo: HSBS %ux%u format=%u frame=%llu depth=%u depthFrames=%u recordings=%u overlaps=%u sep=%.4f convergence=%.3f swap=%u",
-                   w, h, unsigned(d.Format), serial, unsigned(hadDepth), depthFrames,
+            modLog("stereo: %s %ux%u format=%u frame=%llu depth=%u depthFrames=%u recordings=%u overlaps=%u sep=%.4f convergence=%.3f swap=%u",
+                   neural && !camera ? "NR mono" : "HSBS", w, h, unsigned(d.Format), serial, unsigned(hadDepth), depthFrames,
                    recordings, overlaps, separation,
                    convergence, unsigned(swapEyes));
             if (timedFrames) {
@@ -683,7 +707,7 @@ void captureScene(hud::List* list, ID3D12Resource* scene, hud::Barriers original
                   D3D12_RESOURCE_STATES before) {
     Guard guard;
     auto& r = renderer();
-    if (!r.active || !r.scene || r.failed) return;
+    if ((!r.active && !r.neural) || !r.scene || r.failed) return;
     auto d = scene->GetDesc();
     auto s = r.scene->GetDesc();
     if (d.Width != s.Width || d.Height != s.Height || d.Format != s.Format) return;
@@ -790,19 +814,25 @@ Presentation present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float sep
     Guard guard;
     auto& r = renderer();
     Frame& f = r.frame();
+#ifdef LOCAL_DLSSNR
+    r.neural = settings::get().neural && (camera || !(separation > 0)) && sdr.load();
+#endif
     if (!camera || !(separation > 0)) {
         r.pairing.clear();
-        r.following = false;
-        game_buffer::enabled.store(false, std::memory_order_relaxed);
+        if (!r.neural) {
+            r.following = false;
+            game_buffer::enabled.store(false, std::memory_order_relaxed);
+        }
     }
     if (camera || !(separation > 0)) {
-        hud::disable();
+        if (!r.neural) hud::disable();
 #ifdef QUIVER_NATIVE_DEPTH
         native_depth::disable();
 #endif
         latestDepth.store(false, std::memory_order_relaxed);
-        r.active = r.sceneBound = false;
-        if (!(separation > 0) && !r.recorded && !r.colourRecorded) return {};
+        r.active = false;
+        if (!r.neural) r.sceneBound = false;
+        if (!r.neural && !(separation > 0) && !r.recorded && !r.colourRecorded) return {};
     }
     if (r.serial == 0) modLog("stereo: first Present chain=%p queue=%p", chain, queue);
     if (!r.ready(queue) || !r.bindQueue(queue) || !r.complete(f.submitted)) {
@@ -819,12 +849,13 @@ Presentation present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float sep
     f.shot.save();
 #endif
     Presentation result{};
-    result.packed = separation > 0 && r.render(chain, queue, std::min(0.1f, separation),
-                                               convergence, swapEyes, camera, mayHold, result);
+    const bool submitted = (separation > 0 || r.neural) &&
+        r.render(chain, queue, std::min(0.1f, separation), convergence, swapEyes, camera, mayHold, result);
+    result.packed = submitted && separation > 0;
     if (!result.packed) r.pairing.clear();
     // Even a toggle to mono can leave a depth or colour copy outstanding
     // on the game list. Fence it just like a successful composition.
-    if (result.packed || r.recorded || r.colourRecorded) {
+    if (submitted || r.recorded || r.colourRecorded) {
         r.recorded = r.colourRecorded = false;
         f.submitted = ++r.serial;
         r.failed = !ok(queue->Signal(r.fence.Get(), f.submitted), "signal fence");
@@ -850,11 +881,117 @@ bool pairColors(const eyes::Frame& right, ID3D12Resource** left, ID3D12Resource*
     return true;
 }
 
+#ifdef LOCAL_DLSSNR
+bool blendNeural(ID3D12GraphicsCommandList* list, ID3D12Resource* native,
+                 ID3D12Resource* enhanced, ID3D12Resource* output, unsigned slot,
+                 float amount, int look, const eyes::Frame& eye) {
+    constexpr UINT slots = 6;
+    if (!list || !native || !enhanced || !output || output == enhanced || output == native ||
+        slot >= slots || !std::isfinite(amount)) return false;
+    Guard guard;
+    auto& r = renderer();
+    if (r.failed || !r.device || !r.marker.words || !r.serial) return false;
+    auto* dev = r.device.Get();
+    const auto d = output->GetDesc();
+    if (!(d.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) ||
+        (d.Format != DXGI_FORMAT_R8G8B8A8_UNORM && d.Format != DXGI_FORMAT_R10G10B10A2_UNORM))
+        return false;
+    auto compatible = [&](ID3D12Resource* image) {
+        auto a = image->GetDesc();
+        return a.Width == d.Width && a.Height == d.Height && a.Format == d.Format &&
+               a.SampleDesc.Count == 1 && !(a.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE);
+    };
+    if (!compatible(native) || !compatible(enhanced)) return false;
+    struct BlendPipeline {
+        ComPtr<ID3D12RootSignature> root;
+        ComPtr<ID3D12PipelineState> pso;
+        ComPtr<ID3D12DescriptorHeap> heap;
+        Texture scene[slots], flag[slots];
+    };
+    static auto& b = *new BlendPipeline;
+    if (!b.root) {
+        D3D12_DESCRIPTOR_RANGE ranges[]{
+            {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, 0},
+            {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 3}};
+        D3D12_ROOT_PARAMETER params[3]{};
+        params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[0].DescriptorTable = {2, ranges};
+        params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        params[1].Constants = {0, 0, 3};
+        params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        params[2].Descriptor = {3, 0};
+        D3D12_ROOT_SIGNATURE_DESC rs{3, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+        ComPtr<ID3DBlob> blob;
+        auto serialize = std::bit_cast<decltype(&D3D12SerializeRootSignature)>(
+            GetProcAddress(GetModuleHandleW(L"d3d12.dll"), "D3D12SerializeRootSignature"));
+        if (!serialize || !ok(serialize(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr),
+                               "serialize NR blend signature") ||
+            !ok(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
+                                         IID_PPV_ARGS(&b.root)), "NR blend root")) return false;
+    }
+    if (!b.pso) {
+        D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+        desc.pRootSignature = b.root.Get();
+        desc.CS = {neural_cs, sizeof(neural_cs)};
+        if (!ok(dev->CreateComputePipelineState(&desc, IID_PPV_ARGS(&b.pso)), "NR blend PSO")) return false;
+    }
+    constexpr auto type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    D3D12_DESCRIPTOR_HEAP_DESC heap{type, slots * 4, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    if (!b.heap && !ok(dev->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&b.heap)), "NR heap")) return false;
+    const UINT back = eye.stereo && !eye.eye ? 2 : 1;
+    if (r.serial < back) return false;
+    auto& f = r.frames[(r.serial - back) % r.count];
+    if (f.traceSerial + back != r.serial || f.expected.stereo != eye.stereo ||
+        (eye.stereo && (f.expected.number != eye.number || f.expected.pair != eye.pair ||
+                        f.expected.eye != eye.eye || f.colour.Get() != native))) return false;
+    const bool protect = f.capturedClean && f.clean && f.cleanFlag && compatible(f.clean.Get());
+    // Slots retire on the NGX fence, independently of the presenter ring.
+    b.scene[slot] = protect ? f.clean : nullptr;
+    b.flag[slot] = protect ? f.cleanFlag : nullptr;
+    const auto step = dev->GetDescriptorHandleIncrementSize(type);
+    auto cpu = b.heap->GetCPUDescriptorHandleForHeapStart();
+    auto gpu = b.heap->GetGPUDescriptorHandleForHeapStart();
+    cpu.ptr += slot * 4 * step;
+    gpu.ptr += slot * 4 * step;
+    view(dev, native, d.Format, cpu);
+    cpu.ptr += step;
+    view(dev, enhanced, d.Format, cpu);
+    cpu.ptr += step;
+    view(dev, b.scene[slot].Get(), d.Format, cpu);
+    cpu.ptr += step;
+    dev->CreateUnorderedAccessView(output, nullptr, nullptr, cpu);
+    constexpr auto input = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    if (protect) {
+        transition(list, f.clean.Get(), dest, input);
+        transition(list, f.cleanFlag.Get(), display, input);
+    }
+    list->SetPipelineState(b.pso.Get());
+    list->SetComputeRootSignature(b.root.Get());
+    ID3D12DescriptorHeap* heaps[]{b.heap.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetComputeRootDescriptorTable(0, gpu);
+    UINT constants[]{std::bit_cast<UINT>(std::clamp(amount, 0.f, 1.f)),
+                     UINT(std::clamp(look, 0, 2)), UINT(protect)};
+    list->SetComputeRoot32BitConstants(1, 3, constants, 0);
+    auto* flag = protect ? f.cleanFlag.Get() : r.marker.words.Get();
+    list->SetComputeRootShaderResourceView(2, flag->GetGPUVirtualAddress());
+    list->Dispatch((UINT(d.Width) + 15) / 16, (d.Height + 7) / 8, 1);
+    if (protect) {
+        transition(list, f.clean.Get(), input, dest);
+        transition(list, f.cleanFlag.Get(), input, display);
+    }
+    return true;
+}
+#else
+bool blendNeural(ID3D12GraphicsCommandList*, ID3D12Resource*, ID3D12Resource*, ID3D12Resource*,
+                 unsigned, float, int, const eyes::Frame&) { return false; }
+#endif
+
 bool packGenerated(ID3D12GraphicsCommandList* list, ID3D12Resource* left,
                    ID3D12Resource* right, ID3D12Resource* physical, bool swap,
                    unsigned slot, unsigned interpolation) {
     if (!list || !left || !right || !physical || left == right || left == physical ||
-        right == physical || slot >= Renderer::generatedSlots || !interpolation ||
+        right == physical || slot >= Renderer::generatedSlots ||
         list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) return false;
     Guard guard;
     auto& r = renderer();
@@ -954,6 +1091,11 @@ void resize() {
         f.delivered.Reset();
         f.recordedScene.Reset();
         f.recordedFinal.Reset();
+#ifdef LOCAL_DLSSNR
+        f.clean.Reset();
+        f.cleanFlag.Reset();
+        f.capturedClean = false;
+#endif
     }
     if (!r.recorded) r.depth.Reset();
     if (!r.colourRecorded) {

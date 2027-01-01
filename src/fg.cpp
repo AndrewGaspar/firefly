@@ -44,7 +44,7 @@ bool isolated();
 
 int testMode() {
     static int mode = [] {
-        if (!isolated()) return 0;
+        if (!neuralAllowed() || !isolated()) return 0;
         wchar_t value[2]{};
         if (GetEnvironmentVariableW(firefly ? L"FIREFLY_DLSSNR" : L"JACKSON_DLSSNR", value, 2) != 1) return 0;
         return value[0] == L'1' ? 1 : value[0] == L'2' ? 2 : 0;
@@ -55,12 +55,21 @@ int testMode() {
 int neuralMode() {
     static const int mode = [] {
         if (int labMode = testMode()) return labMode;
-        return neuralAllowed() && !settings::get().prepareMfg ? 2 : 0;
+        return neuralAllowed() ? 2 : 0;
     }();
     return mode;
 }
 
-const char* label() { return neuralMode() ? "DLSS-NR" : "DLSS-G"; }
+const char* label() { return requested() ? "DLSS-G" : "DLSS-NR"; }
+
+int neuralPreset() {
+    static int preset = [] {
+        char value[2]{};
+        return isolated() && GetEnvironmentVariableA("QUIVER_NEURAL_PRESET", value, 2) == 1 &&
+               value[0] == '1' ? 1 : 2;
+    }();
+    return preset;
+}
 
 struct Tag {
     Texture resource;
@@ -128,6 +137,9 @@ struct Frame {
     // Hold both source views until this submission's own fence retires,
     // even if the stereo compositor has already recycled its descriptors.
     Texture colors[2];
+    Texture enhanced, blended;
+    neural::Timer inference;
+    metrics::Patches neuralPatches;
     MotionSamples motionSamples;
     neural::Timer timer;
     UINT timedCount{};
@@ -175,6 +187,11 @@ struct Generator {
     UINT64 packedFence[3]{}, pairId{};
     unsigned nextDescriptor{};
     void* companion{};
+    ngx::Params nrParams, nrCreation;
+    void* nrHandles[2]{};
+    Format nrFormat{}, fgFormat{};
+    neural::Look previousLook{};
+    bool usedNeural{}, usedGeneration{};
     Pacer pacer;
     UINT64 serial{}, realCount{}, extraCount{};
     ngx::Api api{};
@@ -256,7 +273,7 @@ struct Generator {
         // Recreating an NGX feature can stall the presentation thread for
         // over a second. If a game changes its render extent under a live
         // handle, wait for a stable size before rebuilding.
-        if (!handle || format == previous) {
+        if ((!handle && !nrHandles[0]) || format == previous) {
             stableFrames = 0;
             return true;
         }
@@ -282,57 +299,57 @@ struct Generator {
         return stop("fence");
     }
     bool start() {
-        if (params.object) return true;
-        ngx::Params caps;
-        if (!api.resolve() || api.caps(&caps.object) != 1 || !caps.object) return stop("NGX capability query");
-        auto available = caps.available(neuralMode() ? "DLSSNR.Available" : "FrameGeneration.Available");
-        if (!neuralMode()) {
-            maximum = std::clamp(caps.limit("DLSSG.MultiFrameCountMax"), 1u, 5u);
-            limit = available == 1 ? maximum + 1 : 0;
-        }
-        api.destroy(caps.object);
-        modLog(MOD_NAME " %s available=%d maxGenerated=%u", label(), available, maximum);
-        if (available != 1) return stop("feature unavailable");
-        if (api.alloc(&creation.object) != 1 || api.alloc(&params.object) != 1) return stop("parameter allocation");
+        if (api.create) return true;
+        ngx::Api resolved{};
+        if (!resolved.resolve()) return stop("NGX entry points");
+        api = resolved;
+        maximum = limit > 1 ? limit - 1 : 0;
         return true;
     }
-
-    bool create(Frame& f, ID3D12CommandQueue* queue, const Format& format) {
-        if (handle && previous == format) return true;
+    bool create(Frame& f, ID3D12CommandQueue* queue, const Format& format, bool inference) {
+        auto& local = inference ? nrHandles[0] : handle;
+        auto& right = inference ? nrHandles[1] : companion;
+        auto& shape = inference ? nrFormat : fgFormat;
+        if (local && shape == format) return true;
         if (!wait(serial)) return false;
-        if (companion) api.release(std::exchange(companion, nullptr));
-        if (handle) api.release(std::exchange(handle, nullptr));
-        creation.number("CreationNodeMask", 1);
-        creation.number("VisibilityNodeMask", 1);
-        if (neuralMode()) {
-            neural::configure(creation, format.width, format.height);
+        if (right) api.release(std::exchange(right, nullptr));
+        if (local) api.release(std::exchange(local, nullptr));
+        auto& config = inference ? nrCreation : creation;
+        auto& eval = inference ? nrParams : params;
+        if ((!config.object && api.alloc(&config.object) != 1) ||
+            (!eval.object && api.alloc(&eval.object) != 1)) return stop("parameter allocation");
+        config.number("CreationNodeMask", 1);
+        config.number("VisibilityNodeMask", 1);
+        if (inference) {
+            neural::configure(config, format.width, format.height, neuralPreset());
         } else {
-            creation.number("Width", format.width);
-            creation.number("Height", format.height);
-            creation.number("DLSSG.Width", format.width);
-            creation.number("DLSSG.Height", format.height);
-            creation.number("DLSSG.InternalWidth", format.rw);
-            creation.number("DLSSG.InternalHeight", format.rh);
-            creation.number("DLSSG.BackbufferFormat", format.format);
-            creation.number("DLSSG.MultiFrameCount", maximum);
-            creation.number("DLSSG.DynamicResolution", 0);
+            config.number("Width", format.width);
+            config.number("Height", format.height);
+            config.number("DLSSG.Width", format.width);
+            config.number("DLSSG.Height", format.height);
+            config.number("DLSSG.InternalWidth", format.rw);
+            config.number("DLSSG.InternalHeight", format.rh);
+            config.number("DLSSG.BackbufferFormat", format.format);
+            config.number("DLSSG.MultiFrameCount", maximum);
+            config.number("DLSSG.DynamicResolution", 0);
         }
-        const UINT feature = neuralMode() ? neural::feature : frameGeneration;
-        UINT result = api.create(f.list.Get(), feature, creation.object, &handle);
-        modLog(MOD_NAME " %s create %ux%u -> %ux%u fmt=%u result=0x%x", label(), format.rw, format.rh,
+        const UINT feature = inference ? neural::feature : frameGeneration;
+        const auto name = inference ? "DLSS-NR" : "DLSS-G";
+        UINT result = api.create(f.list.Get(), feature, config.object, &local);
+        modLog(MOD_NAME " %s create %ux%u -> %ux%u fmt=%u result=0x%x", name, format.rw, format.rh,
                format.width, format.height, format.format, result);
-        if (format.paired && result == 1 && handle) {
-            result = api.create(f.list.Get(), feature, creation.object, &companion);
-            modLog(MOD_NAME " DLSS-G stereo features left=%p right=%p result=%#x", handle, companion, result);
-            if (handle == companion) companion = nullptr;
+        if (format.paired && result == 1 && local) {
+            result = api.create(f.list.Get(), feature, config.object, &right);
+            modLog(MOD_NAME " %s stereo features left=%p right=%p result=%#x", name, local, right, result);
+            if (local == right) right = nullptr;
         }
         if (!f.submit(queue)) return stop("creation submission");
-        modLog(MOD_NAME " %s creation submitted", label());
+        modLog(MOD_NAME " %s creation submitted", name);
         if (!signal(queue)) return false;
         f.serial = serial;
-        if (!wait(serial) || result != 1 || !handle || (format.paired && !companion) || !f.next()) return stop("feature creation");
-        modLog(MOD_NAME " %s creation completed", label());
-        previous = format;
+        if (!wait(serial) || result != 1 || !local || (format.paired && !right) || !f.next()) return stop("feature creation");
+        modLog(MOD_NAME " %s creation completed", name);
+        shape = format;
         reset = true;
         return true;
     }
@@ -399,39 +416,63 @@ struct Generator {
         }
     }
 
-    void infer(Frame& f, ID3D12Resource* back, ID3D12CommandQueue* q) {
-        if (!f.timer.init(device.Get(), q)) { stop("timestamp allocation"); return; }
-        double ms = f.timer.milliseconds();
-        if (ms >= 0) {
-            totalMs += ms;
-            if (++samples <= 3 || samples % 120 == 0)
-                modLog(MOD_NAME " DLSS-NR samples=%u gpuMs=%.3f meanMs=%.3f visible=%d", samples, ms,
-                       totalMs / samples, int(neuralMode() == 2));
-        }
-        auto* output = f.generated[0].Get();
-        neural::parameters(params, previous.width, previous.height, f.rw, f.rh, f.real.Get(), output,
-                           f.depth.Get(), f.motion.Get(), f.camera.scale, f.camera.jitter,
-                           f.camera.inverted == 1, reset);
+    // Process the two full-resolution camera images before generating
+    // intermediate views. Only the complete, matched pair reaches the screen.
+    bool infer(Frame& f, Frame* left, ID3D12CommandQueue* q, const neural::Look& look) {
         auto* list = f.list.Get();
-        f.timer.start(list);
-        UINT result = api.evaluate(list, handle, params.object, nullptr);
-        if (realCount == 1 || result != 1)
-            modLog(MOD_NAME " DLSS-NR evaluation result=%#x", result);
-        if (result != 1) {
-            list->Close();
-            stop("evaluation");
-            return;
+        const bool timed = f.inference.init(device.Get(), q);
+        if (timed) {
+            const double ms = f.inference.milliseconds();
+            if (ms >= 0) {
+                totalMs += ms;
+                if (++samples <= 3 || samples % 120 == 0)
+                    modLog(MOD_NAME " DLSS-NR samples=%u gpuMs=%.3f meanMs=%.3f visible=%d views=%d", samples, ms,
+                           totalMs / samples, int(neuralMode() == 2), left ? 2 : 1);
+            }
+            f.inference.start(list);
         }
-        f.timer.stop(list);
-        sample(f, 1);
-        if (neuralMode() == 2) copyBack(list, output, write, back);
-        if (!f.submit(q)) stop("inference submission");
-        else neuralVisible = neuralMode() == 2;
-        reset = false;
+        for (unsigned eye = 0; eye < (left ? 2u : 1u); ++eye) {
+            auto& view = left && !eye ? *left : f;
+            auto* input = left ? f.colors[eye].Get() : f.real.Get();
+            auto* output = view.enhanced.Get();
+            auto* composite = view.blended.Get();
+            if (left) transition(list, input, dest, read);
+            neural::parameters(nrParams, previous.width, previous.height, view.rw, view.rh, input, output,
+                               view.depth.Get(), view.motion.Get(), view.camera.scale, view.camera.jitter,
+                               view.camera.inverted == 1, reset, look);
+            UINT result = api.evaluate(list, nrHandles[eye], nrParams.object, nullptr);
+            static const bool trace = [] {
+                char value[2]{};
+                return GetEnvironmentVariableA("QUIVER_PAIR_TRACE", value, 2) == 1 && value[0] == '1';
+            }();
+            if (trace || reset || result != 1 || realCount % 300 == 1)
+                modLog(MOD_NAME " DLSS-NR evaluation result=%#x pair=%llu eye=%u handle=%p reset=%d",
+                       result, view.eye.pair, eye, nrHandles[eye], int(reset));
+            if (result != 1) return stop("neural evaluation");
+            transition(list, output, write, read);
+            if (!stereo::blendNeural(list, input, output, composite, unsigned(&view - frames),
+                                     look.blend, look.index, view.eye)) return stop("neural composition");
+            transition(list, output, read, write);
+            transition(list, composite, write, read);
+            if (metrics::requested() && (realCount % 120 == 20 || reset) &&
+                previous.width >= 2 * metrics::Patches::width && previous.height >= 2 * metrics::Patches::height &&
+                view.neuralPatches.prepare(device.Get(), previous.format, 2)) {
+                ID3D12Resource* images[] = {input, output, composite};
+                for (unsigned i = 0; i < 3; ++i) {
+                    const State state = i == 1 ? write : read;
+                    transition(list, images[i], state, source);
+                    view.neuralPatches.sample(list, images[i], i);
+                    transition(list, images[i], source, state);
+                }
+            }
+            if (left) transition(list, input, read, dest);
+        }
+        if (timed) f.inference.stop(list);
+        return true;
     }
 
     void render(Frame& f, IDXGISwapChain* chain, ID3D12CommandQueue* q,
-                UINT interval, UINT flags, Present original, UINT count, bool virtualBuffers, Frame* left = nullptr) {
+                UINT interval, UINT flags, Present original, UINT count, bool virtualBuffers, Frame* left, bool runNR, const neural::Look& look) {
         ComPtr<IDXGISwapChain3> swap;
         Texture back;
         if (FAILED(chain->QueryInterface(IID_PPV_ARGS(&swap))) ||
@@ -470,7 +511,7 @@ struct Generator {
             stop("output allocation");
             return;
         }
-        const UINT outputs = std::max(count, 1u);
+        const UINT outputs = count;
         // Both slots passed reserve's reuse fence. A lower live multiplier
         // can now give the unused full-resolution textures back to D3D12.
         outputsInUse = true;
@@ -483,7 +524,28 @@ struct Generator {
                 return;
             }
         }
-        if (!create(f, q, format)) return;
+        if (runNR) {
+            for (Frame* view : {&f, left}) {
+                if (view && (!ensure(device.Get(), view->enhanced, format.width, format.height, d.Format, write) ||
+                             !ensure(device.Get(), view->blended, format.width, format.height, d.Format, write))) {
+                    stop("neural allocation");
+                    return;
+                }
+            }
+            if (!create(f, q, format, true)) return;
+        }
+        if (count && !create(f, q, format, false)) return;
+        if (usedNeural != runNR || usedGeneration != bool(count) || (runNR && previousLook != look)) {
+            reset = true;
+            samples = 0;
+            totalMs = 0;
+            if (runNR) modLog(MOD_NAME " DLSS-NR preset=%d look=%d style=%u tone=%.3f structure=%.3f skin=%.3f blend=%.3f",
+                              neuralPreset(), look.index, look.style, look.tone, look.structure, look.skin, look.blend);
+        }
+        usedNeural = runNR;
+        usedGeneration = count != 0;
+        previousLook = look;
+        previous = format;
         auto now = Clock::now();
         auto period = now - last;
         last = now;
@@ -502,7 +564,37 @@ struct Generator {
         transition(list, back.Get(), source, display);
         transition(list, f.real.Get(), dest, read);
 
-        if (neuralMode()) { infer(f, back.Get(), q); return; }
+        if (runNR && !infer(f, left, q, look)) {
+            list->Close();
+            return;
+        }
+        const bool showNR = runNR && neuralMode() == 2;
+        const auto restoreNeural = [&] {
+            if (runNR) {
+                transition(list, f.blended.Get(), read, write);
+                if (left) transition(list, left->blended.Get(), read, write);
+            }
+        };
+        const auto realOutput = [&] {
+            if (!showNR) return true;
+            if (left) return stereo::packGenerated(list, left->blended.Get(), f.blended.Get(), back.Get(),
+                                                    f.eye.swap, 15 + nextDescriptor, 0);
+            copyBack(list, f.blended.Get(), read, back.Get());
+            return true;
+        };
+        if (!count) {
+            if (!realOutput()) {
+                list->Close();
+                stop("neural packing");
+                return;
+            }
+            restoreNeural();
+            if (!f.submit(q)) stop("inference submission");
+            else neuralVisible = showNR;
+            pacer.reset();
+            reset = false;
+            return;
+        }
         pacer.configure(interval ? -1 : settings::get().mfgHz, isolated(), left ? count + 1 : 0);
         static const bool trace = [] {
             char v[2]{};
@@ -515,8 +607,8 @@ struct Generator {
         if (timed) f.timer.start(list);
         for (unsigned eye = 0; eye < (left ? 2u : 1u); ++eye) {
             Frame& view = left && !eye ? *left : f;
-            auto* color = left ? colors[eye].Get() : f.real.Get();
-            if (left) transition(list, color, dest, read);
+            auto* color = showNR ? view.blended.Get() : left ? colors[eye].Get() : f.real.Get();
+            if (left && !showNR) transition(list, color, dest, read);
             inputs(view, count, color);
             void* feature = eye ? companion : handle;
             for (UINT i = 1; i <= count; ++i) {
@@ -534,14 +626,14 @@ struct Generator {
                 }
             }
             if (left && !reset) sample(view, count, list, color);
-            if (left) transition(list, color, read, dest);
+            if (left && !showNR) transition(list, color, read, dest);
         }
         if (timed) {
             f.timer.stop(list);
             f.timedPair = f.eye.pair;
             f.timedCount = count;
         }
-        if (!left && !reset) sample(f, count);
+        if (!left && !reset) sample(f, count, list, showNR ? f.blended.Get() : f.real.Get());
         for (UINT i = 0; !reset && i < count; ++i) {
             if (left) {
                 auto* l = left->generated[i].Get();
@@ -582,10 +674,15 @@ struct Generator {
             }
             if (hr != S_OK) { interrupted = true; break; }
         }
-        if (changed) copyBack(list, f.real.Get(), read, back.Get());
+        if (!realOutput()) {
+            stop("neural packing");
+            if (changed) copyBack(list, f.real.Get(), read, back.Get());
+        } else if (changed && !showNR) copyBack(list, f.real.Get(), read, back.Get());
+        restoreNeural();
         if (!f.submit(q)) stop("real submission");
         else if (changed && !interrupted) pacer.present(false, true);
         else pacer.reset();
+        neuralVisible = showNR && !failed;
         if (realCount <= 3 || realCount % 300 == 0)
             modLog(MOD_NAME " DLSS-G real=%llu generated=%llu count=%u reset=%d gaps=%u pending=%u busy=%u overlap=%u",
                    realCount, extraCount, count, int(reset), gaps, pendingDrops.load(), busyDrops.load(), lockDrops.load());
@@ -616,6 +713,9 @@ struct Generator {
         if (signalFailed || !wait(serial)) return;
         if (companion) api.release(std::exchange(companion, nullptr));
         if (handle) api.release(std::exchange(handle, nullptr));
+        for (auto& h : nrHandles) if (h) api.release(std::exchange(h, nullptr));
+        if (nrParams.object) api.destroy(std::exchange(nrParams.object, nullptr));
+        if (nrCreation.object) api.destroy(std::exchange(nrCreation.object, nullptr));
         if (params.object) api.destroy(std::exchange(params.object, nullptr));
         if (creation.object) api.destroy(std::exchange(creation.object, nullptr));
         auto native = device;
@@ -632,7 +732,7 @@ struct Guides {
 };
 std::array<Guides, 8> guides;
 Guides& guideSet(const eyes::Frame& frame) {
-    auto number = frame.stereo ? frame.number : 0;
+    const auto number = frame.number;
     auto& slot = guides[number % guides.size()];
     if (slot.number != number) slot = {number, {}, {}};
     return slot;
@@ -673,24 +773,28 @@ bool isolated() {
 
 bool active() { return requested() || neuralMode(); }
 
+bool neuralEnabled(const settings::Settings& options) {
+    return neuralMode() && (testMode() || options.neural) && neuralSupported && options.neuralStrength() > 0 &&
+           (requested() || options.mfg <= 1);
+}
+
 bool enabled() {
     if (!active() || !sdr || !compatiblePresent || failed) return false;
     auto options = settings::get();
     const bool stereo = options.enabled && options.separation > 0;
     if (!graphics::nativeFgDisabled() || dlss::gameFrameGenerationEnabled() || !dlss::stereoCompatible()) return false;
-    if (stereo && (neuralMode() || !options.independent)) return false;
-    if (neuralMode()) return (testMode() || options.neural) && neuralSupported && options.mfg <= 1;
+    if (stereo && !options.independent) return false;
     // During a live resize, discard the outgoing guides until SL has
     // accepted the new mode. Check the actual dimensions at capture too.
     const int custom = options.requestedMode() >= 33 ? options.requestedMode() : 0;
     if (custom != dlss::appliedScale()) return false;
-    return proxyReady && options.mfg >= 2 && UINT(options.mfg) <= maxMultiplier();
+    return neuralEnabled(options) || (proxyReady && options.mfg >= 2 && UINT(options.mfg) <= maxMultiplier());
 }
 } // namespace
 
 bool requested() {
     static const bool enabled = [] {
-        if (neuralMode()) return false;
+        if (testMode()) return false;
 #ifdef LATEST_DLSS
         if (settings::get().prepareMfg) return true;
 #endif
@@ -761,7 +865,8 @@ void capture(List* list, UINT viewport, const eyes::Frame& frame) {
             if (neuralMode()) {
                 neuralSupported = caps.available("DLSSNR.Available") == 1;
                 modLog(MOD_NAME " DLSS-NR supported=%d", int(neuralSupported.load()));
-            } else {
+            }
+            if (requested()) {
                 if (caps.available("FrameGeneration.Available") == 1)
                     limit = 1 + std::clamp(caps.limit("DLSSG.MultiFrameCountMax"), 1u, 5u);
                 modLog(MOD_NAME " DLSS-G prepared maxMultiplier=%u", limit.load());
@@ -816,6 +921,10 @@ void capture(List* list, UINT viewport, const eyes::Frame& frame) {
         const double ms = f.timer.milliseconds();
         if (ms >= 0) modLog("MFG timing pair=%llu count=%u gpuMs=%.3f", f.timedPair, f.timedCount, ms);
         f.timedCount = 0;
+    }
+    if (f.neuralPatches.count) {
+        modLog("DLSS-NR sample pair=%llu eye=%u raw,composited", f.eye.pair, f.eye.eye);
+        f.neuralPatches.report();
     }
     if (f.patches.count && f.eye.stereo)
         modLog("MFG sample pair=%llu eye=%u", f.eye.pair, f.eye.eye);
@@ -877,7 +986,7 @@ void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
     }();
     syncRequested = interval != 0;
     compatiblePresent = (interval == 0 && !(flags & ~UINT(DXGI_PRESENT_ALLOW_TEARING))) ||
-                        (testVsync && requested() && interval == 1 && flags == 0);
+                        (((testVsync && requested()) || (neuralMode() && !requested())) && interval == 1 && flags == 0);
     if (requested()) proxyReady = virtualBuffers;
     // Tagging/recording may overlap the previous frame's Present. Only
     // consume captures known to have reached the queue, even across toggles.
@@ -924,10 +1033,12 @@ void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
             left->owner.Get() == queue && left->rw == rendering->rw && left->rh == rendering->rh);
         if (ready && frame.stereo == wantPair && rendering && rendering->owner.Get() == queue && match && original) {
             const auto m = options.mfg;
-            const UINT count = neuralMode() || m <= 1 ? 0 : UINT(m - 1);
-            if (neuralMode() || (count && count <= 5)) {
+            const UINT count = proxyReady && m >= 2 && UINT(m) <= maxMultiplier() ? UINT(m - 1) : 0;
+            const bool runNR = neuralEnabled(options);
+            if ((runNR || count) && (!frame.stereo || virtualBuffers)) {
                 attempted = true;
-                g.render(*rendering, chain, queue, interval, flags, original, count, virtualBuffers, left);
+                g.render(*rendering, chain, queue, interval, flags, original, count, virtualBuffers, left,
+                         runNR, neural::look(options));
             }
         }
         if (!attempted) {

@@ -21,6 +21,8 @@ bool gameFrameGenerationEnabled() { return inGame; }
 bool stereoCompatible() { return !inGame; }
 }
 namespace stereo {
+bool blendNeural(ID3D12GraphicsCommandList*, ID3D12Resource*, ID3D12Resource*, ID3D12Resource*,
+                 unsigned, float, int, const eyes::Frame&) { return false; }
 bool pairColors(const eyes::Frame&, ID3D12Resource**, ID3D12Resource**) { return false; }
 bool packGenerated(ID3D12GraphicsCommandList*, ID3D12Resource*, ID3D12Resource*, ID3D12Resource*,
                    bool, unsigned, unsigned) { return false; }
@@ -143,6 +145,19 @@ void check(const std::string_view scenario) {
         s.independent = false;
         assert(!enabled());
         s.independent = true;
+#ifdef LOCAL_DLSSNR
+        neuralSupported = true;
+        s.neural = true;
+        assert(enabled() && neuralEnabled(s));
+        s.neuralOriginal = true;
+        assert(enabled() && !neuralEnabled(s)); // prepared MFG continues
+        s.neuralOriginal = false;
+        s.mfg = 1;
+        assert(enabled() && neuralEnabled(s));
+        s.neural = false;
+        assert(!enabled());
+        s.mfg = 4;
+#endif
         dlss::inGame = true;
         assert(!enabled());
         dlss::inGame = false;
@@ -197,7 +212,7 @@ void check(const std::string_view scenario) {
         g.handle = nullptr;
         resize();
         assert(!prepared() && presentationRatio() == 0);
-    } else if (latest && (scenario == "probe" || scenario == "owner")) {
+    } else if (latest && neuralAllowed() && (scenario == "probe" || scenario == "owner")) {
         assert(tracking() && !neuralAvailable());
         s.mfg = 0;
         neuralSupported = true;
@@ -216,7 +231,30 @@ void check(const std::string_view scenario) {
         assert(!enabled());
         dlss::inGame = false;
         s.enabled = true;
+        assert(enabled() && neuralEnabled(s));
+        s.independent = false;
         assert(!enabled());
+        s.independent = true;
+        s.neuralOriginal = true;
+        assert(!enabled() && neural::look(s).blend == 0);
+        s.neuralOriginal = false;
+        s.neuralBlend = 0;
+        assert(!enabled());
+        s.neuralBlend = 1;
+        auto subtle = neural::look(s);
+        assert(subtle.tone == 0 && subtle.skin == 0 && subtle.style == 1);
+        s.neuralLook = 1;
+        auto balanced = neural::look(s);
+        s.neuralLook = 2;
+        auto full = neural::look(s);
+        assert(subtle.blend < balanced.blend && balanced.blend < full.blend && full.blend == 1);
+        assert(subtle.structure < balanced.structure && balanced.structure < full.structure);
+        s.neuralSkin = .1f;
+        s.neuralTone = .2f;
+        s.neuralStructure = 3.f;
+        s.neuralStyle = 2;
+        auto custom = neural::look(s);
+        assert(custom.skin == .1f && custom.tone == .2f && custom.structure == 2 && custom.style == 2);
         s.enabled = false;
         unsigned char constants[420]{};
         constants[416] = constants[418] = 1;
@@ -225,6 +263,8 @@ void check(const std::string_view scenario) {
         assert(views.take(0, {}, latestView));
         assert(latestView.ortho && !latestView.paused && latestView.jittered);
         step(1, 0);
+        assert(enabled() && neuralAvailable());
+        step(2, 0);
         assert(!enabled() && !neuralAvailable());
     } else {
         assert(!enabled() && !requested());

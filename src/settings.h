@@ -27,6 +27,14 @@ struct Settings {
         return mfg > 1 && !prepareMfg;
     }
     bool neural = false;
+    int neuralLook = 0;       // 0 subtle, 1 balanced, 2 full
+    float neuralBlend = 1.f;  // fraction of the selected look
+    bool neuralOriginal = false;
+    float neuralStrength() const { return neuralOriginal ? 0.f : neuralBlend; }
+    int neuralStyle = 1;      // 0 A, 1 B, 2 C
+    float neuralSkin = -1.f;
+    float neuralTone = -1.f;
+    float neuralStructure = -1.f;
     float filmGrain = -1.0f;
     float chromaticAberration = -1.0f;
     float lensDirt = -1.0f;

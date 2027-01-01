@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(firefly VERSION 0.6.1 LANGUAGES C CXX)
+project(firefly VERSION 0.7.0 LANGUAGES C CXX)
 
 option(LATEST_DLSS "Include the optional NVIDIA runtimes from scripts/fetch-dlss" OFF)
 option(STREAMLINE_214 "Package Jackson with the optional Streamline 2.14 runtime" OFF)
@@ -48,6 +48,14 @@ foreach(stage vs ps)
     DEPENDS ${source} shaders/reproject.hlsli ${dxc} VERBATIM)
   list(APPEND shader_headers ${header})
 endforeach()
+if(LOCAL_DLSSNR)
+  set(header "${CMAKE_CURRENT_BINARY_DIR}/neural_cs.h")
+  set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/neural.hlsl")
+  add_custom_command(OUTPUT ${header}
+    COMMAND ${dxc} -T cs_6_0 -E cs -Vn neural_cs -Fh ${header} ${source}
+    DEPENDS ${source} shaders/neural_blend.hlsli ${dxc} VERBATIM)
+  list(APPEND shader_headers ${header})
+endif()
 add_custom_target(shaders DEPENDS ${shader_headers})
 
 file(GLOB sources CONFIGURE_DEPENDS src/*.cpp)

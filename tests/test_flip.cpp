@@ -13,6 +13,8 @@ int main() {
     constexpr flip::Policy legacy{true, true, true, false};
     constexpr flip::Policy mono{true, true, false, false};
     constexpr flip::Policy partial{true, false, false, false};
+    constexpr flip::Policy neuralMono{false, false, false, false};
+    constexpr flip::Policy neuralCameras{false, false, true, true};
 
     Pairing history;
     const auto first = history.next(left);
@@ -37,6 +39,9 @@ int main() {
     assert(!mono.allowGeneration(right, false));
     assert(!partial.allowGeneration({}, false));
     assert(mono.allowGeneration({}, false));
+    assert(neuralMono.allowGeneration({}, false));
+    assert(!neuralMono.allowGeneration(right, true));
+    assert(!neuralCameras.allowGeneration(right, true));
     assert(history.next(following).action == Action::repeat);
     for (bool held : {false, true}) {
         assert(!cameras.completed(following, true, held));

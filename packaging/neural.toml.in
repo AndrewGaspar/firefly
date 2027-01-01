@@ -1,9 +1,106 @@
+[[page]]
+id = "dlss5"
+title = "DLSS 5"
+options = ["dlss.neural", "dlss.neural_original", "dlss.neural_look", "dlss.neural_blend",
+           "dlss.neural_style", "dlss.neural_tone", "dlss.neural_structure", "dlss.neural_skin"]
+
 [option."dlss.neural"]
 type = "bool"
-when = { "dlss.prepare_mfg" = false }
 label = "DLSS 5 neural rendering"
-help = "Requires a verified build, your own compatible runtime and fixed-quality DLSS in mono. Turn off frame generation, frame generation preparation, HDR and VSync."
+help = "Use DLSS with your own compatible runtime, in mono or Independent cameras. Turn off HDR, in-game frame generation and VSync."
 default = false
+experimental = true
+apply = "live"
+
+[option."dlss.neural_original"]
+type = "bool"
+when = { "dlss.neural" = true }
+label = "Show original"
+help = "Compare the original image with DLSS 5. Turn this off to restore the selected look and blend."
+default = false
+experimental = true
+apply = "live"
+
+[option."dlss.neural_look"]
+type = "enum"
+when = { "dlss.neural" = true }
+label = "Look"
+help = "Subtle keeps more of the original shading and limits changes to skin. Choose Balanced for more detail or Full for the strongest effect."
+values = [
+  { value = "0", label = "Subtle" },
+  { value = "1", label = "Balanced" },
+  { value = "2", label = "Full" },
+]
+default = "0"
+experimental = true
+apply = "live"
+
+[option."dlss.neural_blend"]
+type = "float"
+when = { "dlss.neural" = true }
+label = "Blend"
+help = "At 1 the selected look is fully applied. Reduce this toward 0 to see more of the original image."
+min = 0
+max = 1
+step = 0.05
+precision = 2
+default = 1.0
+experimental = true
+apply = "live"
+
+[option."dlss.neural_style"]
+type = "enum"
+when = { "dlss.neural" = true }
+label = "Neural model"
+help = "Choose the DLSS 5 model independently of the DLSS upscaling preset."
+values = [
+  { value = "0", label = "A" },
+  { value = "1", label = "B" },
+  { value = "2", label = "C" },
+]
+default = "1"
+experimental = true
+apply = "live"
+
+[option."dlss.neural_tone"]
+type = "float"
+when = { "dlss.neural" = true }
+label = "Tone"
+help = "Reduce changes to brightness and color by lowering this value. Choose Follow look to restore the preset."
+min = 0
+max = 1
+step = 0.05
+precision = 2
+special = [{ value = -1, label = "Follow look" }]
+default = -1
+experimental = true
+apply = "live"
+
+[option."dlss.neural_structure"]
+type = "float"
+when = { "dlss.neural" = true }
+label = "Structure"
+help = "Raise this to add more surface detail. Choose Follow look to restore the preset."
+min = 0
+max = 2
+step = 0.05
+precision = 2
+special = [{ value = -1, label = "Follow look" }]
+default = -1
+experimental = true
+apply = "live"
+
+[option."dlss.neural_skin"]
+type = "float"
+when = { "dlss.neural" = true }
+label = "Skin detail"
+help = "Lower this to limit changes on detected skin. The mask may miss some areas."
+min = 0
+max = 1
+step = 0.05
+precision = 2
+special = [{ value = -1, label = "Follow look" }]
+default = -1
 experimental = true
 apply = "live"
 

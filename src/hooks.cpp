@@ -454,6 +454,7 @@ struct Display {
     bool held{};
     UINT64 pair{};
     LARGE_INTEGER start{};
+    bool mfg{}, neural{};
 };
 
 bool launchSyncOff() {
@@ -475,8 +476,13 @@ void tracePresent(const Display& display, HRESULT hr) {
         QueryPerformanceFrequency(&f);
         return f.QuadPart;
     }();
-    modLog("MFG real pair=%llu result=%#x qpc=%llu frequency=%llu start=%llu",
-           display.pair, unsigned(hr), UINT64(now.QuadPart), UINT64(frequency), UINT64(display.start.QuadPart));
+    auto report = [&](const char* phase) {
+        modLog("%s real pair=%llu result=%#x qpc=%llu frequency=%llu start=%llu",
+               phase, display.pair, unsigned(hr), UINT64(now.QuadPart), UINT64(frequency),
+               UINT64(display.start.QuadPart));
+    };
+    if (display.mfg) report("MFG");
+    if (display.neural) report("NR");
 }
 
 // Overlap only the final pacing delay with the game's *next* virtual
@@ -597,13 +603,22 @@ Display beforePresent(IDXGISwapChain* chain, UINT& interval, UINT flags, fg::Pre
     } else settings::report(result.packed);
     // Always retire submitted guides. Only a fresh, packed right eye may
     // generate a stereo output. A repeated pair never advances FG history.
-    const flip::Policy policy{expectsProxy, virtualized, s.enabled && s.separation > 0,
+    // Standalone mono inference can process a physical back buffer when
+    // the optional logical chain was never allocated. A partial virtual
+    // chain, camera pair or any direct MFG path still requires a good blit.
+    const bool requiresProxy = fg::requested() || flip::active(chain);
+    const flip::Policy policy{requiresProxy, virtualized, s.enabled && s.separation > 0,
                               packed && s.independent};
     const bool completed = policy.completed(frame, result.packed && result.paired, result.held);
     const bool generate = policy.allowGeneration(frame, completed);
     fg::present(chain, queue.Get(), interval, flags, generate ? real : nullptr, virtualized,
                 frame, completed);
-    Display display{result.held, completed && virtualized && s.mfg >= 2 && pairTrace() ? frame.pair : 0};
+    Display display{result.held};
+    if (completed && virtualized && pairTrace()) {
+        display.mfg = s.mfg >= 2;
+        display.neural = fg::neuralActive();
+        if (display.mfg || display.neural) display.pair = frame.pair;
+    }
     if (auto due = std::exchange(fg::delivery::deferred, {}); due != fg::delivery::Clock::time_point{}) {
         if (completed && mayHold && !interval && worker().post(chain, flags, real, display, due)) {
             static std::atomic<bool> firstDeferred{true};

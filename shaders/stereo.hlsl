@@ -40,6 +40,9 @@ float4 displaced(Texture2D<float4> image, float2 uv, float neighbour) {
 }
 
 float4 ps(float4 position : SV_Position) : SV_Target {
+    // For mono neural rendering, preserve the game's actual final image
+    // even when the physical swapchain rotates out of sync.
+    [branch] if (useScene == 4) return colour.Load(int3(position.xy, 0));
     // The game can rotate its buffers independently of DXGI. Preserve
     // this render at full resolution before consuming either pair.
     [branch] if (useScene == 3) {

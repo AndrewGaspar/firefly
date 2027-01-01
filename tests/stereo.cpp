@@ -21,6 +21,29 @@ std::vector<float> row;
 float saturate(float v) { return std::clamp(v, 0.f, 1.f); }
 float sampleDepth(int x, int) { return row[std::clamp(x, 0, renderWidth - 1)]; }
 #include "../shaders/reproject.hlsli"
+#include "../shaders/neural_blend.hlsli"
+
+void testNeuralWeights() {
+    // Exercise the same arithmetic compiled by DXC in the optional build.
+    assert(backgroundWeight(1.f / 255) == 1.f);
+    assert(backgroundWeight(5.f / 255) == 0.f);
+    for (unsigned look = 0; look < 3; ++look) {
+        float last = 0, coverage = 1;
+        for (int i = 0; i <= 1023; ++i) {
+            float distance = float(i) / 1023;
+            float applied = distance * correctionWeight(distance, look);
+            // Larger corrections can be attenuated but must not reverse.
+            assert(applied >= last && applied <= distance);
+            if (look == 2 || distance <= .065f) assert(applied == distance);
+            last = applied;
+            auto weight = backgroundWeight(distance);
+            assert(weight <= coverage && weight >= 0);
+            coverage = weight;
+        }
+    }
+    assert(correctionWeight(.5f, 0) < correctionWeight(.5f, 1));
+    assert(correctionWeight(.5f, 1) < correctionWeight(.5f, 2));
+}
 
 float raw(float inverseZ) { return (inverseZ - depthBias) / depthScale; }
 float sourcePixel(int target, int eye) {
@@ -143,6 +166,7 @@ void testPairs() {
 }
 
 int main() {
+    testNeuralWeights();
     testPairs();
     // A clean scene must move fully. Black and white overlays provide a
     // tight bound, including translucent antialiased edges. An arbitrary
