@@ -2,6 +2,7 @@
 #include "dlss.h"
 #include "graphics.h"
 #include "log.h"
+#include "stereo.h"
 
 #include <windows.h>
 
@@ -78,6 +79,7 @@ bool live(string_view id) {
 }
 
 quiver_mod* sdk;
+quiver_metric packing, scaling, frameGeneration, renderSettings, presented;
 SRWLOCK valueLock = SRWLOCK_INIT, pollLock = SRWLOCK_INIT;
 Settings active;
 
@@ -227,7 +229,8 @@ void readIni(bool startup) {
         if (parsed.lensDirt != previous.lensDirt) next.lensDirt = parsed.lensDirt;
         for (size_t i = 0; i < next.render.size(); ++i)
             if (parsed.render[i] != previous.render[i]) next.render[i] = parsed.render[i];
-        if (jackson && parsed.model != previous.model) next.model = parsed.model;
+        if ((jackson || graphics::canRefreshDlss()) && parsed.model != previous.model)
+            next.model = parsed.model;
         if (parsed.mfg != previous.mfg) next.mfg = parsed.mfg;
     }
     previous = parsed;
@@ -243,6 +246,14 @@ void init() {
         quiver_on_values_cb(sdk, onValues, nullptr);
         for (const char* id : options)
             if (live(id)) quiver_handle_option(sdk, id);
+        packing = quiver_metric_declare(sdk, "output", QUIVER_TEXT, R"({"label":"Stereo output"})");
+        scaling = quiver_metric_declare(sdk, "dlss", QUIVER_TEXT, R"({"label":"DLSS request"})");
+        renderSettings = quiver_metric_declare(sdk, "graphics", QUIVER_TEXT, R"({"label":"Graphics hook"})");
+        if constexpr (jackson) {
+            frameGeneration = quiver_metric_declare(sdk, "generation", QUIVER_TEXT, R"({"label":"Frame generation request"})");
+            presented = quiver_metric_declare(sdk, "presented", QUIVER_GAUGE,
+                R"({"label":"Presents since previous game query","help":"Last count from Streamline. Query intervals can vary."})");
+        }
         modLog(MOD_NAME " " MOD_VERSION " initialized");
     });
 }
@@ -267,7 +278,50 @@ void poll() {
 }
 
 void report(bool stereoActive) {
-    quiver_set_stereo_eye_order(sdk, stereoActive && get().swapEyes);
+    const Settings s = get();
+    quiver_set_stereo_eye_order(sdk, stereoActive && s.swapEyes);
     quiver_set_stereo_layout(sdk, stereoActive ? "hsbs" : "mono");
+
+    // The SDK keeps the last value while connected. Format text at HUD
+    // cadence, independent of swapchain refresh rate and generated frames.
+    static thread_local ULONGLONG nextUpdate;
+    auto now = GetTickCount64();
+    if (now < nextUpdate || !quiver_connected(sdk)) return;
+    nextUpdate = now + 100;
+    const bool wantsStereo = s.enabled && s.separation > 0;
+    quiver_text(sdk, packing, stereoActive ? (stereo::hasDepth() ? "Half SBS, depth" : "Half SBS, flat")
+                                           : (wantsStereo ? "Waiting for stereo output" : "Mono"));
+    quiver_text(sdk, renderSettings, graphics::available() ? "Render snapshot active" : "No render snapshot");
+
+    char text[96];
+    if (!dlss::superResolutionActive()) {
+        quiver_text(sdk, scaling, (s.dlaa || s.model) ? "Waiting for DLSS" : "Inactive");
+    } else {
+        const int preset = dlss::appliedModel();
+        const char* mode = dlss::appliedDlaa() ? "DLAA" : "DLSS";
+        if (s.dlaa && !dlss::appliedDlaa())
+            std::snprintf(text, sizeof text, "Waiting for DLAA");
+        else if (s.model != preset)
+            std::snprintf(text, sizeof text, "%s, waiting for preset change", mode);
+        else if (preset >= 10 && preset <= 13)
+            std::snprintf(text, sizeof text, "%s, preset %c", mode, 'A' + preset - 1);
+        else
+            std::snprintf(text, sizeof text, "%s, game preset", mode);
+        quiver_text(sdk, scaling, text);
+    }
+    if constexpr (jackson) {
+        unsigned limit = dlss::maxFrameMultiplier();
+        if (s.mfg == 1) quiver_text(sdk, frameGeneration, "Off");
+        else if (!dlss::gameFrameGenerationEnabled())
+            quiver_text(sdk, frameGeneration, s.mfg ? "Enable DLSS frame generation in game" : "Inactive");
+        else if (s.mfg && !limit) quiver_text(sdk, frameGeneration, "Waiting for runtime capabilities");
+        else {
+            if (s.mfg == 0) std::snprintf(text, sizeof text, "Game setting");
+            else if (static_cast<unsigned>(s.mfg) > limit) std::snprintf(text, sizeof text, "Unsupported, limit %ux", limit);
+            else std::snprintf(text, sizeof text, "%dx requested, limit %ux", s.mfg, limit);
+            quiver_text(sdk, frameGeneration, text);
+        }
+        quiver_gauge(sdk, presented, dlss::lastPresentedCount());
+    }
 }
 }

@@ -102,3 +102,17 @@ Hometown gameplay scene, switching back to mono reduced the number of
 matching patches from 217 to 34. Match confidence varies with image content.
 The measurements establish depth variation and eye order in screenshots.
 Viewing comfort on a physical stereo display remains unverified.
+
+## Queue ordering verification
+
+The Steam builds submitted the Streamline evaluation list on the presentation
+queue. A wrapper changed the pointer value, but D3D12 private data set on the
+evaluation list reached the underlying list at submission.
+
+With the GPU flag active, 600 of 600 frames in one 4K Part I r9 interval had
+fresh depth, even though 67 CPU-side recordings overlapped. Another 600-frame
+interval in Part II r6 had 10 overlaps and all 600 GPU flags. In the 4K Part I
+r9 scene, 254 matches gave −0.71 / +0.04 / +1.22%. After live changes to
+separation (0.012) and convergence (2.0), 233 matches gave −0.69 / −0.41 /
++0.64%. These windows test the synchronization mechanism. They don't imply
+continuous depth during loads or videos.

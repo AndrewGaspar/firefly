@@ -5,6 +5,7 @@
 #include "stereo_ps.h"
 #include "stereo_vs.h"
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -23,6 +24,7 @@ constexpr auto dest = D3D12_RESOURCE_STATE_COPY_DEST;
 constexpr auto display = D3D12_RESOURCE_STATE_PRESENT;
 constexpr auto target = D3D12_RESOURCE_STATE_RENDER_TARGET;
 
+std::atomic_bool latestDepth{false};
 SRWLOCK lock = SRWLOCK_INIT;
 struct Guard {
     Guard() { AcquireSRWLockExclusive(&lock); }
@@ -368,6 +370,7 @@ struct Renderer {
         ID3D12CommandList* lists[]{list};
         queue->ExecuteCommandLists(1, lists);
         f.sampled = true;
+        latestDepth.store(hadDepth, std::memory_order_relaxed);
         depthFrames += unsigned(hadDepth);
         if (serial == 0 || (serial + 1) % 600 == 0) {
             modLog("stereo: HSBS %ux%u format=%u frame=%llu depth=%u depthFrames=%u recordings=%u overlaps=%u sep=%.4f convergence=%.3f swap=%u",
@@ -453,6 +456,7 @@ bool present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float separation,
     auto& r = renderer();
     Frame& f = r.frame();
     if (!(separation > 0)) {
+        latestDepth.store(false, std::memory_order_relaxed);
         r.active = false;
         if (!r.recorded) return false;
     }
@@ -471,8 +475,13 @@ bool present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float separation,
     return packed;
 }
 
+bool hasDepth() {
+    return latestDepth.load(std::memory_order_relaxed);
+}
+
 void resize() {
     Guard guard;
+    latestDepth.store(false, std::memory_order_relaxed);
     auto& r = renderer();
     r.active = false;
     if (!r.complete(r.serial)) modLog("stereo: resize fence timed out");

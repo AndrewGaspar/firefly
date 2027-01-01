@@ -3,6 +3,7 @@
 namespace graphics {
 void init();
 bool available();
+bool canRefreshDlss();
 // Part I only. False until the game publishes a render snapshot with FG off.
 bool nativeFgDisabled();
 }

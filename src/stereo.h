@@ -19,6 +19,9 @@ void capture(ID3D12GraphicsCommandList* list, ID3D12Resource* depth,
 bool present(IDXGISwapChain* chain, ID3D12CommandQueue* queue,
              float separation, float convergence, bool swapEyes);
 
+// Most recently retired GPU frame, about four frames behind the display.
+bool hasDepth();
+
 // Call before resizing the swapchain, never under loader lock.
 void resize();
 }

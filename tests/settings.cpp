@@ -14,11 +14,17 @@ bool fgEnabled;
 unsigned limit;
 unsigned maxFrameMultiplier() { return limit; }
 bool gameFrameGenerationEnabled() { return fgEnabled; }
+bool superResolutionActive() { return false; }
+bool appliedDlaa() { return false; }
+int appliedModel() { return 0; }
+unsigned lastPresentedCount() { return 0; }
 }
+namespace stereo { bool hasDepth() { return false; } }
 
 namespace graphics {
 bool supported;
 bool available() { return supported; }
+bool canRefreshDlss() { return false; }
 }
 
 namespace {
@@ -91,12 +97,16 @@ int main() {
     assert(initial.separation == 0.02f && initial.convergence == 3.f);
     assert(ConnectNamedPipe(pipeHandle, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED);
     assert(receive().find("\"mod\":\"" MOD_ID "\"") != std::string::npos);
-    send(R"({"t":"welcome","proto":3,"caps":["options"],"values":{}})");
+    send(R"({"t":"welcome","proto":3,"caps":["options","metrics"],"values":{}})");
     auto ids = receive();
     assert(ids.find("stereo.enabled") != std::string::npos);
     assert(ids.find("dlss.dlaa") == std::string::npos);
     assert((ids.find("dlss.model") != std::string::npos) == jackson);
     assert((ids.find("dlss.mfg") != std::string::npos) == jackson);
+    auto metrics = receive();
+    assert(metrics.find(MOD_ID ".output") != std::string::npos);
+    assert(metrics.find(MOD_ID ".graphics") != std::string::npos);
+    assert((metrics.find(MOD_ID ".generation") != std::string::npos) == jackson);
 
     send(R"({"t":"set","seq":1,"values":{"stereo.enabled":{"text":"1"},"stereo.swap_eyes":{"text":"1"},"stereo.convergence":{"text":"NaN"}}})");
     auto ack = receive();
@@ -144,5 +154,9 @@ int main() {
     rewrite("[graphics]\ndepth_of_field=-1\n");
     assert(settings::get().render == graphics::followGame);
 
+    settings::report(true);
+    assert(receive().find("hsbs") != std::string::npos);
+    send("{\"t\":\"metrics_ok\",\"ids\":{\"" MOD_ID ".output\":1}}");
+    assert(receive().find("Half SBS, flat") != std::string::npos);
     std::puts(latest ? MOD_ID " latest settings passed" : MOD_ID " stock settings passed");
 }

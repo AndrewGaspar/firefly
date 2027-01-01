@@ -64,6 +64,9 @@ int main(int argc, char**) {
     settings::config.model = 11;
     beforeEvaluate();
     beforeEvaluate();
+    assert(superResolutionActive() && appliedDlaa() == settings::config.dlaa && appliedModel() == 11);
+    for (int i = 0; i < 5; ++i) beforePresent();
+    assert(!superResolutionActive());
     assert(calls == 2 && observed.presets[2] == 11 && o.presets[2] == 3);
     settings::config.model = 13;
     beforeEvaluate();
@@ -91,7 +94,9 @@ int main(int argc, char**) {
     FgState state{};
     state.header.type = 0xcc8ac8e1;
     state.header.version = 3;
+    state.presented = 4;
     assert(getG(&v, &state, nullptr) == 0 && maxFrameMultiplier() == 4);
+    assert(lastPresentedCount() == 4);
     beforePresent();
     beforePresent();
     assert(fgCalls == 2 && generated.count == 3 && g.count == 1);
@@ -109,4 +114,12 @@ int main(int argc, char**) {
     settings::config.mfg = 3;
     beforePresent();
     assert(generated.mode == 0);
+
+    assert(configuredDlaa() == settings::config.dlaa && configuredModel() == 0);
+    reconfigure(!settings::config.dlaa, 13);
+    assert(configuredDlaa() != settings::config.dlaa && configuredModel() == 13);
+    reconfigure(settings::config.dlaa, 99);
+    assert(configuredDlaa() != settings::config.dlaa && configuredModel() == 13);
+    legacy.mode = 3;
+    assert(old(0, &legacy, 5, 0) && oldMode == (expected == 6 ? 3u : 6u));
 }

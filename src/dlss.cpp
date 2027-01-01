@@ -65,12 +65,19 @@ std::atomic<GetOptimal> query;
 std::atomic<SetOptions> submit;
 std::atomic<SetFg> submitFg;
 std::atomic<GetFg> queryFg;
+std::atomic<U> mode, presented, presentSerial, evaluatedAt;
+std::atomic<int> requestedModel;
 
-bool forceDlaa() {
-    // Lock the choice when the game asks about sizes. Changing the mode while
-    // the game is still rendering at a smaller resolution is unsafe.
-    static const bool enabled = [] { settings::init(); return settings::get().dlaa; }();
-    return enabled;
+// The render resolution and legacy model change together on the engine's
+// own reallocation path. Keep both values latched between transitions.
+constexpr U forceNative = 1u << 8;
+std::atomic<U>& selection() {
+    static std::atomic<U> value{[] {
+        settings::init();
+        const auto s = settings::get();
+        return (s.dlaa ? forceNative : 0u) | U(s.model);
+    }()};
+    return value;
 }
 
 bool active(U mode, Size size) {
@@ -79,7 +86,7 @@ bool active(U mode, Size size) {
 }
 
 int model(bool legacy) {
-    int value = settings::get().model;
+    int value = legacy ? configuredModel() : settings::get().model;
     if (value < 10 || value > 13) return 0;
 #ifndef LATEST_DLSS
     if (legacy || value > 11) {
@@ -101,13 +108,16 @@ Create createOriginal;
 U create(void* list, U feature, void* params, void** handle) {
     if (feature != 1 || !params) return createOriginal(list, feature, params, handle);
     const int preset = model(true);
-    if (preset) {
+    // Streamline reuses its parameter map. Explicitly clear a previous
+    // override on the first recreation after returning to game settings.
+    if (preset || requestedModel.load()) {
         for (const char* key : {"DLSS.Hint.Render.Preset.DLAA", "DLSS.Hint.Render.Preset.Quality",
                                 "DLSS.Hint.Render.Preset.Balanced", "DLSS.Hint.Render.Preset.Performance",
                                 "DLSS.Hint.Render.Preset.UltraPerformance", "DLSS.Hint.Render.Preset.UltraQuality"})
             ngx::Params{params}.number(key, preset);
     }
     const U result = createOriginal(list, feature, params, handle);
+    if (result == 1) requestedModel = preset;
     modLog("DLSS NGX creation preset=%d result=0x%x", preset, result);
     return result;
 }
@@ -134,7 +144,7 @@ bool legacySettings(U feature, const void* data, void* out) {
     if (feature != superResolution || !data || !out) return queryLegacy(feature, data, out);
     auto options = *static_cast<const LegacyOptions*>(data);
     if (!active(options.mode, options.output)) return queryLegacy(feature, data, out);
-    if (forceDlaa()) options.mode = dlaaMode;
+    if (configuredDlaa()) options.mode = dlaaMode;
     hookLegacyPreset();
     bool ok = queryLegacy(feature, &options, out);
     Size size{};
@@ -149,13 +159,18 @@ bool legacySettings(U feature, const void* data, void* out) {
 bool legacySet(U feature, const void* data, U frame, U viewport) {
     if (feature != superResolution || !data) return submitLegacy(feature, data, frame, viewport);
     auto options = *static_cast<const LegacyOptions*>(data);
-    if (!active(options.mode, options.output)) return submitLegacy(feature, data, frame, viewport);
-    if (forceDlaa()) options.mode = dlaaMode;
+    if (!active(options.mode, options.output)) {
+        mode = 0;
+        return submitLegacy(feature, data, frame, viewport);
+    }
+    if (configuredDlaa()) options.mode = dlaaMode;
     hookLegacyPreset();
     static std::atomic<U> lastMode;
     if (lastMode.exchange(options.mode) != options.mode)
         modLog("DLSS submit mode=%u output=%ux%u", options.mode, options.output.width, options.output.height);
-    return submitLegacy(feature, &options, frame, viewport);
+    bool ok = submitLegacy(feature, &options, frame, viewport);
+    mode = ok ? options.mode : 0;
+    return ok;
 }
 
 // Jackson, Streamline 2.7.2. Only override known structures. Do not retain
@@ -166,7 +181,7 @@ bool known(const Options* o) {
 
 void apply(Options& options, int preset) {
     if (!active(options.mode, options.output)) return;
-    if (forceDlaa()) options.mode = dlaaMode;
+    if (configuredDlaa()) options.mode = dlaaMode;
     if (preset) std::fill_n(options.presets, 6, preset);
 }
 
@@ -220,7 +235,11 @@ int setOptions(const Viewport* view, const Options* data) {
     if (preset != sr.applied && data->mode)
         modLog("DLSS submit mode=%u preset=%d output=%ux%u result=%d", options.mode, preset,
                options.output.width, options.output.height, result);
-    if (!result) sr.save(view, *data, preset);
+    mode = result ? 0 : options.mode;
+    if (!result) {
+        sr.save(view, *data, preset);
+        requestedModel = preset;
+    }
     return result;
 }
 
@@ -228,6 +247,13 @@ int getFg(const Viewport* view, FgState* state, const FgOptions* options) {
     int result = queryFg(view, state, options);
     if (!result && state && state->header.type == 0xcc8ac8e1 && state->header.version >= 2) {
         U maximum = state->maxGenerated;
+        presented = state->presented;
+        if (fgRequested.load()) {
+            static std::atomic<U> samples;
+            U sample = samples.fetch_add(1);
+            if (sample < 3 || sample % 300 == 0)
+                modLog("DLSS-G sample=%u presentedSinceQuery=%u status=%u", sample, state->presented, state->status);
+        }
         if (maximum <= 5 && maxGenerated.exchange(maximum) != maximum)
             modLog("DLSS-G capability maxGenerated=%u status=%u", maximum, state->status);
     }
@@ -295,6 +321,20 @@ void* wrap(const char* name, void* fn, bool legacy) {
     return fn;
 }
 
+void reconfigure(bool dlaa, int preset) {
+    if (preset && (preset < 10 || preset > 13)) return;
+    selection() = (dlaa ? forceNative : 0u) | U(preset);
+    modLog("DLSS engine reconfiguration dlaa=%d preset=%d", int(dlaa), preset);
+}
+bool configuredDlaa() { return (selection().load() & forceNative) != 0; }
+int configuredModel() { return int(selection().load() & 255); }
+
+bool superResolutionActive() {
+    return mode.load() && presentSerial.load() - evaluatedAt.load() < 4;
+}
+bool appliedDlaa() { return mode == dlaaMode; }
+int appliedModel() { return requestedModel; }
+unsigned lastPresentedCount() { return presented; }
 bool gameFrameGenerationEnabled() { return fgRequested.load(); }
 
 unsigned maxFrameMultiplier() {
@@ -303,6 +343,7 @@ unsigned maxFrameMultiplier() {
 }
 
 void beforeEvaluate() {
+    evaluatedAt = presentSerial.load();
 #ifdef _WIN32
     // An opt-in lab observation only. Ask the game's initialized driver
     // core, never load a feature DLL or start an alternative NGX session.
@@ -333,10 +374,12 @@ void beforeEvaluate() {
     apply(options, preset);
     int result = submit(&sr.viewport, &options);
     modLog("DLSS live preset=%d result=%d", preset, result);
+    if (!result) requestedModel = preset;
     sr.applied = preset;
 }
 
 void beforePresent() {
+    ++presentSerial;
     if (!submitFg.load()) return;
     std::lock_guard lock(fg.mutex);
     if (!fg.valid) return;

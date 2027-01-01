@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "graphics.h"
+#include "dlss.h"
 #include "log.h"
 #include "settings.h"
 
@@ -18,10 +19,11 @@ constexpr bool first = std::string_view(MOD_ID) == "firefly";
 
 struct Layout {
     DWORD timestamp, imageSize, copyCall;
+    DWORD refreshCall = 0;
 };
 // Regular and low-CPU-feature executables, respectively.
 constexpr Layout builds[] = {
-    {0x685bebe1, 0x8451000, 0x11c53a5}, {0x685bf099, 0x844b000, 0x11c77c9},
+    {0x685bebe1, 0x8451000, 0x11c53a5, 0x11ca0c9}, {0x685bf099, 0x844b000, 0x11c77c9, 0x11cc4ed},
     {0x687df976, 0x9a68000, 0x02a1b00}, {0x687dfaa4, 0x9aa0000, 0x02a1b60}
 };
 constexpr size_t effects = first ? 0x258 : 0x248;
@@ -31,8 +33,12 @@ using Copy = BYTE* (*)(BYTE*, const BYTE*);
 Copy original;
 const BYTE* global;
 const BYTE* returnSite;
-std::atomic<bool> installed;
+std::atomic<bool> observed;
 std::atomic<bool> noNativeFg;
+const Layout* build;
+std::atomic<bool> refreshHook;
+const BYTE* refreshReturn;
+bool (*needsRefresh)(void*);
 
 struct Effects {
     float chromatic, grain, dirt;
@@ -55,6 +61,7 @@ BYTE* snapshot(BYTE* dst, const BYTE* src) {
     Effects current;
     std::memcpy(&current, dst + effects, sizeof current);
     if (!valid(current.chromatic) || !valid(current.grain) || !valid(current.dirt)) return result;
+    observed.store(true, std::memory_order_relaxed);
     auto s = settings::get();
     const Effects requested{s.chromaticAberration, s.filmGrain, s.lensDirt};
     Effects next{
@@ -93,6 +100,38 @@ int32_t displacement(const BYTE* ptr) {
     return value;
 }
 
+// Part I asks this once per frame. A positive result sends it through
+// its own wait, queue drain, Streamline release and reallocation sequence.
+// Never initiate resource teardown on the presentation or SDK thread.
+bool dirty(void* frame) {
+    bool changed = needsRefresh(frame);
+    if (__builtin_return_address(0) != refreshReturn || !frame || !dlss::superResolutionActive())
+        return changed;
+    const auto s = settings::get();
+    if (s.mfg > 1 || !nativeFgDisabled() || dlss::configuredModel() == s.model) return changed;
+    dlss::reconfigure(dlss::configuredDlaa(), s.model);
+    return true;
+}
+
+[[maybe_unused]] void installRefresh() {
+    wchar_t enabled[2]{};
+    if (!build->refreshCall || !GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", nullptr, 0) ||
+        GetEnvironmentVariableW(L"FIREFLY_LIVE_DLSS", enabled, 2) != 1 || enabled[0] != '1') return;
+    auto* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    auto* call = base + build->refreshCall;
+    if (std::memcmp(call - 9, "\x48\x8b\xcb\x88\x83\x09\x58\x01\x00\xe8", 10) ||
+        std::memcmp(call + 5, "\x84\xc0\x74\x2a\x48\x85\xff", 7) ||
+        std::memcmp(call + 43, "\x48\x8b\xcb\xe8", 4)) return;
+    const int64_t target = int64_t(build->refreshCall) + 5 + displacement(call + 1);
+    if (target < 0 || target + 0x200 > build->imageSize ||
+        std::memcmp(base + target, "\x48\x89\x5c\x24\x08\x48\x89\x6c\x24\x10\x48\x89\x74\x24\x18", 15)) return;
+    refreshReturn = call + 5;
+    auto status = MH_CreateHook(base + target, reinterpret_cast<void*>(&dirty), reinterpret_cast<void**>(&needsRefresh));
+    if (status == MH_OK) status = MH_EnableHook(base + target);
+    refreshHook = status == MH_OK;
+    modLog("Graphics DLSS refresh hook: %s", MH_StatusToString(status));
+}
+
 // Check both ends of the copy call, the global source address and the
 // destination field in the render context. Never fall back to a guessed RVA.
 BYTE* resolve() {
@@ -118,6 +157,7 @@ BYTE* resolve() {
         if (std::memcmp(base + target, "\x48\x89\x5c\x24\x08\x57\x48\x83\xec\x20\x8b\x02", 12)) break;
         returnSite = call + 5;
         global = base + source;
+        build = &b;
         return base + target;
     }
     modLog("Graphics snapshot unavailable: unrecognized executable or copy sequence (%lx, %lx)", timestamp, size);
@@ -125,7 +165,8 @@ BYTE* resolve() {
 }
 }
 
-bool available() { return installed.load(); }
+bool available() { return observed.load(std::memory_order_relaxed); }
+bool canRefreshDlss() { return refreshHook.load(); }
 bool nativeFgDisabled() { return first && noNativeFg.load(std::memory_order_relaxed); }
 
 void init() {
@@ -135,7 +176,9 @@ void init() {
     if (status == MH_OK || status == MH_ERROR_ALREADY_INITIALIZED)
         status = MH_CreateHook(copy, reinterpret_cast<void*>(&snapshot), reinterpret_cast<void**>(&original));
     if (status == MH_OK) status = MH_EnableHook(copy);
-    installed.store(status == MH_OK);
     modLog("Graphics snapshot hook: %s", MH_StatusToString(status));
+#ifdef LATEST_DLSS
+    if (first && status == MH_OK) installRefresh();
+#endif
 }
 }
