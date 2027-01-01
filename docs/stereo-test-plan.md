@@ -119,7 +119,7 @@ An in-game screenshot taken before frame generation misses interpolated images. 
 
 ```sh
 python3 tests/lab_burst.py INSTANCE OUT
-python3 tests/mfg_output.py OUT --multiplier 4
+python3 tests/mfg_output.py OUT --multiplier 4 --dlaa-log game.log
 python3 tests/mfg_trace.py game.log --first 120 --last 239 --multiplier 4
 python3 -B tests/test_mfg.py -v
 ```
@@ -129,3 +129,18 @@ Choose actual steady-state pair numbers from the same run. The first eight pixel
 Require consecutive successful Vulkan presents, both eyes at the same time sample, the ordered interpolations followed by the real pair, and no exact eye repeats. All presented images must pass the spatial checks above. Between consecutive real images, the checker tracks horizontal motion separately in each eye. At least 20 reliable moving patches must survive, including 25% of the selected tracks. Median progress must be within 0.45 output intervals of the requested phase, the 75th percentile error within 0.7 intervals, and median left and right progress within 0.35 intervals. A still or under-textured capture cannot establish interpolation. Inspect moving silhouettes, disocclusions and HUD elements manually too.
 
 The trace checker independently requires distinct, stable NGX generation histories with successful evaluations for both eyes and one successful Present per requested time sample. Compare the measured base and output rates, interval percentiles and short or long gaps to Sight's pre-capture timing and a longer uninstrumented `quiver lab bench --frames` run. Do not infer smooth delivery from the selected multiplier. Repeat at gameplay resolution, across chapter changes and on both sides of a live multiplier change.
+
+`--dlaa-log` joins the markers to full pair IDs by comparing Wine performance-counter timestamps to the Sight layer's monotonic raw clock. It rejects ambiguous wraps, differences of half a second or more, and missing camera, history or GPU checks. It requires native-resolution mode 6 and the requested multiplier throughout the sampled pairs. Use this only on the same host and run as the burst. For image-only diagnostics omit the log.
+
+### Sustained pacing
+
+Record a separate interval without screenshots. The first command runs on the Lab host with Python's standard library and `tests/lab_burst.py`. Copy the resulting private folder back for the second command.
+
+```sh
+python3 tests/lab_pacing.py TIMING --record INSTANCE --seconds 30
+python3 tests/lab_pacing.py TIMING --dlaa-log game.log --multiplier 4
+```
+
+The recorder samples overlapping copies of the layer's timing ring. The reader requires consecutive successful Vulkan presents on a steady swapchain and checks the requested window for stalls at either end. Report average submissions per second, the rate over the slowest 1% of intervals, p99 milliseconds and counts of intervals shorter than half or longer than twice the mean. Also report the real pair rate from the mod trace. Repeat in separate chapters under the same display cap, including motion and gameplay beyond the opening shot. Exclude loading and setting transitions from steady samples and inspect them separately for stalls and failures.
+
+With the two analysis options, the reader checks all real pairs in the window against the camera, GPU, DLAA and frame generation traces. It compares the expected presentation count with the Vulkan count, allowing a partial group at either end. Omit both analysis options to report layer timing alone for an uninstrumented run.

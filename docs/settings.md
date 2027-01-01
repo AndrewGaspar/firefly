@@ -83,7 +83,7 @@ Quiver’s texture filtering and LOD bias overrides target older Direct3D games.
 
 The experimental controls in 0.6 require [updated NVIDIA runtimes](build.md). Use a separate profile for generation so you can return to ordinary stereo without changing its settings.
 
-1. In the game, turn off frame generation, dynamic resolution, VSync and HDR. Select a fixed DLSS quality.
+1. In the game, turn off frame generation, dynamic resolution and HDR. Select a fixed DLSS quality. Turn off VSync in the game or use the profile override below.
 2. In Quiver, enable **Half side-by-side 3D** and choose **Independent cameras**. Select **DLAA (native)** or another named DLSS mode.
 3. Turn on **Prepare DLSS frame generation** and restart the game. This startup choice reserves extra buffers. Turn it off and restart to release them.
 4. Start at **2×**. Check **Eye pair** and **Presents per frame/pair** during gameplay. A steady reading near 2 means the mod is presenting about two frames per rendered stereo pair. A request alone does not confirm generation.
@@ -91,6 +91,19 @@ The experimental controls in 0.6 require [updated NVIDIA runtimes](build.md). Us
 Adjust the multiplier or output cap while playing. The cap includes generated frames. At a 165 Hz cap, 6× allows just 27.5 newly rendered pairs per second, which can make input feel less responsive. Choose a lower multiplier if that happens.
 
 Legacy depth reprojection pauses generation. Custom render percentages and neural rendering require generation off. In Jackson, leave preparation off to use the game's own DLSS frame generation in mono. Enable that mode in the game first. The original Streamline runtime supports up to 4× this way, and the updated runtime supports up to 6×.
+
+### Turn off VSync in just one profile
+
+Set **Tweaks → Vertical sync** to **Off** in your prepared profile before launch. The game's VSync setting can stay on. The following Part I example applies to every display for that profile.
+
+```sh
+quiver tweaks set steam:1888930 sync.vsync=off --profile "Firefly Stereo" --all-displays
+quiver tweaks plan steam:1888930 --profile "Firefly Stereo"
+```
+
+Check the plan for `dxgi.syncInterval = 0` or `VKD3D_SWAPCHAIN_PRESENT_MODE=IMMEDIATE`. On a prepared SDR swapchain, the mod applies that launch override to both generated and real frames when the game requests a regular one-refresh interval. Look for **VSync off** in the generation metric. The mod leaves the game's preferences and presentation flags alone. **Off, without tearing** is a separate mode and does not activate this override.
+
+To restore the game's choice, replace `sync.vsync=off` with `sync.vsync=app` and relaunch. A conflicting custom launch setting can still take priority.
 
 ## Camera comfort
 

@@ -4,12 +4,14 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import struct
 import sys
 
 import numpy as np
 
 import mfg_trace
+import pair_trace
 import pair_views
 
 
@@ -25,7 +27,7 @@ def read_ring(data, swapchain):
     rows = []
     for k in range(max(0, reserve - slots), reserve):
         commit, metric, flags, count, chain, _, t, *f = struct.unpack_from("<QHBBIQq12q", data, size + k % slots * stride)
-        if commit == k + 1 and metric == 1 and count >= 8 and chain == swapchain and f[0] == t:
+        if commit == k + 1 and metric == 1 and count >= 8 and (swapchain is None or chain == swapchain) and f[0] == t:
             rows.append((f[6], t, f[4], flags))
     return rows
 
@@ -64,7 +66,12 @@ def decode(eyes, swap=False):
 
 def phases(start, end, between, radius):
     """Track texture from one real view toward the next during a slow horizontal pan."""
-    pts = pair_views.textured(start, pair_views.grid(start.shape, radius), 5)
+    h, w = start.shape
+    # Dense enough to cover thin texture at 4K, with non-overlapping samples.
+    xs = np.arange(radius + 4, w - radius - 4, max(7, w // 112))
+    ys = np.arange(9, h - 9, max(9, h // 64))
+    points = np.column_stack([a.ravel() for a in np.meshgrid(xs, ys)])
+    pts = pair_views.textured(start, points, 5)
     dx, dy, _, good, _ = pair_views.match(start, end, pts, radius)
     mult = len(between) + 1
     useful = good.astype(bool) & (abs(dx) >= max(4, mult * 1.5)) & (abs(dy) <= 1)
@@ -139,6 +146,52 @@ def single(folder, pattern):
     return files[0]
 
 
+def link_trace(lines, marks, metadata, mult):
+    """Match low-byte camera IDs to full IDs using the Wine QPC and Sight clocks."""
+    events = mfg_trace.parse(lines)
+    candidates = []
+    for pair, group in events.items():
+        if pair % 256 != marks[0][0]:
+            continue
+        real = [r for kind, r in group if kind == "real"]
+        # Allow asynchronous Wine submission, but never pick an ambiguous wrap.
+        if len(real) == 1 and abs(int(real[0]["qpc"]) / int(real[0]["frequency"])
+                                  - metadata[0]["time_mono_ns"] / 1e9) < 0.5:
+            candidates.append(pair)
+    if len(candidates) != 1:
+        raise ValueError(f"no unique tag and QPC association: {candidates}")
+    first = last = candidates[0]
+    for mark, meta in zip(marks, metadata):
+        last += int(last % 256 != mark[0])
+        group = events.get(last, [])
+        qpcs = [int(r["qpc"]) for kind, r in group if kind != "evaluate" and int(r.get("index", 0)) == mark[1]]
+        freq = [int(r["frequency"]) for kind, r in group if kind == "real"]
+        if (last % 256 != mark[0] or len(qpcs) != 1 or len(freq) != 1 or
+                abs(qpcs[0] / freq[0] - meta["time_mono_ns"] / 1e9) >= 0.5):
+            raise ValueError(f"present {meta['present']}: no matching DXGI time sample")
+    return verify_trace(lines, events, first, last, mult, (metadata[0]["width"], metadata[0]["height"]))
+
+
+def verify_trace(lines, events, first, last, mult, extent):
+    stats = mfg_trace.check(events, first, last, mult)
+    cameras = pair_trace.check(lines, first=first, last=last, minimum=last - first + 1, gpu=True)
+    if not cameras["ok"]:
+        raise ValueError(f"camera history or GPU mismatch: {cameras['errors']}")
+    target = f"DLSS evaluated depth={extent[0]}x{extent[1]} mode=6 "
+    requested = native = False
+    for line in lines:
+        if "DLSS evaluated depth=" in line:
+            native = target in line
+        if " enabled=" in line and " method=" in line and " dlaa=" in line:
+            fields = dict(re.findall(r"(\w+)=([^\s]+)", line))
+            requested = (fields["dlaa"] == "1" or fields["scale"] == "6") and int(fields["mfg"]) == mult
+        if "MFG real pair=" in line:
+            pair = int(line.split("MFG real pair=")[1].split()[0])
+            if first <= pair <= last and not (native and requested):
+                raise ValueError(f"pair {pair}: missing native DLAA or generation configuration")
+    return {"first": first, "last": last, "camera_checks": cameras["counts"], "present": stats}
+
+
 def read_burst(folder):
     indices = [p for p in folder.glob("burst-*.json") if p.stem.count("-") == 1]
     if len(indices) != 1:
@@ -170,15 +223,21 @@ def main():
     p.add_argument("folder", type=Path)
     p.add_argument("--multiplier", type=int, required=True, choices=range(1, 7))
     p.add_argument("--swap", action="store_true")
+    p.add_argument("--dlaa-log", type=Path, help="correlate to the same Wine run's DLAA + MFG trace")
     p.add_argument("--untagged", action="store_true", help="inspect untagged 1x baseline only")
     p.add_argument("--radius", type=int, default=48, help="horizontal search in packed-eye pixels")
     args = p.parse_args()
     if args.untagged and args.multiplier != 1:
         p.error("generated frames need final presenter markers")
+    if args.dlaa_log and args.multiplier == 1:
+        p.error("--dlaa-log requires generated frames")
     pairs, metadata, ring, summary = read_burst(args.folder)
     marks = ([(i, 0) for i in range(len(pairs))] if args.untagged
              else [decode(pair, args.swap) for pair in pairs])
     result = verify_images(pairs, marks, args.multiplier, args.radius)
+    if args.dlaa_log and not result["errors"]:
+        result["trace"] = link_trace(args.dlaa_log.read_text(errors="replace").splitlines(),
+                                     marks, metadata, args.multiplier)
     first = metadata[0]["time_mono_ns"]
     times = [t for _, t, _, _ in ring if first - 2_000_000_000 <= t < first]
     if len(times) > 2:
@@ -194,5 +253,5 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (ValueError, OSError, struct.error) as exc:
+    except (ValueError, OSError, KeyError, ZeroDivisionError, struct.error) as exc:
         sys.exit(f"Invalid evidence: {exc}")

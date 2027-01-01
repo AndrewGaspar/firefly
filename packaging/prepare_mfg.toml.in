@@ -1,7 +1,7 @@
 [option."dlss.prepare_mfg"]
 type = "bool"
 label = "Prepare DLSS frame generation"
-help = "Use fixed-quality DLSS or DLAA with VSync, HDR and in-game generation off. Restart and choose a multiplier for mono or independent cameras."
+help = "Use fixed DLSS or DLAA with HDR and in-game generation off. Set Vertical sync to Off in Quiver or the game, restart and choose a multiplier."
 default = false
 experimental = true
 apply = "restart"

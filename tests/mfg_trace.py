@@ -38,7 +38,7 @@ def pacing(delta_ms):
 def check(events, first, last, mult):
     if first >= last:
         raise ValueError("two or more consecutive real pairs required")
-    handles, times, real = {}, [], []
+    handles, times, real, started = {}, [], [], []
     freq = None
     count = mult - 1
     for pair in range(first, last + 1):
@@ -59,15 +59,61 @@ def check(events, first, last, mult):
                 if int(row["result"], 0):
                     raise ValueError(f"pair {pair}: failed {name} Present")
                 times.append(int(row["qpc"]))
+                if "start" in row:
+                    started.append(int(row["start"]))
                 if name == "real":
                     real.append(times[-1])
                     frequency = int(row["frequency"])
                     if frequency <= 0 or (freq is not None and freq != frequency):
                         raise ValueError("invalid QPC frequency")
                     freq = frequency
-    return {"pairs": len(real), "generated": count * len(real), "multiplier": mult,
-            "base": pacing(np.diff(real) * (1000 / freq)),
-            "output": pacing(np.diff(times) * (1000 / freq))}
+    elapsed = np.diff(times) * (1000 / freq)
+    # A single average can hide ~20 ms between groups followed by several
+    # immediate flips. Compare from previous real through each generated
+    # slot to the final real. The first group lacks a previous timestamp.
+    slots = elapsed[mult - 1:].reshape(-1, mult)
+    result = {"pairs": len(real), "generated": count * len(real), "multiplier": mult,
+              "base": pacing(np.diff(real) * (1000 / freq)), "output": pacing(elapsed),
+              "slot_median_ms": np.median(slots, axis=0).round(3).tolist()}
+    if started:
+        if len(started) != len(times) or np.any(np.array(started) > times):
+            raise ValueError("invalid Present entry timestamps")
+        result["entry"] = pacing(np.diff(started) * (1000 / freq))
+        blocked = (np.array(times) - started) * (1000 / freq)
+        result["blocked_p50_p95_ms"] = np.percentile(blocked, [50, 95]).round(3).tolist()
+    return result
+
+
+def simulation(lines, events, first, last):
+    """Compare held-eye clock deltas with elapsed Present time in steady play."""
+    clocks = defaultdict(dict)
+    for line in lines:
+        if "pair-clock " not in line:
+            continue
+        row = dict(re.findall(r"(\w+)=([^\s]+)", line))
+        pair, eye = int(row["pair"]), int(row["eye"])
+        if first <= pair <= last:
+            if eye not in (0, 1) or eye in clocks[pair] or int(row["valid"]) != 1:
+                raise ValueError(f"pair {pair}: duplicate or invalid eye clock")
+            clocks[pair][eye] = row
+    game, reference = [], []
+    for pair in range(first, last + 1):
+        if len(clocks[pair]) != 2:
+            raise ValueError(f"pair {pair}: both clocks required")
+        left, right = clocks[pair][0], clocks[pair][1]
+        if (left["time"] != right["time"] or left["other"] != right["other"]
+                or float(right["dt"]) or float(right["otherdt"])):
+            raise ValueError(f"pair {pair}: right eye advanced the clock")
+        if pair != first:
+            game.append(float(left["dt"]) * 1000)
+            reference.append(float(left["otherdt"]) * 1000)
+    start, end = events[first][-1][1], events[last][-1][1]
+    elapsed = (int(end["qpc"]) - int(start["qpc"])) * (1000 / int(start["frequency"]))
+    # Pauses and time scaling may legitimately affect the game delta. Use
+    # the unscaled reference to distinguish them from a timing regression.
+    return {"wall_ms": round(elapsed, 2), "game_ms": round(sum(game), 2),
+            "reference_ms": round(sum(reference), 2),
+            "game_p05_p50_p95_ms": np.percentile(game, [5, 50, 95]).round(3).tolist()}
 
 
 def main():
@@ -76,10 +122,15 @@ def main():
     parser.add_argument("--first", required=True, type=int)
     parser.add_argument("--last", required=True, type=int)
     parser.add_argument("--multiplier", required=True, type=int, choices=range(2, 7))
+    parser.add_argument("--simulation", action="store_true", help="also verify the held simulation clock")
     args = parser.parse_args()
     with open(args.log, errors="replace") as fh:
         events = parse(fh)
-    print(json.dumps(check(events, args.first, args.last, args.multiplier), indent=2))
+    result = check(events, args.first, args.last, args.multiplier)
+    if args.simulation:
+        with open(args.log, errors="replace") as fh:
+            result["simulation"] = simulation(fh, events, args.first, args.last)
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":
