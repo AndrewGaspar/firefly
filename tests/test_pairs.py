@@ -25,6 +25,8 @@ def trace(zero=False):
             yield f"pair-render {tag} reset={reset}"
             yield f"SL eye {tag} position={step},0,0 proj={-step},0 jitter=0.1,-0.2 reset={reset}"
             yield f"DLSS history {tag} reset={reset} handle={16 + eye:x} twin=1 result=0x1"
+            yield (f"GPU eye serial={n} frame={n} expected={eye} seen=1 "
+                   f"evaluated={n} eye={eye} sign={-step} matched=1")
             action = "pair" if eye else ("flat" if reset else "repeat")
             l = n - 2 + eye
             r = l + 1 if l else 0
@@ -35,7 +37,7 @@ def trace(zero=False):
 class Trace(unittest.TestCase):
     def test_complete(self):
         for zero in (False, True):
-            report = pair_trace.check(trace(zero), zero=zero)
+            report = pair_trace.check(trace(zero), zero=zero, gpu=True)
             self.assertTrue(report["ok"], report)
         self.assertFalse(pair_trace.check(trace(True))["ok"])
         self.assertFalse(pair_trace.check([])["ok"])
@@ -50,12 +52,15 @@ class Trace(unittest.TestCase):
                          ("origin=1", "origin=0"),
                          ("position=1", "position=-1"),
                          ("proj=-1", "proj=1"),
+                         ("sign=-1", "sign=1"),
+                         ("evaluated=5", "evaluated=6"),
+                         ("GPU eye serial=6", "unused serial=6"),
                          ("p20=-1", "p20=0"),
                          ("action=repeat left=6", "action=repeat left=4"),
                          ("serial=5 ", "serial=6 "),
                          ("pair-render frame=5", "unused frame=5")):
             with self.subTest(old=old):
-                report = pair_trace.check(line.replace(old, new) for line in trace())
+                report = pair_trace.check((line.replace(old, new) for line in trace()), gpu=True)
                 self.assertFalse(report["ok"], report)
 
 

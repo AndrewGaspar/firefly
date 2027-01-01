@@ -9,7 +9,7 @@ import re
 import sys
 
 
-EVENT = re.compile(r"(pair-clock|pair-camera|pair-render|SL eye|DLSS history|stereo: camera) (.*)")
+EVENT = re.compile(r"(pair-clock|pair-camera|pair-render|SL eye|GPU eye|DLSS history|stereo: camera) (.*)")
 PRESENT = "stereo: camera"
 
 
@@ -39,7 +39,7 @@ def vec(row, field):
     return values
 
 
-def check(lines, first=None, last=None, minimum=10, zero=False, dlss=True):
+def check(lines, first=None, last=None, minimum=10, zero=False, dlss=True, gpu=False):
     frames, presents = parse(lines)
     errors = Counter()
     examples = {}
@@ -66,6 +66,7 @@ def check(lines, first=None, last=None, minimum=10, zero=False, dlss=True):
 
     previous = None
     times = []
+    ids = []
     for i, right in enumerate(presents):
         if right.get("action") != "pair":
             continue
@@ -73,6 +74,7 @@ def check(lines, first=None, last=None, minimum=10, zero=False, dlss=True):
         if (first is not None and current < first) or (last is not None and current > last):
             continue
         stats["pairs"] += 1
+        ids.append(current)
         try:
             if i == 0:
                 raise ValueError("left present missing")
@@ -105,6 +107,18 @@ def check(lines, first=None, last=None, minimum=10, zero=False, dlss=True):
                 render = event("pair-render", number, eye)
                 require(int(camera["reset"]) == int(render["reset"]) == reset, "inconsistent reset")
                 require(clock["valid"] == "1", "invalid game clock")
+                if gpu:
+                    marker = frames[number]["GPU eye"]
+                    require(len(marker) == 1, "GPU eye record count")
+                    if marker:
+                        record = marker[0]
+                        require(record["serial"] == (left, right)[eye]["serial"] and
+                                int(record["expected"]) == int(record["eye"]) == eye and
+                                record["seen"] == record["matched"] == "1" and
+                                int(record["evaluated"]) == (number & 0xffffffff), "wrong GPU eye")
+                        shift = float(camera["shift"])
+                        require(int(record["sign"]) == (shift > 0) - (shift < 0), "wrong GPU projection")
+                        stats["gpu_markers"] += 1
                 if reset or previous:
                     prior = 0 if reset else previous[("l", "r")[eye]]
                     require(int(camera["prior"]) == prior, "wrong previous camera")
@@ -173,13 +187,18 @@ def check(lines, first=None, last=None, minimum=10, zero=False, dlss=True):
             previous = None
 
     current = None
+    if first is not None:
+        require(ids and ids[0] == first, "missing first pair")
+    if last is not None:
+        require(ids and ids[-1] == last, "missing last pair")
     require(stats["complete"] >= minimum, "insufficient complete pairs")
     require(len(set(times)) > 1, "scene clock never advanced")
     require(stats["history_links"] >= 1, "no same-eye camera history retained")
     if dlss and stats["history_links"]:
         require(stats["dlss_resets_inside_sequence"] < 2 * stats["history_links"], "no DLSS history retained")
     return {"ok": not errors, "baseline": "zero" if zero else "stereo", "dlss_checked": dlss,
-            "counts": dict(stats), "max": dict(maxima), "errors": dict(errors), "first_pair": examples}
+            "gpu_checked": gpu, "counts": dict(stats), "max": dict(maxima),
+            "errors": dict(errors), "first_pair": examples}
 
 
 def main():
@@ -190,9 +209,10 @@ def main():
     app.add_argument("--minimum", type=int, default=10)
     app.add_argument("--zero", action="store_true", help="Expect paired cameras with a forced zero baseline")
     app.add_argument("--no-dlss", action="store_true", help="Skip DLSS history checks for native AA")
+    app.add_argument("--gpu", action="store_true", help="Require matching readback markers for every eye")
     args = app.parse_args()
     with open(args.log, errors="replace") as log:
-        result = check(log, args.first, args.last, args.minimum, args.zero, not args.no_dlss)
+        result = check(log, args.first, args.last, args.minimum, args.zero, not args.no_dlss, args.gpu)
     print(json.dumps(result, indent=2))
     return 0 if result["ok"] else 1
 

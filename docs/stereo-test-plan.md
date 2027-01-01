@@ -19,12 +19,14 @@ Pass `env.QUIVER_PAIR_TRACE=1` at Lab launch. Record a moving gameplay interval 
 ## Time and history
 
 ```sh
-python3 tests/pair_trace.py game.log --first 120 --last 239 --minimum 120
+python3 tests/pair_trace.py game.log --first 120 --last 239 --minimum 120 --gpu
 ```
 
 Choose a contiguous interval of gameplay. A pass requires adjacent engine frames, opposite eyes from the same camera center, matching game clocks, a held second update and no extra simulation step. The previous camera must come from the same eye two engine frames earlier, or reset explicitly. DLSS evaluations must succeed with distinct, stable per-eye handles. An incomplete pair may repeat the previous complete view. After a reset the previous view cannot be reused.
 
-The position and projection reaching Streamline must match the assigned eye. A later worker can otherwise replace a correct initial pose before evaluation. Both eyes must receive the same jitter. Use `--no-dlss` for native AA. This omits Streamline and DLSS checks and leaves native temporal resource isolation unverified. Missing records fail the test. Confirm that the hook actually instruments that game and mode before interpreting an error. Check the reported vertical jitter and inspect fast moving edges for temporal trails. Logs alone cannot establish what reached the screen.
+The position and projection reaching Streamline must match the assigned eye. A later worker can otherwise replace a correct initial pose before evaluation. Both eyes must receive the same jitter. With `--gpu`, a marker read back after GPU execution must match each presented serial, frame, eye and projection sign. End the test interval at least four presents before the log ends to let the GPU readback finish.
+
+For native AA replace `--gpu` with `--no-dlss`. This omits Streamline and DLSS checks and leaves native temporal resource isolation unverified. Missing records fail the test. Confirm that the hook actually instruments that game and mode before interpreting an error. Check the reported vertical jitter and inspect fast moving edges for temporal trails. Logs alone cannot establish what reached the screen.
 
 ## Spatial disparity and occlusion
 
@@ -51,4 +53,4 @@ python3 tests/pair_views.py --zero move-01.png move-02.png move-03.png move-04.p
 
 Use consecutive completed pairs during a pan, in time order. At zero baseline the 95th percentile absolute disparity must be at most one packed pixel. At least three transitions must change by 0.5 luminance levels or more on average out of 255. The 90th percentile mean absolute eye difference divided by the same-eye change between frames must be at most 0.5. Inspect clips with substantial subject motion and camera motion separately. A still picture is inconclusive.
 
-For consecutive raw back buffers, enable `env.QUIVER_PAIR_BURST=1`, touch `pair.capture` in the lab run directory and compare the files with `python3 research/pairs/check.py moving.log pair-*.raw`. Check repeat events against the prior complete frame. Use the trace's `action=pair` serials for the motion test, collecting additional bursts if needed. A flat fallback or a stale eye is a failure in the gameplay interval. A zero-baseline image alone cannot distinguish independent identical views from a duplicated screen, so include the nonzero run and trace checks in the result.
+For consecutive raw back buffers, configure a separate lab build with `-DCMAKE_CXX_FLAGS=-DQUIVER_PAIR_BURST`. Set `env.QUIVER_PAIR_BURST=1` at launch, touch `pair.capture` in the lab run directory and compare the files with `python3 research/pairs/check.py moving.log pair-*.raw`. Convert captures to PNG with `python3 research/pairs/unpack.py pair-*.raw`. Check repeat events against the prior complete frame. Use the trace's `action=pair` serials for the motion test. A flat fallback or a stale eye is a failure in the gameplay interval. A zero-baseline image alone cannot distinguish independent identical views from a duplicated screen, so include the nonzero run and trace checks in the result.
