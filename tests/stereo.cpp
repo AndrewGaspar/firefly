@@ -13,6 +13,7 @@ using std::max;
 using std::min;
 
 int renderWidth;
+float halfCrossed = 0.015f;
 float depthScale, depthBias, convergence = 3.0f, halfSeparation = 0.01f;
 std::vector<float> row;
 
@@ -44,7 +45,11 @@ int main() {
             plane(0, -halfSeparation);
             plane(1.f / convergence, 0.f);
             plane(2.f / convergence, 0.006f);
-            plane(10, 0.015f * 0.29f / (0.015f + 0.29f));
+            for (float limit : {0.0025f, 0.01f, 0.025f}) {
+                halfCrossed = limit;
+                plane(10, limit * 0.29f / (limit + 0.29f));
+            }
+            halfCrossed = 0.015f;
         }
 
         // A foreground strip spans [400,600). Its left-eye projection

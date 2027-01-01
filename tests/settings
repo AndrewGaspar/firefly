@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""After scripts/build, test both mods' settings with MinGW and an isolated Wine prefix."""
+import os
+from itertools import product
+from pathlib import Path
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+with tempfile.TemporaryDirectory(prefix="firefly-test-") as tmp:
+    env = dict(os.environ, WINEPREFIX=f"{tmp}/wine", WINEDEBUG="-all", WINEDLLOVERRIDES="mscoree,mshtml=")
+    env.pop("QUIVER_LAB_RUN_DIR", None)
+    for mod, latest in product(["firefly", "jackson"], [False, True]):
+        subprocess.run([
+            "x86_64-w64-mingw32-g++", "-std=c++20", "-static", "-Isrc", "-Ithird_party",
+            f'-DMOD_ID="{mod}"', f'-DMOD_NAME="{mod.title()}"', '-DMOD_VERSION="test"',
+            "-DLATEST_DLSS=1" if latest else "-ULATEST_DLSS",
+            "src/settings.cpp", "tests/settings.cpp", "-o", f"{tmp}/{mod}.exe",
+        ], cwd=root, check=True)
+        ini = f"{mod}.ini"
+        Path(tmp, ini).write_bytes((root / "build" / mod / ini).read_bytes())
+        subprocess.run(["wine", f"{mod}.exe"], env=env, cwd=tmp, timeout=45, check=True)
+    subprocess.run(["wineserver", "-w"], env=env, check=True, timeout=30)

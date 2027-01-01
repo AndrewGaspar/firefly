@@ -1,11 +1,11 @@
 // Shared by the pixel shader and the native geometry regression tests.
-// Limit crossed disparity to 3% of the image width. Compress close-ups
+// Limit crossed disparity to the selected comfort range. Compress close-ups
 // smoothly so the actor's face keeps some shape even very near the camera.
 float offset(int x, int y, float farOffset) {
     float raw = sampleDepth(x, y);
     float parallax = max(0.0f, (raw * depthScale + depthBias) * convergence) - 1;
     float shift = parallax * farOffset;
-    float limit = renderWidth * 0.015f;
+    float limit = renderWidth * halfCrossed;
     return shift <= 0 ? shift : limit * shift / (limit + shift);
 }
 
@@ -17,7 +17,7 @@ float reproject(float u, int y, int eye) {
     float target = u * renderWidth - 0.5f;
     float farOffset = abs(halfSeparation) * renderWidth;
     // Include a guard texel for rounding at exact integer disparities.
-    int start = int(floor(target * eye - 0.015f * renderWidth)) - 1;
+    int start = int(floor(target * eye - halfCrossed * renderWidth)) - 1;
     int end = int(ceil(target * eye + farOffset)) + 1;
     float prev = offset(start * eye, y, farOffset);
     float fallback = target;
@@ -39,9 +39,12 @@ float reproject(float u, int y, int eye) {
             if (!inHole) {
                 inHole = true;
                 int edge = (i - 1) * eye;
-                int mirror = edge - eye * min(8, int(-left));
-                float candidate = offset(mirror, y, farOffset);
-                fallback = abs(candidate - prev) < 1.0f ? mirror : edge;
+                // Sample farther inside the background as the gap grows.
+                // Keep a subpixel coordinate so a moving silhouette doesn't
+                // cause the fill to jump by a whole render texel at a time.
+                float margin = min(8.0f, 0.5f + 0.5f * -left);
+                float candidate = offset(edge - eye * int(ceil(margin)), y, farOffset);
+                fallback = abs(candidate - prev) < 1.0f ? edge - eye * margin : edge;
             }
         }
         prev = current;

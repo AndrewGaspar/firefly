@@ -2,6 +2,7 @@
 enabled=0
 separation=0.02
 convergence=3
+max_crossed=0.02
 swap_eyes=0
 
 [dlss]

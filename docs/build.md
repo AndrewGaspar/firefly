@@ -28,16 +28,16 @@ These outputs live in `build-latest/` with the same layout. Both include NVIDIA'
 
 ## Quiver
 
-Run the following on a machine with Quiver and the corresponding games installed. The first two commands lint the settings against the generated INI files. The last two add the mods to your Quiver library. Choose the new mod in the appropriate game profile.
+Quiver can lint the generated settings against the INI files on a machine where the games are installed.
 
 ```sh
 quiver mods steam:1888930 options lint build/firefly/package
 quiver mods steam:2531310 options lint build/jackson/package
-quiver mods steam:1888930 install build/firefly/package
-quiver mods steam:2531310 install build/jackson/package
 ```
 
-To test the optional runtimes, substitute `build-latest` for `build`. In the lab, use the flat overlay with a native-first DXGI override on your own running instance. For example, with a Part I instance named `firefly`:
+See [Install a stereo profile](install.md) for installation, activation and returning to Vanilla.
+
+In the lab, use the flat overlay with a native-first DXGI override on your own running instance. The following commands assume a Part I instance named `firefly`.
 
 ```sh
 quiver lab edit firefly dll.dxgi=n,b

@@ -1,6 +1,7 @@
 #include "stereo.h"
 
 #include "log.h"
+#include "settings.h"
 #include "stereo_ps.h"
 #include "stereo_vs.h"
 #include <algorithm>
@@ -107,9 +108,9 @@ void view(ID3D12Device* device, ID3D12Resource* tex, DXGI_FORMAT format,
 struct Projection {
     float invWidth, invHeight;
     UINT width, height;
-    float scale, bias, convergence, halfSeparation;
+    float scale, bias, convergence, halfSeparation, halfCrossed;
 };
-static_assert(sizeof(Projection) == 8 * sizeof(UINT));
+static_assert(sizeof(Projection) == 9 * sizeof(UINT));
 
 struct Frame {
     ComPtr<ID3D12CommandAllocator> allocator;
@@ -184,7 +185,7 @@ struct Renderer {
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[0].DescriptorTable = {1, &range};
         params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        params[1].Constants = {0, 0, 8};
+        params[1].Constants = {0, 0, 9};
         params[0].ShaderVisibility = params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         D3D12_STATIC_SAMPLER_DESC sampler{};
         sampler.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
@@ -257,6 +258,7 @@ struct Renderer {
         constants.invHeight = 1.f / h;
         constants.convergence = convergence;
         constants.halfSeparation = f.fresh ? (swapEyes ? -0.5f : 0.5f) * separation : 0.f;
+        constants.halfCrossed = 0.5f * settings::get().maxCrossed;
         auto list = f.list.Get();
         transition(list, back.Get(), display, source);
         copy(list, f.colour.Get(), back.Get());
@@ -273,7 +275,7 @@ struct Renderer {
         ID3D12DescriptorHeap* heaps[]{f.views.Get()};
         list->SetDescriptorHeaps(1, heaps);
         list->SetGraphicsRootDescriptorTable(0, f.views->GetGPUDescriptorHandleForHeapStart());
-        list->SetGraphicsRoot32BitConstants(1, 8, &constants, 0);
+        list->SetGraphicsRoot32BitConstants(1, 9, &constants, 0);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         list->DrawInstanced(3, 1, 0, 0);
 
@@ -327,7 +329,7 @@ void capture(ID3D12GraphicsCommandList* list, ID3D12Resource* depth,
     float nearInv = nearZ > 0 && std::isfinite(nearZ) ? 1.f / nearZ : 10.f;
     float farInv = farZ > nearZ ? 1.f / farZ : 0;
     f.projection = {0, 0, width, height, inverted ? nearInv - farInv : farInv - nearInv,
-                    inverted ? farInv : nearInv, 0, 0};
+                    inverted ? farInv : nearInv, 0, 0, 0};
     f.srv = fmt.srv;
     if ((state & source) == 0) transition(list, depth, state, source);
     copy(list, f.depth.Get(), depth);

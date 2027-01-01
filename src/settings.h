@@ -5,10 +5,14 @@ struct Settings {
     bool enabled = false;
     float separation = 0.02f;
     float convergence = 3.0f;
+    float maxCrossed = 0.02f;
     bool swapEyes = false;
     bool dlaa = false;
     int model = 0;
     int mfg = 0;
+    float filmGrain = -1.0f;
+    float chromaticAberration = -1.0f;
+    float lensDirt = -1.0f;
 };
 
 // init once at mod startup. poll before rendering, report the submitted

@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "dlss.h"
 #include "log.h"
 
 #include <windows.h>
@@ -53,11 +54,16 @@ namespace settings {
 namespace {
 using std::string_view;
 constexpr bool jackson = string_view(MOD_ID) == "jackson";
+#ifdef LATEST_DLSS
+constexpr bool latest = true;
+#else
+constexpr bool latest = false;
+#endif
 constexpr const char* options[] = {
-    "stereo.enabled", "stereo.separation", "stereo.convergence", "stereo.swap_eyes",
+    "stereo.enabled", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.swap_eyes",
+    "graphics.film_grain", "graphics.chromatic_aberration", "graphics.lens_dirt",
     "dlss.dlaa", "dlss.model", "dlss.mfg"
 };
-constexpr size_t count = std::size(options) - !jackson;
 bool live(string_view id) {
     return id.starts_with("stereo.") || (jackson && (id == "dlss.model" || id == "dlss.mfg"));
 }
@@ -70,8 +76,8 @@ void publish(const Settings& s, const char* source) {
     AcquireSRWLockExclusive(&valueLock);
     active = s;
     ReleaseSRWLockExclusive(&valueLock);
-    modLog("%s: enabled=%d separation=%.4f convergence=%.2f swap_eyes=%d dlaa=%d model=%d mfg=%d",
-           source, s.enabled, s.separation, s.convergence, s.swapEyes, s.dlaa, s.model, s.mfg);
+    modLog("%s: enabled=%d separation=%.4f convergence=%.2f max_crossed=%.4f swap_eyes=%d dlaa=%d model=%d mfg=%d",
+           source, s.enabled, s.separation, s.convergence, s.maxCrossed, s.swapEyes, s.dlaa, s.model, s.mfg);
 }
 
 bool toggle(string_view value, bool& dest) {
@@ -91,26 +97,46 @@ bool number(string_view value, T lo, T hi, T& dest) {
     return true;
 }
 
+bool effect(string_view value, float& dest) {
+    float v;
+    if (!number(value, -1.f, 1.f, v) || (v < 0.f && v != -1.f)) return false;
+    dest = v;
+    return true;
+}
+
 bool set(Settings& s, string_view id, string_view value) {
     if (value.empty()) return false;
     if (id == "stereo.enabled") return toggle(value, s.enabled);
     if (id == "stereo.separation") return number(value, 0.f, 0.08f, s.separation);
     if (id == "stereo.convergence") return number(value, 0.1f, 50.f, s.convergence);
+    if (id == "stereo.max_crossed") return number(value, 0.005f, 0.05f, s.maxCrossed);
     if (id == "stereo.swap_eyes") return toggle(value, s.swapEyes);
+    if (id == "graphics.film_grain") return effect(value, s.filmGrain);
+    if (id == "graphics.chromatic_aberration") return effect(value, s.chromaticAberration);
+    if (id == "graphics.lens_dirt") return effect(value, s.lensDirt);
     if (id == "dlss.dlaa") return toggle(value, s.dlaa);
     if (id == "dlss.model") {
         if (value == "0") { s.model = 0; return true; }
-        return number(value, 10, 13, s.model);
+        return (latest || jackson) && number(value, 10, latest ? 13 : 11, s.model);
     }
-    return jackson && id == "dlss.mfg" && number(value, 0, 6, s.mfg);
+    // The Firefly prototype is INI-only pending validation in the lab.
+    return id == "dlss.mfg" && number(value, 0, latest ? 6 : jackson ? 4 : 0, s.mfg);
 }
 
 int onValues(void*, const quiver_value* data, int n) {
     Settings next = get();
     for (int i = 0; i < n; ++i) {
         const auto& v = data[i];
-        if (!live(v.id) || !v.text || !set(next, v.id, v.text))
-            quiver_reject(sdk, v.id, "Unsupported value or option requires a restart");
+        Settings candidate = next;
+        if (!live(v.id) || !v.text || !set(candidate, v.id, v.text))
+            quiver_reject(sdk, v.id, "This build cannot apply that value during play.");
+        else if (string_view(v.id) == "dlss.mfg" && candidate.mfg > 1 && !dlss::gameFrameGenerationEnabled())
+            quiver_reject(sdk, v.id, "Enable DLSS Frame Generation in the game first.");
+        else if (string_view(v.id) == "dlss.mfg" && candidate.mfg > 1 &&
+                 static_cast<unsigned>(candidate.mfg) > dlss::maxFrameMultiplier())
+            quiver_reject(sdk, v.id, "The active DLSS runtime has not reported support for this multiplier.");
+        else
+            next = candidate;
     }
     publish(next, "Quiver settings");
     return 0;
@@ -138,8 +164,7 @@ bool parseIni(string_view text, Settings& result) {
         auto eq = line.find('=');
         if (eq == string_view::npos) return false;
         auto key = trim(line.substr(0, eq));
-        for (size_t i = 0; i < count; ++i) {
-            string_view id = options[i];
+        for (string_view id : options) {
             auto dot = id.find('.');
             if (section != id.substr(0, dot) || key != id.substr(dot + 1)) continue;
             if (!set(result, id, trim(line.substr(eq + 1)))) return false;
@@ -180,9 +205,13 @@ void readIni(bool startup) {
         if (parsed.enabled != previous.enabled) next.enabled = parsed.enabled;
         if (parsed.separation != previous.separation) next.separation = parsed.separation;
         if (parsed.convergence != previous.convergence) next.convergence = parsed.convergence;
+        if (parsed.maxCrossed != previous.maxCrossed) next.maxCrossed = parsed.maxCrossed;
         if (parsed.swapEyes != previous.swapEyes) next.swapEyes = parsed.swapEyes;
+        if (parsed.filmGrain != previous.filmGrain) next.filmGrain = parsed.filmGrain;
+        if (parsed.chromaticAberration != previous.chromaticAberration) next.chromaticAberration = parsed.chromaticAberration;
+        if (parsed.lensDirt != previous.lensDirt) next.lensDirt = parsed.lensDirt;
         if (jackson && parsed.model != previous.model) next.model = parsed.model;
-        if (jackson && parsed.mfg != previous.mfg) next.mfg = parsed.mfg;
+        if (parsed.mfg != previous.mfg) next.mfg = parsed.mfg;
     }
     previous = parsed;
     publish(next, startup ? "settings loaded" : "settings reloaded");
@@ -195,8 +224,8 @@ void init() {
         readIni(true);
         sdk = quiver_open(MOD_ID, nullptr, QUIVER_POLL | QUIVER_NO_SNAPSHOT);
         quiver_on_values_cb(sdk, onValues, nullptr);
-        for (size_t i = 0; i < count; ++i)
-            if (live(options[i])) quiver_handle_option(sdk, options[i]);
+        for (const char* id : options)
+            if (live(id)) quiver_handle_option(sdk, id);
         modLog(MOD_NAME " " MOD_VERSION " initialized");
     });
 }

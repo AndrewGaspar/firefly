@@ -11,6 +11,7 @@ cbuffer Projection : register(b0) {
     float depthBias;
     float convergence;
     float halfSeparation; // signed for eye swap, zero without fresh depth
+    float halfCrossed; // per-eye near limit in fractions of eye width
 };
 
 float4 vs(uint id : SV_VertexID) : SV_Position {

@@ -31,7 +31,7 @@ For each output pixel the shader searches for the nearest visible source
 point that projects there. The signed shift for one eye, in fractions of
 image width, starts at `0.5 × separation × (convergence / z − 1)`. The
 opposite eye uses the reverse sign. Near objects use a smooth compression
-that limits the total crossed disparity to 3%. The shader interpolates
+that limits the total crossed disparity to the user setting (2% by default). The shader interpolates
 across continuous surfaces. It looks for background pixels to fill gaps
 where one eye sees past the edge of an object.
 

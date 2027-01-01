@@ -1,0 +1,110 @@
+// Exercise the Windows SDK against a local, in-process Quiver protocol peer.
+#include "settings.h"
+#include "dlss.h"
+
+#include <windows.h>
+#include <cassert>
+#include <cstdio>
+#include <string>
+
+namespace dlss {
+bool fgEnabled;
+unsigned limit;
+unsigned maxFrameMultiplier() { return limit; }
+bool gameFrameGenerationEnabled() { return fgEnabled; }
+}
+
+namespace {
+HANDLE pipeHandle;
+
+void send(const std::string& json) {
+    DWORD len = json.size(), n;
+    assert(WriteFile(pipeHandle, &len, sizeof len, &n, nullptr) && n == sizeof len);
+    assert(WriteFile(pipeHandle, json.data(), len, &n, nullptr) && n == len);
+}
+
+std::string receive() {
+    DWORD len, n;
+    ULONGLONG start = GetTickCount64();
+    do {
+        assert(GetTickCount64() - start < 3000);
+        Sleep(5);
+        settings::poll();
+        assert(PeekNamedPipe(pipeHandle, nullptr, 0, nullptr, &n, nullptr));
+    } while (n < sizeof len);
+    assert(ReadFile(pipeHandle, &len, sizeof len, &n, nullptr) && n == sizeof len);
+    assert(len > 0 && len < 65536);
+    std::string json(len, '\0');
+    assert(ReadFile(pipeHandle, json.data(), len, &n, nullptr) && n == len);
+    return json;
+}
+
+void rewrite(const char* text) {
+    FILE* f = std::fopen(MOD_ID ".ini", "wb");
+    assert(f && std::fputs(text, f) >= 0 && !std::fclose(f));
+    Sleep(300);
+    settings::poll();
+}
+}
+
+int main() {
+#ifdef LATEST_DLSS
+    const bool latest = true;
+#else
+    const bool latest = false;
+#endif
+    const bool jackson = std::string(MOD_ID) == "jackson";
+    const char* pipeName = R"(\\.\pipe\firefly-sdk-test)";
+    pipeHandle = CreateNamedPipeA(pipeName, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE, 1, 65536, 65536, 0, nullptr);
+    assert(pipeHandle != INVALID_HANDLE_VALUE);
+    assert(SetEnvironmentVariableA("QUIVER_MODS_PIPE", pipeName));
+
+    settings::init();
+    settings::init();
+    auto initial = settings::get();
+    assert(!initial.enabled && !initial.swapEyes && !initial.dlaa && !initial.mfg && !initial.model);
+    assert(initial.separation == 0.02f && initial.convergence == 3.f);
+    assert(ConnectNamedPipe(pipeHandle, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED);
+    assert(receive().find("\"mod\":\"" MOD_ID "\"") != std::string::npos);
+    send(R"({"t":"welcome","proto":3,"caps":["options"],"values":{}})");
+    auto ids = receive();
+    assert(ids.find("stereo.enabled") != std::string::npos);
+    assert(ids.find("dlss.dlaa") == std::string::npos);
+    assert((ids.find("dlss.model") != std::string::npos) == jackson);
+    assert((ids.find("dlss.mfg") != std::string::npos) == jackson);
+
+    send(R"({"t":"set","seq":1,"values":{"stereo.enabled":{"text":"1"},"stereo.swap_eyes":{"text":"1"},"stereo.convergence":{"text":"NaN"}}})");
+    auto ack = receive();
+    assert(ack.find("\"rejected\":{\"stereo.convergence\"") != std::string::npos);
+    assert(settings::get().enabled && settings::get().swapEyes && settings::get().convergence == 3.f);
+    settings::report(true);
+    auto layout = receive();
+    assert(layout.find("hsbs") != std::string::npos && layout.find("\"right_first\":true") != std::string::npos);
+    settings::report(false);
+    assert(receive().find("mono") != std::string::npos);
+
+    if (jackson) {
+        send(R"({"t":"set","seq":2,"values":{"dlss.mfg":{"text":"4"},"dlss.model":{"text":"13"}}})");
+        auto rejected = receive();
+        assert(rejected.find("dlss.mfg") != std::string::npos && settings::get().mfg == 0);
+        assert(settings::get().model == (latest ? 13 : 0));
+        dlss::fgEnabled = true;
+        dlss::limit = 3;
+        send(R"({"t":"set","seq":3,"values":{"dlss.mfg":{"text":"4"}}})");
+        assert(receive().find("rejected") != std::string::npos && settings::get().mfg == 0);
+        send(R"({"t":"set","seq":4,"values":{"dlss.mfg":{"text":"3"}}})");
+        assert(receive().find("rejected") == std::string::npos && settings::get().mfg == 3);
+    }
+
+    // Preserve the session-only stereo override on an unrelated file edit.
+    rewrite("[stereo]\r\nenabled = 0\r\nseparation=0.04 ; larger\r\n[dlss]\r\ndlaa=1\r\n");
+    auto s = settings::get();
+    assert(s.enabled && s.swapEyes && s.separation == 0.04f && !s.dlaa);
+    assert(s.model == (jackson && latest ? 13 : 0) && s.mfg == (jackson ? 3 : 0));
+    rewrite("[stereo]\nseparation=0.06\nconvergence=-99\n");
+    assert(settings::get().separation == 0.04f && settings::get().convergence == 3.f);
+    rewrite("[stereo]\nseparation=0.09\n");
+    assert(settings::get().separation == 0.04f);
+
+    std::puts(latest ? MOD_ID " latest settings passed" : MOD_ID " stock settings passed");
+}
