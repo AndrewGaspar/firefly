@@ -1,9 +1,8 @@
 # Part I render scheduling
 
-This is a static trace of the retail Part I executable used for the
-[camera study](native-stereo.md). All addresses are hexadecimal RVAs. The
-research question is whether a second eye can consume the same world
-update through the engine's existing job scheduler.
+The two eyes use separate outer iterations of the engine with a single
+simulation update. The [camera study](native-stereo.md) describes the
+renderer in this Part I build. All addresses below are hexadecimal RVAs.
 
 ## How the frame advances
 
@@ -51,13 +50,50 @@ at `6908`, placing the delta at `6920`. With zero delta the renderer also
 reuses the preceding record's pointer and count at `13820` and `13828`
 through `11c6087` if a previous frame exists.
 
-This points to a possible paired update using two complete outer iterations.
-The second would need a native pause of the game clock while preserving
-the scheduler's ordinary increment and binding. The clock update at
-`200d410` has a pause count, but its observed direct caller at `1f9f171`
-passes the root clock at context offset `60`. Its use on the game clock is
-unverified. A pause may still allow camera movement, input, effects, script
-updates or other changes. No clock manipulation is enabled by the mods.
+### Holding a pair
+
+The loop at `1f9f13d` calls `200d410` at `1f9f171` once for each of ten
+clocks. Each address is `context + 60 + index * 78`. Their incoming
+deltas differ. The game clock is index 1 and the second clock copied into
+the frame is index 3. Their 64-bit times are at `6910` and `6988` in the
+render record. The deltas follow each time by `10` bytes.
+
+[The hook](../src/clock_pair.cpp) checks the executable identity, loop
+and clock routine signatures, return site, context and slot alignment.
+The [pair scheduler](../src/clock_step.h) passes zero as the input delta
+on a matching right iteration and defers each clock's elapsed interval
+until the next advancing iteration. The original clock routine still
+applies its own pause, rate limits and fractional tick bookkeeping. A
+live switch to mono consumes the deferred time. A frame gap or explicit
+zero input discards it. Under heavy load, the game's normal upper bound
+on an individual time step still applies to the combined interval.
+
+Before publication, the game must have visited all ten clocks in order.
+A right eye must match all ten left timestamps with zero delta. The two
+copied clocks must also match in the render record. A failed check
+cancels the pair. The outer, draw and render frame numbers continue to
+advance with each eye. The simulation counter for a right iteration
+includes the left update, then stays unchanged for the next left.
+
+In a 1080p SDR Part I lab run including movement, pause and resume, all
+6,863 captured records matched the expected outer, render and draw frame
+numbers. Every simulation counter change agreed with the previous
+record's delta. A saved-game load replaced the game clock on a right
+iteration and caused that pair to be rejected. Across 3,357 held pairs
+with camera data, the unshifted camera position matched in 3,356.
+A camera cut while entering the bedroom accounted for the exception.
+This measures the scheduler and input pose. It cannot establish that
+every animation, input handler or temporal effect uses those clocks.
+
+For a full mod run, enable `QUIVER_PAIR_TRACE=1` in an isolated lab.
+Compare `pair-clock` with the camera, renderer and presenter events
+using `tests/pair_trace.py`. Run the deterministic clock checks locally
+with a C++20 compiler.
+
+```sh
+c++ -std=c++20 -Wall -Wextra -Werror research/scheduler/test_clock.cpp -o /tmp/firefly-clock-test
+/tmp/firefly-clock-test
+```
 
 ## Capture the scheduler counters
 

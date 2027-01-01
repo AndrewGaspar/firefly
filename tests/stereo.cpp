@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <vector>
+#include "../src/pairing.h"
 
 using std::abs;
 using std::ceil;
@@ -41,7 +42,59 @@ void plane(float inverseZ, float displacement) {
     }
 }
 
+void testPairs() {
+    using stereo::Action;
+    stereo::Pairing p;
+    eyes::Frame left{100, 3, 0, true, true, false, .020f, 3.f};
+    auto right = [](eyes::Frame f) {
+        ++f.number;
+        f.eye = 1;
+        return f;
+    };
+    assert(p.next(left).action == Action::flat);
+    auto first = p.next(right(left));
+    assert(first.action == Action::pair && !first.swap);
+    assert(first.left == 100 && first.right == 101);
+    for (int i = 0; i < 1000; ++i) {
+        left.number += 2;
+        ++left.pair;
+        left.swap = !left.swap;
+        left.reset = false;
+        auto repeat = p.next(left);
+        assert(repeat.action == Action::repeat && repeat.swap != left.swap);
+        assert(repeat.left + 2 == left.number && repeat.right + 1 == left.number);
+        auto pair = p.next(right(left));
+        assert(pair.action == Action::pair && pair.swap == left.swap);
+        assert(pair.left == left.number && pair.right == left.number + 1);
+    }
+    left.reset = true;
+    left.number += 2;
+    ++left.pair;
+    // Scene changes and cancelled callbacks cannot recycle an older eye.
+    assert(p.next(left).action == Action::flat);
+    assert(p.next({}).action == Action::flat);
+    assert(p.next(right(left)).action == Action::flat);
+    for (int i = 0; i < 7; ++i) {
+        auto mismatch = right(left);
+        switch (i) {
+            case 0: ++mismatch.number; break;
+            case 1: ++mismatch.pair; break;
+            case 2: mismatch.swap = !left.swap; break;
+            case 3: mismatch.convergence += .1f; break;
+            case 4: mismatch.separation += .01f; break;
+            case 5: mismatch.reset = false; break;
+            case 6: mismatch.stereo = false; break;
+        }
+        assert(p.next(left).action == Action::flat);
+        assert(p.next(mismatch).action == Action::flat);
+    }
+    p.next(left);
+    p.clear();
+    assert(p.next(right(left)).action == Action::flat);
+}
+
 int main() {
+    testPairs();
     // A clean scene must move fully. Black and white overlays provide a
     // tight bound, including translucent antialiased edges. An arbitrary
     // tint can only provide a lower bound on the actual opacity.
