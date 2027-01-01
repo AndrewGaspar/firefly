@@ -28,29 +28,64 @@ def measure(left, right, radius):
             # duplicated menu or flat video frame.
             a, b, c = error[i - 1:i + 2]
             subpixel = 0.5 * (a - c) / max(1e-6, a + c - 2 * b)
-            yield i - radius + subpixel
+            # Check vertical alignment independently at the best X. Ignore
+            # the margins where a full +/-4 px search would wrap or clip.
+            if y < 4 or y + block + 4 > h:
+                continue
+            col = x + i - radius
+            rows = left[y - 4:y + block + 4, col:col + block]
+            tiles = np.lib.stride_tricks.sliding_window_view(rows, (block, block))[:, 0]
+            v = np.mean((tiles - patch) ** 2, axis=(1, 2))
+            yield i - radius + subpixel, int(v.argmin()) - 4
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image")
     parser.add_argument("--radius", type=int, help="Maximum shift to search in packed pixels")
+    parser.add_argument("--swapped", help="Another capture of this scene with swap_eyes toggled")
+    parser.add_argument("--mono", help="Another capture of this scene with stereo off")
     args = parser.parse_args()
-    frame = np.asarray(Image.open(args.image).convert("L"), dtype=np.float32)
-    h, total = frame.shape
+
+    def frame(path):
+        return np.asarray(Image.open(path).convert("L"), dtype=np.float32)
+
+    first = frame(args.image)
+    h, total = first.shape
     if total % 2:
         parser.error("Expected an even width")
-    left, right = np.hsplit(frame, 2)
     w = total // 2
     radius = args.radius if args.radius is not None else max(4, round(w * 0.05))
     if radius < 2 or radius * 2 >= w:
         parser.error("Invalid search radius")
-    shifts = list(measure(left, right, radius))
-    report = {"eye_width": w, "height": h, "matches": len(shifts)}
-    if shifts:
-        p = np.percentile(shifts, [5, 50, 95])
-        report["p05_p50_p95_px"] = p.round(3).tolist()
-        report["p05_p50_p95_percent"] = (100 * p / w).round(3).tolist()
+
+    def summary(image):
+        if image.shape != first.shape:
+            parser.error("Use captures with the same dimensions")
+        left, right = np.hsplit(image, 2)
+        matches = list(measure(left, right, radius))
+        result = {"matches": len(matches)}
+        if matches:
+            dx, dy = np.transpose(matches)
+            p = np.percentile(dx, [5, 50, 95])
+            result["p05_p50_p95_px"] = p.round(3).tolist()
+            result["p05_p50_p95_percent"] = (100 * p / w).round(3).tolist()
+            result["vertical_p95_abs_px"] = round(float(np.percentile(abs(dy), 95)), 3)
+        return result
+
+    report = {"eye_width": w, "height": h, **summary(first)}
+    if args.swapped:
+        swapped = summary(frame(args.swapped))
+        report["swapped"] = swapped
+        if report["matches"] and swapped["matches"]:
+            # The 95th percentile becomes the negative 5th percentile.
+            p = np.array(report["p05_p50_p95_px"])
+            residual = p + swapped["p05_p50_p95_px"][::-1]
+            report["swap_residual_px"] = residual.round(3).tolist()
+    if args.mono:
+        # A mono image should have far fewer matches across its two halves.
+        # This count is descriptive. Uniform surfaces can match by chance.
+        report["mono"] = summary(frame(args.mono))
     print(json.dumps(report))
 
 

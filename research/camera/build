@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Build a standalone diagnostic DXGI proxy, outside the mod and package directories.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+mh=build/deps/minhook
+[[ -f "$mh/include/MinHook.h" ]] || scripts/fetch-deps
+out=build/camera
+mkdir -p "$out/mod"
+for f in "$mh"/src/{buffer,hook,trampoline,hde/hde64}.c; do
+    x86_64-w64-mingw32-gcc -O2 -c "$f" -o "$out/$(basename "$f").o"
+done
+x86_64-w64-mingw32-g++ -std=c++20 -O2 -Wall -Wextra -Werror -static -shared -s \
+    -DMOD_ID='"firefly"' -Isrc -I"$mh/include" src/proxy.cpp src/dxgi.def \
+    research/camera/probe.cpp "$out"/{buffer,hook,trampoline,hde64}.c.o -o "$out/mod/dxgi.dll"
+printf '[camera]\nmillimetres=0\n' > "$out/mod/camera.ini"
