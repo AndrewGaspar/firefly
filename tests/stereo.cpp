@@ -23,7 +23,7 @@ float sampleDepth(int x, int) { return row[std::clamp(x, 0, renderWidth - 1)]; }
 
 float raw(float inverseZ) { return (inverseZ - depthBias) / depthScale; }
 float sourcePixel(int target, int eye) {
-    return reproject((target + 0.5f) / renderWidth, 0, eye) * renderWidth - 0.5f;
+    return reproject((target + 0.5f) / renderWidth, 0, eye).u * renderWidth - 0.5f;
 }
 
 void plane(float inverseZ, float displacement) {
@@ -95,6 +95,27 @@ int main() {
             else if (x < 606) assert(abs(l - (x - 6)) < 0.01f);
             else if (x < 955) assert(abs(l - (x + 10)) < 0.01f);
         }
+
+        // In a large 4K disocclusion the old eight-texel limit extended
+        // one source column across 50+ pixels. Sample continuously while
+        // retaining an edge reference to attenuate reflected features.
+        renderWidth = 3840;
+        halfCrossed = .01f;
+        row.assign(renderWidth, raw(0));
+        std::fill(row.begin() + 1000, row.begin() + 2200, raw(3));
+        for (int x = 964; x < 1032; ++x) {
+            auto p = reproject((x + 0.5f) / renderWidth, 0, 1);
+            float distance = sourcePixel(x - 1, 1) - sourcePixel(x, 1);
+            assert(distance > .12f && distance < .51f);
+            assert(p.neighbour > p.u && p.neighbour * renderWidth <= 1000);
+        }
+        assert(edgeWeight(0.01f) == 0);
+        assert(edgeWeight(.4f) >= .79f);
+        // Don't borrow a nearby object across a thin strip of background.
+        std::fill(row.begin() + 960, row.begin() + 990, raw(3));
+        auto rejected = reproject(1025.5f / renderWidth, 0, 1);
+        assert(rejected.u * renderWidth >= 990 && rejected.u * renderWidth < 1000);
+        halfCrossed = .015f;
     }
     std::puts("Stereo projection tests passed");
 }

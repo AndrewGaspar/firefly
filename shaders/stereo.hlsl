@@ -28,21 +28,34 @@ float sampleDepth(int x, int y) {
 #define renderWidth renderSize.x
 #include "reproject.hlsli"
 
+float4 displaced(Texture2D<float4> image, float2 uv, float neighbour) {
+    float4 sampleValue = image.SampleLevel(linearClamp, uv, 0);
+    [branch] if (neighbour >= 0) {
+        float4 edge = image.SampleLevel(linearClamp, float2(neighbour, uv.y), 0);
+        float3 delta = abs(sampleValue.rgb - edge.rgb);
+        float weight = edgeWeight(max(delta.r, max(delta.g, delta.b)));
+        sampleValue = lerp(sampleValue, edge, weight);
+    }
+    return sampleValue;
+}
+
 float4 ps(float4 position : SV_Position) : SV_Target {
     float2 uv = position.xy * invDisplay;
     int eye = uv.x < 0.5 ? 1 : -1;
     uv.x = frac(uv.x * 2);
     [branch] if (halfSeparation != 0 && fresh.Load(0) == 1) {
         float2 center = uv;
-        uv.x = reproject(uv.x, int(uv.y * renderSize.y), halfSeparation < 0 ? -eye : eye);
+        SamplePair pair = reproject(uv.x, int(uv.y * renderSize.y), halfSeparation < 0 ? -eye : eye);
+        uv.x = pair.u;
         [branch] if (useScene && fresh.Load(4) == 1) {
             float4 base = colour.SampleLevel(linearClamp, center, 0);
             float3 clean = scene.SampleLevel(linearClamp, center, 0).rgb;
-            float3 warped = scene.SampleLevel(linearClamp, uv, 0).rgb;
+            float3 warped = displaced(scene, uv, pair.neighbour).rgb;
             float alpha = max(opacityBound(base.r, clean.r),
                               max(opacityBound(base.g, clean.g), opacityBound(base.b, clean.b)));
             return float4(saturate(base.rgb + (warped - clean) * (1 - alpha)), base.a);
         }
+        return displaced(colour, uv, pair.neighbour);
     }
     // The copy, SRV, and RTV have identical formats, preserving HDR10 or scRGB.
     return colour.SampleLevel(linearClamp, uv, 0);

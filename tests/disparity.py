@@ -28,6 +28,34 @@ def repeated_edges(path):
             "right_inner": repeat(right), "right_outer": repeat(right[:, ::-1])}
 
 
+def interior_gaps(path):
+    """Count long identical runs near interior colour changes in a lossless capture."""
+    rgb = np.asarray(Image.open(path).convert("RGB"))
+    left, right = np.hsplit(rgb, 2)
+    width = left.shape[1]
+    strip = max(4, round(width / 192))
+    distance = max(1, round(width / 160))
+    margin = max(distance, round(width / 40))
+
+    def runs(eye):
+        equal = np.all(eye[:, 1:] == eye[:, :-1], axis=2)
+        transitions = np.diff(np.pad(equal.astype(np.int8), ((0, 0), (1, 1))), axis=1)
+        rows, lo = np.nonzero(transitions == 1)
+        _, hi = np.nonzero(transitions == -1)
+        keep = (hi - lo + 1 >= strip) & (lo > margin) & (hi + margin < width - 1)
+        rows, lo, hi = rows[keep], lo[keep], hi[keep]
+        # A uniform background can repeat naturally. Look for a significant
+        # colour change between patches on opposite sides of the run.
+        a = eye[rows, lo - distance].astype(np.int16)
+        b = eye[rows, hi + distance]
+        contrast = np.abs(a - b).max(axis=1) > 20
+        return {"rows": int(np.unique(rows[contrast]).size),
+                "runs": int(contrast.sum()),
+                "longest_px": int((hi - lo + 1)[contrast].max(initial=0))}
+
+    return {"strip_px": strip, "left": runs(left), "right": runs(right)}
+
+
 def hud_offset(image, crop):
     """Compare bright lettering on a dark background, using packed eye coordinates."""
     x, y, width, height = crop
@@ -84,6 +112,7 @@ def main():
     parser.add_argument("--swapped", help="Another capture of this scene with swap_eyes toggled")
     parser.add_argument("--mono", help="Another capture of this scene with stereo off")
     parser.add_argument("--edges", action="store_true", help="Check for stretched eye boundaries")
+    parser.add_argument("--gaps", action="store_true", help="Check for repeated interior pixels in PNGs")
     parser.add_argument("--hud-crop", nargs=4, type=int, metavar=("X", "Y", "W", "H"),
                         help="Compare bright HUD text in the same rectangle within each eye")
     args = parser.parse_args()
@@ -121,6 +150,8 @@ def main():
     report = {"eye_width": w, "height": h, **summary(first)}
     if args.edges:
         report["edges"] = repeated_edges(args.image)
+    if args.gaps:
+        report["gaps"] = interior_gaps(args.image)
     if args.hud_crop:
         report["hud"] = hud_offset(first, args.hud_crop)
     if args.swapped:
