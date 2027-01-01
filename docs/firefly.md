@@ -236,3 +236,29 @@ Quality, Ultra Performance, DLAA and Game. The corresponding render
 sizes for 3840×2160 output were 1920×1080, 2227×1253, 2560×1440,
 1280×720, 3840×2160 and 2560×1440. The SDK reported depth stereo
 after each transition and registered 29 live controls.
+
+## 0.3.0 release check
+
+Commit `8548c82` used the clean latest-runtime DLL with SHA-256
+`f4980634238f41d685b16bea33b29970f2271f5d837c84a0775dc7d9caf07294`.
+The 4K SDR lab had no DRS environment overrides. The profile used
+`stereo.enabled=1`, `dlss.scale=6` (DLAA), `dlss.model=13` (M) and
+`dlss.dlaa=0`. The game retained DLSS Quality, VSync on and frame
+generation off. Story Dialogue subtitles were enabled for the test.
+For normal story audio, check **Extras → Commentary → Director Commentary**
+if the completed save has commentary enabled.
+
+The initial cinematic pause label now had zero horizontal and vertical
+offset. The story dialogue caption measured +0.005 pixels horizontally
+and zero vertically. NGX accepted preset M at 3840×2160. The SDK reported
+29 live controls, five metrics and depth stereo.
+
+**Keep the preset fixed during cutscenes.** Switching to Recommended
+during the opening cinematic took about 11.6 seconds to create the new
+NGX feature in one run. It also interrupted HUD protection, even after
+restoring M. Depth remained active and the pause label shifted about
+3.5 pixels horizontally. Loading the bedroom restored HUD protection
+automatically. The next two 600-frame intervals each had 600 depth and
+600 HUD frames. After walking to the dresser the interaction marker
+aligned within 0.06 pixel on both axes. Change presets at the title or
+during ordinary gameplay.
