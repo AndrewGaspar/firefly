@@ -90,7 +90,7 @@ The experimental controls in 0.6 require [updated NVIDIA runtimes](build.md). Us
 
 Adjust the multiplier or output cap while playing. The cap includes generated frames. **No fixed cap** (`dlss.mfg_hz=0`) keeps mono uncapped and spaces generated stereo frames according to the measured time between pairs. At a 165 Hz cap, 6× allows just 27.5 newly rendered pairs per second, which can make input feel less responsive. Choose a lower multiplier if that happens.
 
-Legacy depth reprojection pauses generation. Custom sizes require fixed-quality DLSS and the prepared path pauses generation until the new image and guide sizes match. Neural rendering requires preparation off. In Jackson, leave preparation off to use the game's own DLSS frame generation in mono. Enable that mode in the game first. The original Streamline runtime supports up to 4× this way, and the updated runtime supports up to 6×.
+Legacy depth reprojection pauses generation. Custom sizes require fixed-quality DLSS and the prepared path pauses generation until the new image and guide sizes match. In Jackson, leave preparation off to use the game's own DLSS frame generation in mono. Enable that mode in the game first. The original Streamline runtime supports up to 4× this way, and the updated runtime supports up to 6×.
 
 ### Turn off VSync in just one profile
 
@@ -104,6 +104,29 @@ quiver tweaks plan steam:1888930 --profile "Firefly Stereo MFG"
 Check the plan for `dxgi.syncInterval = 0` or `VKD3D_SWAPCHAIN_PRESENT_MODE=IMMEDIATE`. On a prepared SDR swapchain, the mod applies that launch override to both generated and real frames when the game requests a regular one-refresh interval. Look for **VSync off** in the generation metric. The mod leaves the game's preferences and presentation flags alone. **Off, without tearing** is a separate mode and does not activate this override.
 
 To restore the game's choice, replace `sync.vsync=off` with `sync.vsync=app` and relaunch. A conflicting custom launch setting can still take priority.
+
+## Compare DLSS 5 with the original image
+
+Only [private neural rendering builds](build.md#private-neural-rendering-builds) include the **DLSS 5** page. Use a separate profile with your own compatible runtime. Turn on DLSS or DLAA and turn off HDR and in-game frame generation. Use mono or **Independent cameras**. To use the mod's frame generation too, follow the [preparation steps](#frame-generation-with-independent-cameras) before launching.
+
+Start with a close face in steady light. Enable **DLSS 5 neural rendering** and try **Subtle**, model **B**, with **Blend** at 1. Turn **Show original** on and off to compare without losing your adjustments. Check **Neural rendering** for the current look, model and blend. If skin or facial contours change too much, reduce **Blend**. Zero shows the original.
+
+| Look | Maximum blend | Tone | Structure | Skin detail |
+| --- | ---: | ---: | ---: | ---: |
+| Subtle | 68% | 0 | 1.2 | 0 |
+| Balanced | 85% | 0.1 | 1.6 | 0.15 |
+| Full | 100% | 0.5 | 2 | 0.5 |
+
+**Blend** scales the selected look. At 0.5, Subtle mixes in up to 34% of the processed image. **Neural model** selects A, B or C independently from the DLSS upscaling preset. **Tone** controls brightness and color changes. **Structure** controls surface detail. **Skin detail** adjusts structure on automatically detected skin. The mask can miss facial features, so a value of zero cannot guarantee an unchanged face. Manual values persist across looks. Choose **Follow look** to use the table again.
+
+For a comparison without saving any edits, run these commands one at a time while DLSS 5 is active. The first shows the original and the second restores the selected look.
+
+```sh
+quiver mods steam:1888930 options set firefly dlss.neural_original=1 --profile "Firefly Stereo DLSS 5" --live-only
+quiver mods steam:1888930 options set firefly dlss.neural_original=0 --profile "Firefly Stereo DLSS 5" --live-only
+```
+
+For Part II use `steam:2531310`, `jackson` and `"Jackson Stereo DLSS 5"`. Substitute your own profile name if different.
 
 ## Camera comfort
 
@@ -142,7 +165,7 @@ An accepted change can still depend on a game setting or a frame with valid dept
 | `dlss` | Reports the DLSS or DLAA request and preset hint submitted to the runtime. **Waiting for DLSS** means the game hasn't evaluated DLSS recently. Driver overrides may change the final model. |
 | `generation` | Reports the requested multiplier, generation mode and runtime limit, or the reason generation is waiting. Quiver rejects live requests above the supported limit. |
 | `presented` | Average DXGI presents per rendered mono frame or complete stereo pair. Zero means no recent measurement. |
-| `neural` (local neural builds only) | Indicates whether neural rendering is active or waiting for the runtime or an eligible frame. |
+| `neural` (private builds only) | Shows the active look, model and relative blend. **Original** means comparison is on or blend is zero. A blocker explains why processing is unavailable. |
 
 The generation metrics appear in Jackson and the optional NVIDIA runtime build of Firefly. See [frame generation with independent cameras](#frame-generation-with-independent-cameras) for setup.
 

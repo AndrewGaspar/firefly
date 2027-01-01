@@ -49,14 +49,24 @@ The build checks the original SDK ZIP, then extracts six matching release DLLs a
 
 ### Private neural rendering builds
 
-The [neural rendering experiment](dlss.md#dlss-5-lab-experiment) requires your own local `nvngx_dlssnr.dll` from RTX Remix 1.6.1. Only use this option if you already have the library and permission to use it. Supply its absolute path explicitly.
+The [neural rendering experiment](dlss.md#dlss-5-lab-experiment) requires your own compatible runtime and permission to use it. The build accepts the unmodified RTX Remix 1.6.1 library and verifies its SHA-256 digest before staging it. It never downloads that library. Set `DLSSNR_LIBRARY` to its absolute path in the shell. Keep that location private.
+
+For an isolated build, run these commands at the repository root. They export the current commit to a private directory outside the checkout and produce the two configurations used by the [private profiles](install.md#add-a-private-dlss-5-profile).
 
 ```sh
-DLSSNR_LIBRARY=/path/to/nvngx_dlssnr.dll scripts/build --latest-dlss --neural
-scripts/check-package --latest-dlss --neural
+: "${DLSSNR_LIBRARY:?Set this to your compatible local library first}"
+export DLSSNR_LIBRARY
+umask 077
+private_build=$(mktemp -d "$HOME/quiver-private.XXXXXXXX")
+git archive HEAD | tar -xf - -C "$private_build"
+cd "$private_build"
+scripts/build --latest-dlss --neural firefly
+scripts/check-package --latest-dlss --neural firefly
+scripts/build --latest-dlss --streamline --neural jackson
+scripts/check-package --latest-dlss --streamline --neural jackson
 ```
 
-These builds live in `build-neural/`. To combine the two optional features for Jackson, add `--streamline` to both commands and use `build-sl214-neural/jackson/`. The build verifies the local library before staging it. It never downloads the neural rendering DLL. The checker verifies the staged copy without needing access to the original. Keep the library, build directory and resulting packages private. The ordinary builds omit this library and its Quiver setting.
+The checker verifies both staged copies, the eight live DLSS 5 controls and their defaults. Keep the build directory, library and packages private. The ordinary builds omit the neural rendering library, blend shader and DLSS 5 controls. For Jackson with the game's own Streamline, omit `--streamline` from both Jackson commands and use `build-neural/jackson/`.
 
 ## Quiver
 

@@ -134,6 +134,32 @@ quiver tweaks set steam:2531310 dlss.fg.frames=app --profile "Jackson Stereo MFG
 
 Run only the line for your game. Return to the original Stereo profile at the next launch to remove preparation and the VSync override.
 
+## Add a private DLSS 5 profile
+
+Start with the [Stereo MFG profile](#add-a-separate-stereo-mfg-profile) for your game. Build the [private packages](build.md#private-neural-rendering-builds) using your own compatible runtime. Stay in the private build directory and run the commands for your game. Skip the first command if that exact private version is already installed.
+
+These commands copy the existing monitor selection, independent cameras, prepared generation, frame cap and Tweaks. Only the new profile enables neural rendering. It shares the same in-game settings and saves. Keep the library and all generated files private.
+
+**Part I**
+
+```sh
+quiver mods steam:1888930 version add firefly build-neural/firefly/package --label 0.7.0-private --no-update
+quiver profiles steam:1888930 create "Firefly Stereo DLSS 5" --from "Firefly Stereo MFG" --shared-settings --mods firefly@0.7.0-private
+quiver mods steam:1888930 options set firefly dlss.neural=true --profile "Firefly Stereo DLSS 5" --no-live --all-displays
+quiver tweaks plan steam:1888930 --profile "Firefly Stereo DLSS 5"
+```
+
+**Part II**
+
+```sh
+quiver mods steam:2531310 version add jackson build-sl214-neural/jackson/package --label 0.7.0-private --no-update
+quiver profiles steam:2531310 create "Jackson Stereo DLSS 5" --from "Jackson Stereo MFG" --shared-settings --mods jackson@0.7.0-private
+quiver mods steam:2531310 options set jackson dlss.neural=true --profile "Jackson Stereo DLSS 5" --no-live --all-displays
+quiver tweaks plan steam:2531310 --profile "Jackson Stereo DLSS 5"
+```
+
+[Select the copy](#select-the-profile) before launch. Keep HDR and in-game frame generation off. In Quiver, open **DLSS 5** and check **Neural rendering** while playing. Use [Show original](settings.md#compare-dlss-5-with-the-original-image) to compare the result without changing your look. Return to **Stereo MFG** for a launch without the private runtime.
+
 ## Try the custom scale preview
 
 Version 0.5.0 includes [custom DLSS render percentages](settings.md#quiver-tweaks-and-dlss). The instructions here reproduce the older [v0.4.0-preview](https://github.com/AndrewGaspar/firefly/tree/v0.4.0-preview), which uses depth reprojection only. To keep the Stereo profile intact, first check which versions are installed in Quiver.

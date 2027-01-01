@@ -96,6 +96,35 @@ class Generation(unittest.TestCase):
         with self.assertRaises(ValueError):
             mfg_output.decode(eyes)
 
+    def test_neural_trace(self):
+        def enhanced(mult):
+            for line in trace():
+                if "eye=0 index=1 " in line:
+                    pair = int(line.split("pair=")[1].split()[0])
+                    for eye in (0, 1):
+                        yield (f"DLSS-NR evaluation result=0x1 pair={pair} eye={eye} "
+                               f"handle={32 + eye:x} reset=0")
+                if mult > 1:
+                    yield line
+                if "MFG real" in line:
+                    yield line.replace("MFG real", "NR real")
+
+        for mult in (1, 4):
+            lines = list(enhanced(mult))
+            events = mfg_trace.parse(lines, neural=True)
+            result = mfg_trace.check(events, 5, 9, mult, neural=True)
+            self.assertEqual(result["neural_evaluations"], 10)
+            self.assertEqual(result["generated"], 5 * (mult - 1))
+            for bad in (lines[1:], lines[:-1], lines[:2] + lines,
+                        [line.replace("handle=21", "handle=20") for line in lines]):
+                with self.assertRaises(ValueError):
+                    mfg_trace.check(mfg_trace.parse(bad, neural=True), 5, 9, mult, neural=True)
+        for old, new in [("NR real pair=5 result=0 qpc=240", "NR real pair=5 result=0 qpc=241"),
+                         ("handle=20", "handle=10")]:
+            bad = [line.replace(old, new) for line in enhanced(4)]
+            with self.assertRaises(ValueError):
+                mfg_trace.check(mfg_trace.parse(bad, neural=True), 5, 9, 4, neural=True)
+
     def test_trace_timing(self):
         def timed():
             for line in trace():

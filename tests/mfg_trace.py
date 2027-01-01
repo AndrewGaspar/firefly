@@ -11,12 +11,13 @@ import numpy as np
 
 
 EVENT = re.compile(r"MFG (generated|real|evaluate) (.*)")
+NEURAL = re.compile(r"(DLSS-NR evaluation|NR real) (.*)")
 
 
-def parse(lines):
+def parse(lines, neural=False):
     by_pair = defaultdict(list)
     for line in lines:
-        event = EVENT.search(line)
+        event = EVENT.search(line) or (neural and NEURAL.search(line))
         if event:
             name, payload = event.groups()
             fields = dict(re.findall(r"(\w+)=([^\s]+)", payload))
@@ -35,14 +36,36 @@ def pacing(delta_ms):
             "under_half_mean": int((dt < nominal / 2).sum()), "over_twice_mean": int((dt > nominal * 2).sum())}
 
 
-def check(events, first, last, mult):
+def check(events, first, last, mult, neural=False):
     if first >= last:
         raise ValueError("two or more consecutive real pairs required")
+    if not 1 <= mult <= 6 or (mult == 1 and not neural):
+        raise ValueError("1x is for standalone neural rendering")
     handles, times, real, started = {}, [], [], []
+    views = {}
     freq = None
     count = mult - 1
     for pair in range(first, last + 1):
         group = events.get(pair, [])
+        if neural:
+            # Enhance each source view *once*, upstream of interpolation.
+            # The two real markers describe one physical flip, even when
+            # delivery of that flip overlaps rendering the next left eye.
+            if (len(group) < 3 or group[-1][0] != "NR real"
+                    or [name for name, _ in group[:2]] != ["DLSS-NR evaluation"] * 2):
+                raise ValueError(f"pair {pair}: missing or unordered neural events")
+            for eye, (_, row) in enumerate(group[:2]):
+                handle = int(row["handle"], 16)
+                if int(row["eye"]) != eye or int(row["result"], 0) != 1 or int(row["reset"]):
+                    raise ValueError(f"pair {pair}: failed, reset or reordered neural views")
+                if not handle or views.setdefault(eye, handle) != handle or views.get(1 - eye) == handle:
+                    raise ValueError(f"pair {pair}: invalid or shared neural history")
+            marker = group[-1][1]
+            group = group[2:-1]
+            if mult == 1:
+                group = [*group, ("real", marker)]
+            elif not group or group[-1] != ("real", marker):
+                raise ValueError(f"pair {pair}: neural and generated output disagree on real flip")
         expected = ["evaluate"] * (2 * count) + ["generated"] * count + ["real"]
         if [name for name, _ in group] != expected:
             raise ValueError(f"pair {pair}: missing or unordered generation events")
@@ -55,6 +78,8 @@ def check(events, first, last, mult):
                     raise ValueError(f"pair {pair}: failed, reset or reordered per-eye generation")
                 if not handle or handles.setdefault(eye, handle) != handle or handles.get(1 - eye) == handle:
                     raise ValueError(f"pair {pair}: invalid or shared generation history")
+                if handle in views.values():
+                    raise ValueError(f"pair {pair}: generation reuses a neural handle")
             else:
                 if int(row["result"], 0):
                     raise ValueError(f"pair {pair}: failed {name} Present")
@@ -75,6 +100,8 @@ def check(events, first, last, mult):
     result = {"pairs": len(real), "generated": count * len(real), "multiplier": mult,
               "base": pacing(np.diff(real) * (1000 / freq)), "output": pacing(elapsed),
               "slot_median_ms": np.median(slots, axis=0).round(3).tolist()}
+    if neural:
+        result["neural_evaluations"] = 2 * len(real)
     if started:
         if len(started) != len(times) or np.any(np.array(started) > times):
             raise ValueError("invalid Present entry timestamps")
@@ -121,12 +148,13 @@ def main():
     parser.add_argument("log")
     parser.add_argument("--first", required=True, type=int)
     parser.add_argument("--last", required=True, type=int)
-    parser.add_argument("--multiplier", required=True, type=int, choices=range(2, 7))
+    parser.add_argument("--multiplier", required=True, type=int, choices=range(1, 7))
+    parser.add_argument("--neural", action="store_true", help="verify per-eye neural output (1x without MFG)")
     parser.add_argument("--simulation", action="store_true", help="also verify the held simulation clock")
     args = parser.parse_args()
     with open(args.log, errors="replace") as fh:
-        events = parse(fh)
-    result = check(events, args.first, args.last, args.multiplier)
+        events = parse(fh, args.neural)
+    result = check(events, args.first, args.last, args.multiplier, args.neural)
     if args.simulation:
         with open(args.log, errors="replace") as fh:
             result["simulation"] = simulation(fh, events, args.first, args.last)

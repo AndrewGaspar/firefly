@@ -7,7 +7,7 @@ options = ["dlss.neural", "dlss.neural_original", "dlss.neural_look", "dlss.neur
 [option."dlss.neural"]
 type = "bool"
 label = "DLSS 5 neural rendering"
-help = "Use DLSS with your own compatible runtime, in mono or Independent cameras. Turn off HDR, in-game frame generation and VSync."
+help = "Use DLSS with your own compatible runtime, in mono or Independent cameras. Turn off HDR and in-game frame generation."
 default = false
 experimental = true
 apply = "live"

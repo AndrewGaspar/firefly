@@ -136,6 +136,23 @@ The trace checker independently requires distinct, stable NGX generation histori
 
 To check a release build during a pan, use `python3 tests/mfg_output.py OUT --untagged`. This checks stereo geometry and flags any repeated eye without assuming a multiplier. A passing release burst cannot identify which frames were generated. Pair it with the tagged test above and a separate timing run.
 
+### Private neural builds
+
+Enable `QUIVER_PAIR_TRACE=1` in the lab and select a steady stretch of
+enhanced camera pairs after each mode change. For standalone neural
+rendering use 1×. With generation active use the configured multiplier.
+
+```sh
+python3 tests/mfg_trace.py game.log --first 120 --last 239 --multiplier 1 --neural --simulation
+python3 tests/mfg_trace.py game.log --first 440 --last 559 --multiplier 4 --neural --simulation
+```
+
+The checker requires one successful neural evaluation for each real eye
+and a distinct, stable history per eye. At 4× the two evaluations must
+precede the six interpolation evaluations. Both real markers must refer
+to the same physical flip. Run the image checks too. Watch subtitles,
+fine text, the pause screen and brightness during cuts and camera pans.
+
 ### Sustained pacing
 
 Record a separate interval without screenshots. The first command runs on the Lab host with Python's standard library and `tests/lab_burst.py`. Copy the resulting private folder back for the second command.
