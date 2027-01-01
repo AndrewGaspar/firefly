@@ -5,6 +5,7 @@
 // Firefly only. Call tag for valid depth (0) and motion (1) resources.
 namespace fg {
 using Present = HRESULT (STDMETHODCALLTYPE *)(IDXGISwapChain*, UINT, UINT);
+void initialize(ID3D12CommandQueue* queue);
 void tag(UINT type, ID3D12Resource* resource, UINT state, UINT width, UINT height, UINT viewport);
 void camera(const void* legacyConstants, UINT viewport);
 void capture(ID3D12GraphicsCommandList* list, UINT viewport);

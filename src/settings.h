@@ -1,4 +1,5 @@
 #pragma once
+#include "render_options.h"
 
 namespace settings {
 struct Settings {
@@ -13,6 +14,7 @@ struct Settings {
     float filmGrain = -1.0f;
     float chromaticAberration = -1.0f;
     float lensDirt = -1.0f;
+    graphics::Overrides render = graphics::followGame;
 };
 
 // init once at mod startup. poll before rendering, report the submitted

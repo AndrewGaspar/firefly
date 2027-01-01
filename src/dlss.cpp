@@ -303,6 +303,27 @@ unsigned maxFrameMultiplier() {
 }
 
 void beforeEvaluate() {
+#ifdef _WIN32
+    // An opt-in lab observation only. Ask the game's initialized driver
+    // core, never load a feature DLL or start an alternative NGX session.
+    static std::once_flag probe;
+    std::call_once(probe, [] {
+        wchar_t enabled[2]{};
+        if (!GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", nullptr, 0) ||
+            GetEnvironmentVariableW(L"FIREFLY_NGX_PROBE", enabled, 2) != 1 || enabled[0] != L'1') return;
+        ngx::Api api{};
+        ngx::Params caps{};
+        if (!api.resolve() || api.caps(&caps.object) != 1 || !caps.object) {
+            modLog("NGX probe: capability parameters unavailable");
+            return;
+        }
+        int available = -1, result = 0;
+        auto status = caps.call<UINT>(11, "DLSSNR.Available", &available);
+        caps.call<UINT>(11, "DLSSNR.FeatureInitResult", &result);
+        modLog("NGX probe: DLSSNR.Available=%d query=%#x init=%#x", available, status, unsigned(result));
+        api.destroy(caps.object);
+    });
+#endif
     if (!submit.load()) return;
     std::lock_guard lock(sr.mutex);
     if (!sr.valid) return;

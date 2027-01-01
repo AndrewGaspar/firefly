@@ -177,9 +177,12 @@ struct Generator {
         UINT result = api.create(f.list.Get(), feature, creation.object, &handle);
         modLog("Firefly DLSS-G create %ux%u -> %ux%u fmt=%u result=0x%x", format.rw, format.rh,
                format.width, format.height, format.format, result);
-        if (!f.submit(queue) || FAILED(queue->Signal(fence.Get(), ++serial))) return stop("creation submission");
+        if (!f.submit(queue)) return stop("creation submission");
+        modLog("Firefly DLSS-G creation submitted");
+        if (FAILED(queue->Signal(fence.Get(), ++serial))) return stop("creation signal");
         f.serial = serial;
         if (!wait(serial) || result != 1 || !handle || !f.next()) return stop("feature creation");
+        modLog("Firefly DLSS-G creation completed");
         previous = format;
         reset = true;
         return true;
@@ -281,6 +284,7 @@ struct Generator {
         last = now;
         if (period > std::chrono::milliseconds(80) || f.camera.reset == 1) reset = true;
         ++realCount;
+        if (realCount == 1) modLog("Firefly DLSS-G preparing first evaluation");
         inputs(f, count);
         auto* list = f.list.Get();
         transition(list, back.Get(), display, source);
@@ -291,11 +295,13 @@ struct Generator {
 
         // Keep the real frame aside while Present advances the swapchain.
         // Warm the motion history without showing generated images after cuts.
-        bool changed = false;
+        bool changed = false, interrupted = false;
         for (UINT i = 1; i <= count; ++i) {
             params.number("DLSSG.MultiFrameIndex", i);
             params.resource("DLSSG.OutputInterpolated", f.generated[i - 1].Get());
+            if (realCount == 1) modLog("Firefly DLSS-G first evaluation %u/%u", i, count);
             UINT result = api.evaluate(list, handle, params.object, nullptr);
+            if (realCount == 1) modLog("Firefly DLSS-G first evaluation %u result=%#x", i, result);
             if (result != 1) {
                 modLog("Firefly DLSS-G evaluation index=%u result=0x%x", i, result);
                 stop("evaluation");
@@ -315,14 +321,14 @@ struct Generator {
                 stop("buffer advance");
                 return;
             }
-            if (hr != S_OK) { reset = true; break; }
+            if (hr != S_OK) { interrupted = true; break; }
         }
         if (changed) copyBack(list, f.real.Get(), read, back.Get());
         if (!f.submit(q)) stop("real submission");
         if (realCount <= 3 || realCount % 300 == 0)
             modLog("Firefly DLSS-G real=%llu generated=%llu count=%u reset=%d", realCount,
                    extraCount, count, int(reset));
-        reset = false;
+        reset = interrupted;
     }
 
     void finish(ID3D12CommandQueue* q, Frame& f) {
@@ -334,13 +340,15 @@ struct Generator {
         if (handle) api.release(std::exchange(handle, nullptr));
         if (params.object) api.destroy(std::exchange(params.object, nullptr));
         if (creation.object) api.destroy(std::exchange(creation.object, nullptr));
+        auto native = device;
         *this = {};
+        device = std::move(native);
     }
 };
 
-std::mutex mutex;
+std::mutex mutex, tagsMutex;
 Tag guides[2];
-Camera view;
+Camera latestView;
 UINT cameraViewport = UINT_MAX;
 // Avoid COM teardown in DllMain during process exit under Wine.
 Generator& generator() {
@@ -352,33 +360,64 @@ std::atomic<UINT64> awaiting;
 UINT64 nextId;
 ComPtr<ID3D12CommandQueue> submittedQueue;
 
+bool lab() {
+#ifdef LATEST_DLSS
+    static const bool isolated = GetEnvironmentVariableW(L"QUIVER_LAB", nullptr, 0) &&
+                                 GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", nullptr, 0);
+    return isolated;
+#else
+    return false;
+#endif
+}
+
 bool enabled() {
+    if (!lab()) return false;
     auto options = settings::get();
     return !options.enabled && options.mfg >= 2 && options.mfg <= 6 && graphics::nativeFgDisabled();
 }
 } // namespace
 
+void initialize(ID3D12CommandQueue* queue) {
+    if (!lab() || !queue) return;
+    std::lock_guard lock(mutex);
+    auto& g = generator();
+    ComPtr<ID3D12Device> device;
+    if (FAILED(queue->GetDevice(IID_PPV_ARGS(&device)))) return;
+    if (g.device && g.device != device) { g.stop("changed device"); return; }
+    g.device = device;
+}
+
 void tag(UINT type, ID3D12Resource* resource, UINT state, UINT width, UINT height, UINT viewport) {
     if (type > 1 || !enabled()) return;
-    std::lock_guard lock(mutex);
+    std::lock_guard lock(tagsMutex);
     guides[type] = {resource, State(state), width, height, viewport};
 }
 
 void camera(const void* legacy, UINT viewport) {
     if (!legacy || !enabled()) return;
-    std::lock_guard lock(mutex);
-    std::memcpy(&view, legacy, sizeof(view));
+    std::lock_guard lock(tagsMutex);
+    std::memcpy(&latestView, legacy, sizeof(latestView));
     cameraViewport = viewport;
 }
 
 void capture(List* list, UINT viewport) {
     if (!enabled()) return;
-    std::lock_guard lock(mutex);
+    Tag depth, mv;
+    Camera view;
+    {
+        std::lock_guard lock(tagsMutex);
+        depth = std::exchange(guides[0], {});
+        mv = std::exchange(guides[1], {});
+        if (cameraViewport != viewport) return;
+        view = latestView;
+    }
+    // Never make the game worker wait for NGX or Present. During creation
+    // those calls can themselves depend on an outstanding render packet.
+    std::unique_lock lock(mutex, std::try_to_lock);
+    if (!lock) return;
     auto& g = generator();
-    Tag depth = std::exchange(guides[0], {});
-    Tag mv = std::exchange(guides[1], {});
     if (g.failed || g.fresh || !list || !depth.resource || !mv.resource ||
-        depth.view != viewport || mv.view != viewport || cameraViewport != viewport ||
+        depth.view != viewport || mv.view != viewport ||
         list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
     auto d = depth.resource->GetDesc(), m = mv.resource->GetDesc();
     UINT width = depth.width ? depth.width : UINT(d.Width);
@@ -394,9 +433,11 @@ void capture(List* list, UINT viewport) {
         d.SampleDesc.Count != 1 || m.SampleDesc.Count != 1 || (mv.width && mv.width != width) ||
         (mv.height && mv.height != height) || view.paused == 1 || view.ortho == 1) return;
     Frame& f = g.frame();
-    if (!g.wait(f.serial)) return;
-    if (!g.device && (FAILED(list->GetDevice(IID_PPV_ARGS(&g.device))) ||
-        FAILED(g.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g.fence))))) {
+    if (f.serial && g.fence->GetCompletedValue() < f.serial) return;
+    // The game's list may be a Streamline proxy. Create all private
+    // resources and lists on the presenting queue's native device.
+    if (!g.device) return;
+    if (!g.fence && FAILED(g.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g.fence)))) {
         g.stop("device");
         return;
     }
@@ -437,10 +478,16 @@ void submitted(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* 
 
 void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
              UINT flags, Present original, bool gameQueriesIndex) {
+    if (!lab()) return;
     std::lock_guard lock(mutex);
     auto& g = generator();
     // Tagging/recording may overlap the previous frame's Present. Only
     // consume captures known to have reached the queue, even across toggles.
+    if (!enabled()) {
+        std::lock_guard lockTags(tagsMutex);
+        guides[0] = guides[1] = {};
+        cameraViewport = UINT_MAX;
+    }
     if (!submittedQueue || !std::exchange(g.fresh, false)) { g.reset = true; return; }
     Frame& f = g.frame();
     if (queue == submittedQueue.Get() && original && !g.failed && enabled() && interval == 0 &&
@@ -454,7 +501,8 @@ void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
 }
 
 void resize() {
-    std::lock_guard lock(mutex);
+    if (!lab()) return;
+    std::scoped_lock lock(mutex, tagsMutex);
     guides[0] = guides[1] = {};
     cameraViewport = UINT_MAX;
     auto& g = generator();

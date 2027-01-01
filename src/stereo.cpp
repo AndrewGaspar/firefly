@@ -9,6 +9,9 @@
 #include <cmath>
 #include <cstdint>
 #include <wrl/client.h>
+#ifdef FIREFLY_UI_PROBE
+#include "../research/ui/probe.h"
+#endif
 
 namespace stereo {
 namespace {
@@ -91,8 +94,11 @@ bool texture(ID3D12Device* device, Texture& out, UINT width, UINT height, DXGI_F
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     heap.CreationNodeMask = heap.VisibleNodeMask = 1;
-    return ok(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, dest, nullptr,
-                                              IID_PPV_ARGS(&out)), "create scratch texture");
+    Texture replacement;
+    if (!ok(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, dest, nullptr,
+            IID_PPV_ARGS(&replacement)), "create scratch texture")) return false;
+    out.Swap(replacement);
+    return true;
 }
 
 void view(ID3D12Device* device, ID3D12Resource* tex, DXGI_FORMAT format,
@@ -112,16 +118,67 @@ struct Projection {
 };
 static_assert(sizeof(Projection) == 9 * sizeof(UINT));
 
+// The engine can record the next DLSS evaluation before the previous
+// Present. A CPU "captured" flag then skips a copy or consumes it too early.
+// A one-word marker travels on the queue with the depth copy. The shader
+// consumes it and Present clears it, even when several lists are in flight.
+bool buffer(ID3D12Device* device, Texture& resource, D3D12_HEAP_TYPE type,
+            D3D12_RESOURCE_STATES initial) {
+    D3D12_RESOURCE_DESC d{};
+    d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    d.Width = 8;
+    d.Height = d.DepthOrArraySize = d.MipLevels = d.SampleDesc.Count = 1;
+    d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = type;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+    return ok(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, initial, nullptr,
+              IID_PPV_ARGS(&resource)), "depth marker buffer");
+}
+
+struct Marker {
+    Texture words, flag;
+
+    bool init(ID3D12Device* device) {
+        if (flag) return true;
+        if (!buffer(device, words, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ))
+            return false;
+        D3D12_RANGE none{};
+        void* data = nullptr;
+        if (!ok(words->Map(0, &none, &data), "map marker words")) return false;
+        static_cast<UINT*>(data)[0] = 0;
+        static_cast<UINT*>(data)[1] = 1;
+        words->Unmap(0, nullptr);
+        return buffer(device, flag, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+    }
+
+    void write(ID3D12GraphicsCommandList* list, bool valid) {
+        // The buffer promotes to COPY_DEST on the evaluation list. All
+        // buffers decay to COMMON at the end of each ExecuteCommandLists.
+        list->CopyBufferRegion(flag.Get(), 0, words.Get(), valid ? 4 : 0, 4);
+    }
+};
+
 struct Frame {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
     ComPtr<ID3D12DescriptorHeap> views, rtv;
     ComPtr<ID3D12PipelineState> pipeline;
-    Texture colour, depth;
-    DXGI_FORMAT srv{};
-    Projection projection{};
+    Texture colour, depth, readback;
     UINT64 submitted{};
-    bool fresh = false;
+    bool sampled = false;
+
+    // Diagnostics only. Recycle after the slot fence, never stall for a read.
+    bool hadDepth() {
+        if (!sampled) return false;
+        sampled = false;
+        D3D12_RANGE bytes{0, sizeof(UINT)}, none{};
+        void* data = nullptr;
+        if (!ok(readback->Map(0, &bytes, &data), "read depth flag")) return false;
+        bool valid = *static_cast<UINT*>(data) == 1;
+        readback->Unmap(0, &none);
+        return valid;
+    }
 
     bool prepare(ID3D12Device* device, ID3D12PipelineState* pso) {
         if (!allocator && !ok(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
@@ -134,6 +191,7 @@ struct Frame {
         h.NumDescriptors = 2;
         h.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         if (!views && !ok(device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&views)), "SRV heap")) return false;
+        if (!readback && !buffer(device, readback, D3D12_HEAP_TYPE_READBACK, dest)) return false;
         pipeline = pso;
         if (!list) return ok(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
             allocator.Get(), pso, IID_PPV_ARGS(&list)), "create command list");
@@ -152,7 +210,12 @@ struct Renderer {
     UINT64 serial{};
     Frame frames[count];
     bool failed = false;
-    unsigned depthFrames = 0;
+    unsigned depthFrames = 0, recordings = 0, overlaps = 0;
+    Marker marker;
+    Texture depth;
+    DXGI_FORMAT srv{};
+    Projection projection{};
+    bool recorded = false, active = false;
 
     Frame& frame() { return frames[serial % count]; }
 
@@ -174,26 +237,29 @@ struct Renderer {
         if (!device && !ok(child->GetDevice(IID_PPV_ARGS(&device)), "get device")) return false;
         if (!fence && !ok(device->CreateFence(0, D3D12_FENCE_FLAG_NONE,
             IID_PPV_ARGS(&fence)), "create fence")) return false;
-        return complete(frame().submitted);
+        return marker.init(device.Get());
     }
 
     bool signature() {
         D3D12_DESCRIPTOR_RANGE range{};
         range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         range.NumDescriptors = 2;
-        D3D12_ROOT_PARAMETER params[2]{};
+        D3D12_ROOT_PARAMETER params[3]{};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[0].DescriptorTable = {1, &range};
         params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         params[1].Constants = {0, 0, 9};
         params[0].ShaderVisibility = params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        params[2].Descriptor = {2, 0};
+        params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         D3D12_STATIC_SAMPLER_DESC sampler{};
         sampler.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
         sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
         sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
         sampler.MaxAnisotropy = 1;
         sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        D3D12_ROOT_SIGNATURE_DESC rs{2, params, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+        D3D12_ROOT_SIGNATURE_DESC rs{3, params, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE};
         ComPtr<ID3DBlob> blob;
         // A DXGI proxy can load before the game's D3D12 runtime does.
         // Resolve lazily to avoid forcing a loader dependency in that order.
@@ -209,6 +275,7 @@ struct Renderer {
     bool pipeline(DXGI_FORMAT f) {
         if (pso && format == f) return true;
         if (!root && !signature()) return false;
+        modLog("stereo: creating pipeline for format %u", unsigned(f));
         D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
         d.pRootSignature = root.Get();
         d.VS = {stereo_vs, sizeof(stereo_vs)};
@@ -231,6 +298,7 @@ struct Renderer {
 
     bool render(IDXGISwapChain* chain, ID3D12CommandQueue* queue,
                 float separation, float convergence, bool swapEyes) {
+        if (serial == 0) modLog("stereo: acquire first buffer");
         ComPtr<IDXGISwapChain3> sc;
         Texture back;
         if (!ok(chain->QueryInterface(IID_PPV_ARGS(&sc)), "get IDXGISwapChain3") ||
@@ -238,6 +306,8 @@ struct Renderer {
             return false;
 
         auto d = back->GetDesc();
+        if (serial == 0) modLog("stereo: buffer=%p format=%u flags=%#x samples=%u, preparing pipeline",
+                                back.Get(), unsigned(d.Format), unsigned(d.Flags), d.SampleDesc.Count);
         if (d.SampleDesc.Count != 1 || !(d.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET))
             return false;
         UINT w = UINT(d.Width), h = d.Height;
@@ -245,26 +315,33 @@ struct Renderer {
         if (!pipeline(d.Format) || !texture(device.Get(), f.colour, w, h, d.Format) ||
             !f.prepare(device.Get(), pso.Get())) return false;
 
+        if (serial == 0) modLog("stereo: prepared, creating views");
+        bool hadDepth = f.hadDepth();
         auto cpu = f.views->GetCPUDescriptorHandleForHeapStart();
         view(device.Get(), f.colour.Get(), d.Format, cpu);
         cpu.ptr += device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        view(device.Get(), f.fresh ? f.depth.Get() : nullptr,
-             f.fresh ? f.srv : DXGI_FORMAT_R32_FLOAT, cpu);
+        view(device.Get(), active ? depth.Get() : nullptr,
+             active ? srv : DXGI_FORMAT_R32_FLOAT, cpu);
         auto rtv = f.rtv->GetCPUDescriptorHandleForHeapStart();
         device->CreateRenderTargetView(back.Get(), nullptr, rtv);
 
-        Projection constants = f.projection;
+        Projection constants = projection;
         constants.invWidth = 1.f / w;
         constants.invHeight = 1.f / h;
         constants.convergence = convergence;
-        constants.halfSeparation = f.fresh ? (swapEyes ? -0.5f : 0.5f) * separation : 0.f;
+        constants.halfSeparation = active ? (swapEyes ? -0.5f : 0.5f) * separation : 0.f;
         constants.halfCrossed = 0.5f * settings::get().maxCrossed;
         auto list = f.list.Get();
+#ifdef FIREFLY_UI_PROBE
+        if (active) ui_probe::arm(list, w, h, back.Get());
+#endif
         transition(list, back.Get(), display, source);
         copy(list, f.colour.Get(), back.Get());
         transition(list, back.Get(), source, target);
         transition(list, f.colour.Get(), dest, read);
-        if (f.fresh) transition(list, f.depth.Get(), dest, read);
+        if (active) transition(list, depth.Get(), dest, read);
+        auto markerRead = read | source;
+        transition(list, marker.flag.Get(), D3D12_RESOURCE_STATE_COMMON, markerRead);
 
         D3D12_VIEWPORT viewport{0, 0, float(w), float(h), 0, 1};
         D3D12_RECT rect{0, 0, LONG(w), LONG(h)};
@@ -276,21 +353,28 @@ struct Renderer {
         list->SetDescriptorHeaps(1, heaps);
         list->SetGraphicsRootDescriptorTable(0, f.views->GetGPUDescriptorHandleForHeapStart());
         list->SetGraphicsRoot32BitConstants(1, 9, &constants, 0);
+        list->SetGraphicsRootShaderResourceView(2, marker.flag->GetGPUVirtualAddress());
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         list->DrawInstanced(3, 1, 0, 0);
 
-        if (f.fresh) transition(list, f.depth.Get(), read, dest);
+        list->CopyBufferRegion(f.readback.Get(), 0, marker.flag.Get(), 0, 4);
+        transition(list, marker.flag.Get(), markerRead, dest);
+        marker.write(list, false);
+        if (active) transition(list, depth.Get(), read, dest);
         transition(list, f.colour.Get(), read, dest);
         transition(list, back.Get(), target, display);
+        if (serial == 0) modLog("stereo: closing and submitting command list");
         if (!ok(list->Close(), "close command list")) return false;
         ID3D12CommandList* lists[]{list};
         queue->ExecuteCommandLists(1, lists);
-        depthFrames += unsigned(f.fresh);
+        f.sampled = true;
+        depthFrames += unsigned(hadDepth);
         if (serial == 0 || (serial + 1) % 600 == 0) {
-            modLog("stereo: HSBS %ux%u format=%u frame=%llu depth=%u depthFrames=%u sep=%.4f convergence=%.3f swap=%u",
-                   w, h, unsigned(d.Format), serial, unsigned(f.fresh), depthFrames, separation,
+            modLog("stereo: HSBS %ux%u format=%u frame=%llu depth=%u depthFrames=%u recordings=%u overlaps=%u sep=%.4f convergence=%.3f swap=%u",
+                   w, h, unsigned(d.Format), serial, unsigned(hadDepth), depthFrames,
+                   recordings, overlaps, separation,
                    convergence, unsigned(swapEyes));
-            if (serial) depthFrames = 0;
+            if (serial) depthFrames = recordings = overlaps = 0;
         }
         return true;
     }
@@ -304,14 +388,25 @@ Renderer& renderer() {
 }
 }
 
+void initialize(ID3D12CommandQueue* queue) {
+    if (!queue || queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
+    ComPtr<ID3D12Device> device;
+    if (!ok(queue->GetDevice(IID_PPV_ARGS(&device)), "get presentation device")) return;
+    Guard guard;
+    auto& r = renderer();
+    if (!r.device) {
+        r.device = device;
+        modLog("stereo: presentation device %p from queue %p", device.Get(), queue);
+    }
+}
+
 void capture(ID3D12GraphicsCommandList* list, ID3D12Resource* depth,
              D3D12_RESOURCE_STATES state, UINT width, UINT height,
              bool inverted, float nearZ, float farZ) {
-    if (!list || !depth) return;
+    if (!list || !depth || list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
     Guard guard;
     auto& r = renderer();
-    auto& f = r.frame();
-    if (f.fresh || !r.ready(list)) return;
+    if (!r.ready(list)) return;
 
     auto d = depth->GetDesc();
     auto fmt = formats(d.Format);
@@ -322,19 +417,28 @@ void capture(ID3D12GraphicsCommandList* list, ID3D12Resource* depth,
         warned = true;
         return;
     }
-    if (!texture(r.device.Get(), f.depth, UINT(d.Width), d.Height, fmt.copy)) return;
+    // If the texture layout changes between two recordings in the same CPU
+    // interval, retain the old resource until its submission is fenced.
+    if (r.recorded) {
+        auto old = r.depth->GetDesc();
+        if (old.Width != d.Width || old.Height != d.Height || old.Format != fmt.copy) return;
+    }
+    if (!texture(r.device.Get(), r.depth, UINT(d.Width), d.Height, fmt.copy)) return;
     if (!width || width > d.Width) width = UINT(d.Width);
     if (!height || height > d.Height) height = d.Height;
     if (nearZ > farZ && farZ > 0) std::swap(nearZ, farZ);
     float nearInv = nearZ > 0 && std::isfinite(nearZ) ? 1.f / nearZ : 10.f;
     float farInv = farZ > nearZ ? 1.f / farZ : 0;
-    f.projection = {0, 0, width, height, inverted ? nearInv - farInv : farInv - nearInv,
+    r.projection = {0, 0, width, height, inverted ? nearInv - farInv : farInv - nearInv,
                     inverted ? farInv : nearInv, 0, 0, 0};
-    f.srv = fmt.srv;
+    r.srv = fmt.srv;
     if ((state & source) == 0) transition(list, depth, state, source);
-    copy(list, f.depth.Get(), depth);
+    copy(list, r.depth.Get(), depth);
+    r.marker.write(list, true);
     if ((state & source) == 0) transition(list, depth, source, state);
-    f.fresh = true;
+    ++r.recordings;
+    if (r.recorded) ++r.overlaps;
+    r.active = r.recorded = true;
     static bool first = true;
     if (first) modLog("stereo: captured depth %ux%u (%llux%u) format=%u state=0x%x near=%g far=%g inverted=%u",
                       width, height, d.Width, d.Height, unsigned(d.Format), unsigned(state),
@@ -348,14 +452,19 @@ bool present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float separation,
     Guard guard;
     auto& r = renderer();
     Frame& f = r.frame();
-    if (!(separation > 0) && !f.fresh) return false;
-    if (!r.ready(queue)) return false;
+    if (!(separation > 0)) {
+        r.active = false;
+        if (!r.recorded) return false;
+    }
+    if (r.serial == 0) modLog("stereo: first Present chain=%p queue=%p", chain, queue);
+    if (!r.ready(queue) || !r.complete(f.submitted)) return false;
+    f.depth = r.depth; // Keep the shared surface alive through its last use.
     bool packed = separation > 0 && r.render(chain, queue, std::min(0.1f, separation),
                                                convergence, swapEyes);
     // Even a toggle to mono can leave a depth copy outstanding on the game
     // list. Retire it with the same fence as a successful composition.
-    if (packed || f.fresh) {
-        f.fresh = false;
+    if (packed || r.recorded) {
+        r.recorded = false;
         f.submitted = ++r.serial;
         r.failed = !ok(queue->Signal(r.fence.Get(), f.submitted), "signal fence");
     }
@@ -365,7 +474,7 @@ bool present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float separation,
 void resize() {
     Guard guard;
     auto& r = renderer();
-    r.frame().fresh = false;
+    r.active = false;
     if (!r.complete(r.serial)) modLog("stereo: resize fence timed out");
 }
 }

@@ -67,10 +67,22 @@ BYTE* snapshot(BYTE* dst, const BYTE* src) {
     static std::atomic<unsigned> frames;
     unsigned n = ++frames;
     static thread_local Effects previous{-1, -1, -1};
+    static thread_local Overrides previousRender = followGame;
     if (n == 1 || n == 120 || std::memcmp(&previous, &requested, sizeof previous)) {
         modLog("Graphics snapshot %u: chromatic=%g->%g grain=%g->%g dirt=%g->%g", n,
                current.chromatic, next.chromatic, current.grain, next.grain, current.dirt, next.dirt);
         previous = requested;
+    }
+    for (size_t i = 0; i < s.render.size(); ++i) {
+        const auto& entry = renderOptions[i];
+        const int value = s.render[i];
+        bool changed = previousRender[i] != value;
+        if (value == -1 && !changed && n != 1) continue;
+        int before = entry.apply(dst, first, value);
+        if (changed || n == 1)
+            modLog("Graphics snapshot %u: %s=%d->%d", n, entry.id, before,
+                   before < 0 || value < 0 ? before : value);
+        previousRender[i] = value;
     }
     return result;
 }

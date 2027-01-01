@@ -328,13 +328,19 @@ UINT STDMETHODCALLTYPE currentIndex(IDXGISwapChain3* chain) {
 
 void beforePresent(IDXGISwapChain* chain, UINT interval, UINT flags, fg::Present real) {
     if (flags & DXGI_PRESENT_TEST) return;
+    static std::atomic<bool> entered;
+    const bool first = !entered.load(std::memory_order_relaxed) && !entered.exchange(true);
+    if (first) modLog("First present on %p, interval=%u flags=%#x", chain, interval, flags);
     auto queue = presentingQueue(chain);
     if (!queue) return;
     settings::poll();
+    if (first) modLog("First present: polled settings, queue=%p", queue.Get());
     dlss::beforePresent();
+    if (first) modLog("First present: applied DLSS controls");
     auto s = settings::get();
     settings::report(stereo::present(chain, queue.Get(), s.enabled ? s.separation : 0.0f,
                                      s.convergence, s.swapEyes));
+    if (first) modLog("First present: reported stereo layout");
     if constexpr (firefly) {
         bool queried = queriedChain.exchange(nullptr, std::memory_order_relaxed) == chain;
         static std::atomic<unsigned> frames, queries;
@@ -395,6 +401,8 @@ void track(IUnknown* device, IDXGISwapChain* chain) {
     // or Release interception is needed when the game recreates a window.
     if (FAILED(sc->SetPrivateDataInterface(queueKey, queue.Get()))) return;
     modLog("Tracking swap chain %p on queue %p", sc.Get(), queue.Get());
+    stereo::initialize(queue.Get());
+    if constexpr (firefly) fg::initialize(queue.Get());
     patch(queue.Get(), 10, originalExecute, execute);
     patch(sc.Get(), 8, originalPresent, present);
     patch(sc.Get(), 22, originalPresent1, present1);

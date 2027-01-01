@@ -18,6 +18,15 @@ id = "dlss"
 title = "NVIDIA DLSS"
 options = ["dlss.dlaa"@DLSS_IDS@]
 
+[[page]]
+id = "graphics"
+title = "Graphics"
+options = [
+  "graphics.film_grain",
+  "graphics.chromatic_aberration",
+  "graphics.lens_dirt",
+]
+
 [option."stereo.enabled"]
 type = "bool"
 stereo = { off = false, hsbs = true }
@@ -76,3 +85,42 @@ experimental = true
 apply = "restart"
 
 @DLSS_OPTIONS@
+
+[option."graphics.film_grain"]
+type = "float"
+label = "Film grain"
+help = "Set the intensity from 0 to 1. Choose Game setting to use the value from the game menu."
+min = 0
+max = 1
+step = 0.05
+precision = 2
+special = [{ value = -1, label = "Game setting" }]
+default = -1
+apply = "live"
+experimental = true
+
+[option."graphics.chromatic_aberration"]
+type = "float"
+label = "Chromatic aberration"
+help = "Set the intensity from 0 to 1. Choose Game setting to use the value from the game menu."
+min = 0
+max = 1
+step = 0.05
+precision = 2
+special = [{ value = -1, label = "Game setting" }]
+default = -1
+apply = "live"
+experimental = true
+
+[option."graphics.lens_dirt"]
+type = "float"
+label = "Lens dirt"
+help = "Set the intensity from 0 to 1. Choose Game setting to use the value from the game menu."
+min = 0
+max = 1
+step = 0.05
+precision = 2
+special = [{ value = -1, label = "Game setting" }]
+default = -1
+apply = "live"
+experimental = true

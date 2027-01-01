@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <cassert>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace dlss {
@@ -22,6 +23,23 @@ bool available() { return supported; }
 
 namespace {
 HANDLE pipeHandle;
+
+void testRenderOptions(bool first) {
+    for (const auto& opt : graphics::renderOptions) {
+        std::array<unsigned char, 0x500> frame;
+        frame.fill(0xaa);
+        auto field = frame.data() + (first ? opt.part1 : opt.part2);
+        auto width = opt.flag ? 1u : 4u;
+        const auto invalid = frame;
+        assert(opt.apply(frame.data(), first, 0) == -1 && frame == invalid);
+        std::memset(field, 0, width);
+        const auto original = frame;
+        assert(opt.apply(frame.data(), first, -1) == 0 && frame == original);
+        assert(opt.apply(frame.data(), first, opt.maximum + 1) == 0 && frame == original);
+        assert(opt.apply(frame.data(), first, opt.maximum) == 0);
+        assert(opt.apply(frame.data(), first, 0) == opt.maximum && frame == original);
+    }
+}
 
 void send(const std::string& json) {
     DWORD len = json.size(), n;
@@ -60,6 +78,7 @@ int main() {
     const bool latest = false;
 #endif
     const bool jackson = std::string(MOD_ID) == "jackson";
+    testRenderOptions(!jackson);
     const char* pipeName = R"(\\.\pipe\firefly-sdk-test)";
     pipeHandle = CreateNamedPipeA(pipeName, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE, 1, 65536, 65536, 0, nullptr);
     assert(pipeHandle != INVALID_HANDLE_VALUE);
@@ -118,6 +137,12 @@ int main() {
     assert(settings::get().separation == 0.04f && settings::get().convergence == 3.f);
     rewrite("[stereo]\nseparation=0.09\n");
     assert(settings::get().separation == 0.04f);
+    rewrite("[graphics]\ndepth_of_field=2\nmotion_blur=0\nlens_flares=1\n");
+    assert(settings::get().render[0] == 2 && settings::get().render[1] == 0 && settings::get().render[2] == 1);
+    rewrite("[graphics]\ndepth_of_field=3\n");
+    assert(settings::get().render[0] == 2);
+    rewrite("[graphics]\ndepth_of_field=-1\n");
+    assert(settings::get().render == graphics::followGame);
 
     std::puts(latest ? MOD_ID " latest settings passed" : MOD_ID " stock settings passed");
 }

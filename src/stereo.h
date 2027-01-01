@@ -3,6 +3,9 @@
 #include <dxgi1_4.h>
 
 namespace stereo {
+// Prefer the native presentation queue's device to an evaluation proxy.
+void initialize(ID3D12CommandQueue* queue);
+
 // Call on the evaluation list before evaluation, while depth is valid. Width
 // and height are the active top-left render extent (0 uses the full resource).
 void capture(ID3D12GraphicsCommandList* list, ID3D12Resource* depth,

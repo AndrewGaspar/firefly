@@ -25,11 +25,15 @@ The [NVIDIA SDK](https://github.com/NVIDIA/DLSS/blob/v310.9.16/include/nvsdk_ngx
 
 ## Firefly frame generation experiment
 
-Part I includes FSR 3.1 frame generation. Its original Streamline installation lacks DLSS-G. The optional build has a separate experimental D3D12 path via the game's NGX session. For lab testing, disable stereo, HDR, VSync and the game's own frame generation, enable DLSS and add `mfg=2` under `[dlss]` in `firefly.ini`. Set it back to 0 to disable the experiment. Keep this off for normal play.
+Part I includes FSR 3.1 frame generation. Its original Streamline installation lacks DLSS-G. The optional build has a separate experimental D3D12 path via the game's NGX session. **This experiment is restricted to Quiver Lab.** An early RTX 5090 test stalled after NGX successfully created the frame generation feature. Desktop launches ignore the experimental INI key.
 
-The implementation copies the tagged depth and motion vectors at DLSS evaluation. It saves the real image and requests intermediate frames from NGX at presentation time. It needs regular Present calls with interval zero and evidence the game queries the current back buffer. Menus without new DLSS inputs pass through. There is no separate HUD layer or dedicated pacing thread yet. Check `Firefly DLSS-G` log lines for capability, creation, evaluation and actual extra Present counts.
+To exercise this path in a disposable lab, disable stereo, HDR, VSync and the game's own frame generation. Enable fixed-quality DLSS and set `mfg=4` under `[dlss]` in `firefly.ini`. Set it back to 0 to disable the experiment.
+
+The implementation copies the tagged depth and motion vectors at DLSS evaluation. It saves the real image and requests intermediate frames from NGX at presentation time. It needs regular Present calls with interval zero. The game queries the current back buffer during startup and appears to track its own index during play. With three buffers, three extra presents make a full rotation and preserve the index the game expects. Menus without new DLSS inputs pass through. There is no separate HUD layer or dedicated pacing thread yet. Check `Firefly DLSS-G` log lines for capability, creation, evaluation and actual extra Present counts.
 
 ## Testing and remaining work
+
+On an RTX 5090 with the optional runtimes, Firefly logged mode 6, input, depth and output all at 3840×2160 and successful Super Sampling creation with hint K. Jackson's NGX log confirmed DLAA at 3840×2160 and a live switch from preset M to K in mono. Jackson reported a maximum of three generated frames (4×) even with the optional runtime.
 
 Run `tests/dlss` with a local C++20 compiler. The tests use stub Streamline functions and check the two API generations, stock and optional runtimes, disabled paths, live restoration of game values and frame count limits. They do not exercise the GPU.
 

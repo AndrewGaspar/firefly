@@ -8,3 +8,8 @@ swap_eyes=0
 [dlss]
 dlaa=0
 @DLSS_INI@
+
+[graphics]
+film_grain=-1
+chromatic_aberration=-1
+lens_dirt=-1

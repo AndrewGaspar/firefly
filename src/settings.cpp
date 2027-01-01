@@ -60,11 +60,18 @@ constexpr bool latest = true;
 #else
 constexpr bool latest = false;
 #endif
-constexpr const char* options[] = {
-    "stereo.enabled", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.swap_eyes",
-    "graphics.film_grain", "graphics.chromatic_aberration", "graphics.lens_dirt",
-    "dlss.dlaa", "dlss.model", "dlss.mfg"
-};
+constexpr auto options = [] {
+    constexpr const char* basic[] = {
+        "stereo.enabled", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.swap_eyes",
+        "graphics.film_grain", "graphics.chromatic_aberration", "graphics.lens_dirt",
+        "dlss.dlaa", "dlss.model", "dlss.mfg"
+    };
+    std::array<const char*, std::size(basic) + std::size(graphics::renderOptions)> ids{};
+    size_t i = 0;
+    for (const auto* id : basic) ids[i++] = id;
+    for (const auto& entry : graphics::renderOptions) ids[i++] = entry.id;
+    return ids;
+}();
 bool live(string_view id) {
     return id.starts_with("stereo.") || id.starts_with("graphics.") ||
            (jackson && (id == "dlss.model" || id == "dlss.mfg"));
@@ -116,6 +123,10 @@ bool set(Settings& s, string_view id, string_view value) {
     if (id == "graphics.film_grain") return effect(value, s.filmGrain);
     if (id == "graphics.chromatic_aberration") return effect(value, s.chromaticAberration);
     if (id == "graphics.lens_dirt") return effect(value, s.lensDirt);
+    for (size_t i = 0; i < s.render.size(); ++i) {
+        const auto& entry = graphics::renderOptions[i];
+        if (id == entry.id) return number(value, -1, entry.maximum, s.render[i]);
+    }
     if (id == "dlss.dlaa") return toggle(value, s.dlaa);
     if (id == "dlss.model") {
         if (value == "0") { s.model = 0; return true; }
@@ -214,6 +225,8 @@ void readIni(bool startup) {
         if (parsed.filmGrain != previous.filmGrain) next.filmGrain = parsed.filmGrain;
         if (parsed.chromaticAberration != previous.chromaticAberration) next.chromaticAberration = parsed.chromaticAberration;
         if (parsed.lensDirt != previous.lensDirt) next.lensDirt = parsed.lensDirt;
+        for (size_t i = 0; i < next.render.size(); ++i)
+            if (parsed.render[i] != previous.render[i]) next.render[i] = parsed.render[i];
         if (jackson && parsed.model != previous.model) next.model = parsed.model;
         if (parsed.mfg != previous.mfg) next.mfg = parsed.mfg;
     }
