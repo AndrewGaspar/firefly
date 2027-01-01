@@ -12,3 +12,12 @@ values = [
 default = "0"
 experimental = true
 apply = "live"
+
+[metric.generation]
+kind = "text"
+label = "Frame generation request"
+
+[metric.presented]
+kind = "gauge"
+label = "Presents per query"
+help = "Last count from Streamline. Query intervals can vary."

@@ -57,6 +57,8 @@ using GetOptimal = int(*)(const Options*, Optimal*);
 using SetOptions = int(*)(const Viewport*, const Options*);
 using SetFg = int(*)(const Viewport*, const FgOptions*);
 using GetFg = int(*)(const Viewport*, FgState*, const FgOptions*);
+using Load = int(*)(U, bool);
+using Shutdown = int(*)();
 
 std::atomic<LegacySettings> queryLegacy;
 std::atomic<LegacySet> submitLegacy;
@@ -65,7 +67,9 @@ std::atomic<GetOptimal> query;
 std::atomic<SetOptions> submit;
 std::atomic<SetFg> submitFg;
 std::atomic<GetFg> queryFg;
-std::atomic<U> mode, presented, presentSerial, evaluatedAt;
+std::atomic<Load> loadFeature;
+std::atomic<Shutdown> shutdown;
+std::atomic<U> mode, presented, presentSerial, evaluatedAt{UINT32_MAX - 3};
 std::atomic<int> requestedModel;
 
 // The render resolution and legacy model change together on the engine's
@@ -226,24 +230,34 @@ int permitted(int multiplier) {
 int setOptions(const Viewport* view, const Options* data) {
     std::lock_guard lock(sr.mutex);
     sr.valid = false;
+    mode = 0;
     if (!known(data)) return submit(view, data);
     settings::init();
     Options options = *data;
     int preset = model(false);
     apply(options, preset);
     int result = submit(view, &options);
+    if (result && preset && data->mode) {
+        // Keep the mode matching the optimal-size query while retrying
+        // with the application's original preset fields.
+        modLog("DLSS preset=%d rejected result=%d, retrying game preset", preset, result);
+        options = *data;
+        apply(options, 0);
+        result = submit(view, &options);
+        if (!result) requestedModel = 0;
+    } else if (!result) {
+        requestedModel = preset;
+    }
     if (preset != sr.applied && data->mode)
         modLog("DLSS submit mode=%u preset=%d output=%ux%u result=%d", options.mode, preset,
                options.output.width, options.output.height, result);
     mode = result ? 0 : options.mode;
-    if (!result) {
-        sr.save(view, *data, preset);
-        requestedModel = preset;
-    }
+    if (!result) sr.save(view, *data, preset);
     return result;
 }
 
 int getFg(const Viewport* view, FgState* state, const FgOptions* options) {
+    std::lock_guard lock(fg.mutex);
     int result = queryFg(view, state, options);
     if (!result && state && state->header.type == 0xcc8ac8e1 && state->header.version >= 2) {
         U maximum = state->maxGenerated;
@@ -272,6 +286,10 @@ int sendFg(const Viewport* view, const FgOptions& data, int multiplier) {
     int result = submitFg(view, &options);
     if (fg.applied != multiplier && data.mode)
         modLog("DLSS-G requested=%d mode=%u generated=%u result=%d", multiplier, options.mode, options.count, result);
+    if (result && (data.mode != options.mode || data.count != options.count)) {
+        modLog("DLSS-G override rejected result=%d, retrying game options", result);
+        result = submitFg(view, &data);
+    }
     return result;
 }
 
@@ -288,7 +306,34 @@ int setFg(const Viewport* view, const FgOptions* data) {
         fg.save(view, *data, multiplier);
         fgRequested = fg.valid;
     }
+    if (!fg.valid) presented = 0;
     return result;
+}
+
+// A plugin may be unloaded and later reacquired. Never replay its options
+// from Present or Evaluate after the game has started tearing it down.
+void forget(U feature) {
+    if (feature == superResolution) {
+        std::lock_guard lock(sr.mutex);
+        sr.valid = false;
+        mode = 0;
+        requestedModel = 0;
+    } else if (feature == generation) {
+        std::lock_guard lock(fg.mutex);
+        fg.valid = false;
+        fgRequested = false;
+        maxGenerated = 0;
+        presented = 0;
+    }
+}
+int setLoaded(U feature, bool loaded) {
+    if (!loaded) forget(feature);
+    return loadFeature(feature, loaded);
+}
+int shutDown() {
+    forget(superResolution);
+    forget(generation);
+    return shutdown();
 }
 
 template<class T> void* bind(void* fn, std::atomic<T>& original, T hook) {
@@ -315,8 +360,10 @@ void* wrap(const char* name, void* fn, bool legacy) {
     if (legacy) {
         if (!std::strcmp(name, "slGetFeatureSettings")) return bind(fn, queryLegacy, legacySettings);
         if (!std::strcmp(name, "slSetFeatureConstants")) return bind(fn, submitLegacy, legacySet);
-    } else if (!std::strcmp(name, "slGetFeatureFunction")) {
-        return bind(fn, lookup, getFunction);
+    } else {
+        if (!std::strcmp(name, "slGetFeatureFunction")) return bind(fn, lookup, getFunction);
+        if (!std::strcmp(name, "slSetFeatureLoaded")) return bind(fn, loadFeature, setLoaded);
+        if (!std::strcmp(name, "slShutdown")) return bind(fn, shutdown, shutDown);
     }
     return fn;
 }

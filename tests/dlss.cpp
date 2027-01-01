@@ -14,16 +14,19 @@ namespace {
 Options observed{};
 FgOptions generated{};
 unsigned calls, fgCalls, oldMode;
+bool reject;
 int send(const Viewport*, const Options* o) {
     observed = *o;
     ++calls;
-    return 0;
+    return reject && o->presets[0] == 11 ? 1 : 0;
 }
 int set(const Viewport*, const FgOptions* o) {
     generated = *o;
     ++fgCalls;
-    return 0;
+    return reject && o->count == 3 ? 1 : 0;
 }
+int loadTest(U, bool) { return 0; }
+int endTest() { return 0; }
 int get(const Viewport*, FgState* state, const FgOptions*) {
     state->maxGenerated = 3;
     return 0;
@@ -114,6 +117,24 @@ int main(int argc, char**) {
     settings::config.mfg = 3;
     beforePresent();
     assert(generated.mode == 0);
+
+    reject = true;
+    g.mode = 1;
+    settings::config.mfg = 4;
+    assert(setG(&v, &g) == 0 && generated.count == 1);
+    o.header.next = nullptr;
+    assert(setSR(&v, &o) == 0 && observed.mode == expected && observed.presets[0] == 1);
+    assert(appliedModel() == 0);
+    auto unload = reinterpret_cast<Load>(wrap("slSetFeatureLoaded", reinterpret_cast<void*>(loadTest), false));
+    auto end = reinterpret_cast<Shutdown>(wrap("slShutdown", reinterpret_cast<void*>(endTest), false));
+    assert(unload(generation, false) == 0 && !gameFrameGenerationEnabled() && !maxFrameMultiplier());
+    assert(end() == 0 && !superResolutionActive());
+    unsigned savedSR = calls, savedFG = fgCalls;
+    settings::config.mfg = 1;
+    settings::config.model = 0;
+    beforeEvaluate();
+    beforePresent();
+    assert(calls == savedSR && fgCalls == savedFG);
 
     assert(configuredDlaa() == settings::config.dlaa && configuredModel() == 0);
     reconfigure(!settings::config.dlaa, 13);

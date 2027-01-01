@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
 
 namespace dlss {
 bool fgEnabled;
@@ -25,6 +26,7 @@ namespace graphics {
 bool supported;
 bool available() { return supported; }
 bool canRefreshDlss() { return false; }
+bool canRefreshDlaa() { return false; }
 }
 
 namespace {
@@ -104,6 +106,14 @@ int main() {
     assert((ids.find("dlss.model") != std::string::npos) == jackson);
     assert((ids.find("dlss.mfg") != std::string::npos) == jackson);
     auto metrics = receive();
+    constexpr std::string_view label = R"("label":")";
+    unsigned count = 0;
+    for (size_t pos = 0; (pos = metrics.find(label, pos)) != std::string::npos;) {
+        ++count;
+        pos += label.size();
+        assert(metrics.find('"', pos) - pos <= 24);
+    }
+    assert(count == (jackson ? 5u : 3u));
     assert(metrics.find(MOD_ID ".output") != std::string::npos);
     assert(metrics.find(MOD_ID ".graphics") != std::string::npos);
     assert((metrics.find(MOD_ID ".generation") != std::string::npos) == jackson);

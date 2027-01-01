@@ -37,6 +37,7 @@ std::atomic<bool> observed;
 std::atomic<bool> noNativeFg;
 const Layout* build;
 std::atomic<bool> refreshHook;
+std::atomic<bool> refreshDlaa;
 const BYTE* refreshReturn;
 bool (*needsRefresh)(void*);
 
@@ -105,15 +106,18 @@ bool dirty(void* frame) {
     if (__builtin_return_address(0) != refreshReturn || !frame || !dlss::superResolutionActive())
         return changed;
     const auto s = settings::get();
-    if (s.mfg > 1 || !nativeFgDisabled() || dlss::configuredModel() == s.model) return changed;
-    dlss::reconfigure(dlss::configuredDlaa(), s.model);
+    if (s.mfg > 1 || !nativeFgDisabled()) return changed;
+    const bool dlaa = canRefreshDlaa() ? s.dlaa : dlss::configuredDlaa();
+    if (dlss::configuredModel() == s.model && dlss::configuredDlaa() == dlaa) return changed;
+    dlss::reconfigure(dlaa, s.model);
     return true;
 }
 
 [[maybe_unused]] void installRefresh() {
     wchar_t enabled[2]{};
     if (!build->refreshCall || !GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", nullptr, 0) ||
-        GetEnvironmentVariableW(L"FIREFLY_LIVE_DLSS", enabled, 2) != 1 || enabled[0] != '1') return;
+        GetEnvironmentVariableW(L"FIREFLY_LIVE_DLSS", enabled, 2) != 1 ||
+        (enabled[0] != '1' && enabled[0] != '2')) return;
     auto* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
     auto* call = base + build->refreshCall;
     if (std::memcmp(call - 9, "\x48\x8b\xcb\x88\x83\x09\x58\x01\x00\xe8", 10) ||
@@ -126,6 +130,7 @@ bool dirty(void* frame) {
     auto status = MH_CreateHook(base + target, reinterpret_cast<void*>(&dirty), reinterpret_cast<void**>(&needsRefresh));
     if (status == MH_OK) status = MH_EnableHook(base + target);
     refreshHook = status == MH_OK;
+    refreshDlaa = status == MH_OK && enabled[0] == '2';
     modLog("Graphics DLSS refresh hook: %s", MH_StatusToString(status));
 }
 
@@ -164,6 +169,7 @@ BYTE* resolve() {
 
 bool available() { return observed.load(std::memory_order_relaxed); }
 bool canRefreshDlss() { return refreshHook.load(); }
+bool canRefreshDlaa() { return refreshDlaa.load(); }
 bool nativeFgDisabled() { return first && noNativeFg.load(std::memory_order_relaxed); }
 
 void init() {

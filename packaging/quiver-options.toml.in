@@ -8,6 +8,18 @@ format = "ini"
 owner = "quiver"
 reload = "poll"
 
+[metric.output]
+kind = "text"
+label = "Stereo output"
+
+[metric.dlss]
+kind = "text"
+label = "DLSS request"
+
+[metric.graphics]
+kind = "text"
+label = "Graphics hook"
+
 [[page]]
 id = "stereo"
 title = "Stereoscopic 3D"

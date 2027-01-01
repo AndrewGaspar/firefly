@@ -235,6 +235,8 @@ void readIni(bool startup) {
             if (parsed.render[i] != previous.render[i]) next.render[i] = parsed.render[i];
         if ((jackson || graphics::canRefreshDlss()) && parsed.model != previous.model)
             next.model = parsed.model;
+        if (graphics::canRefreshDlaa() && parsed.dlaa != previous.dlaa)
+            next.dlaa = parsed.dlaa;
         if (parsed.mfg != previous.mfg) next.mfg = parsed.mfg;
     }
     previous = parsed;
@@ -256,7 +258,7 @@ void init() {
         if constexpr (jackson) {
             frameGeneration = quiver_metric_declare(sdk, "generation", QUIVER_TEXT, R"({"label":"Frame generation request"})");
             presented = quiver_metric_declare(sdk, "presented", QUIVER_GAUGE,
-                R"({"label":"Presents since previous game query","help":"Last count from Streamline. Query intervals can vary."})");
+                R"({"label":"Presents per query","help":"Last count from Streamline. Query intervals can vary."})");
         }
         modLog(MOD_NAME " " MOD_VERSION " initialized");
     });

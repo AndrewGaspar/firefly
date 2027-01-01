@@ -24,7 +24,7 @@ Both games ran with 3840×2160 half side-by-side output on an RTX 5090 under Pro
 | [Depth stereo](docs/stereo.md) | Live | Live |
 | DLAA | Verified at 4K, restart to change | Verified at 4K, restart to change |
 | [DLSS model selection](docs/dlss.md) | At launch with updated runtime | Live M to K switch verified |
-| Film grain, chromatic aberration and lens dirt | Live renderer overrides | Live renderer overrides |
+| [11 graphics settings](docs/settings.md) | Live renderer overrides | Live renderer overrides |
 | Multi Frame Generation | Lab experiment | Requires native DLSS Frame Generation, multiplier testing in progress |
 
 Stereo currently reconstructs both views from a single rendered frame. Details behind foreground objects are missing, some edges stretch, and text can move with the scene. Scenes without depth appear flat. We have checked screenshots and frame logs. Viewing comfort on physical stereo hardware still needs testing.
