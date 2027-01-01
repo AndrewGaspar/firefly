@@ -46,6 +46,63 @@ Use a locked, textured scene without animated foregrounds or UI in the test regi
 * Inspect the reported coordinates on at least three distinct rows in one eye. Look for a continuous surface uncovered behind a foreground edge. Reject moving shadows, reflection changes, stretched columns and HUD transitions. A match is a candidate for review, never proof of an independent render.
 * A single warped image can pass the disparity check. Run the comparison on a known depth-reprojection control too. The legacy 0.3.0 package remains testable with `tests/disparity.py` and the image checks. It has no independent camera trace.
 
+## Part I lighting and reflections in Hometown
+
+Use a copy of the playable prologue checkpoint. Compare the unmodified
+game, mono with the mod, legacy depth and independent cameras. Start
+with frame generation and neural rendering off, a fixed input size and
+the same graphics settings. Repeat the failing case at 4K, separation
+`0.006`, convergence `3`, with generation and neural rendering added
+one at a time. Record both eyes and the actual stereo layout.
+
+* In Sarah's bedroom, face the mirror by the laundry basket. Check the
+  reflected character, background geometry and lighting separately.
+* Walk to the bathroom twice from the hallway. Compare the point where
+  the light appears on approach and disappears on retreat. In inspection
+  mode, check that the newspaper stays readable against the counter.
+* At the sink, start with legacy depth, switch to independent cameras and
+  stay still for at least 45 seconds of unpaused gameplay. Start timing
+  from the first independent pair. In one capture the reflection went
+  dark 20 seconds later in both eyes. The bulb stayed bright, the
+  silhouette remained visible and foreground disparity barely changed.
+  Compare the reflected face, sink, wall and light source separately.
+* Restart the checkpoint for each master bedroom trial. Frame the TV and
+  window before the broadcast cuts out. Compare the outdoor flash, city
+  lights, subsequent fires and light on the character. A flash on the TV
+  alone does not pass. A late method switch can reveal the skyline after
+  the explosion has already played.
+* Downstairs, face the kitchen counters and then the patio door. Match
+  camera angle and time since entering the room. Compare the light on
+  Sarah, the counter, the wall by the switch and the deck outside.
+
+If the problem recurs, test `QUIVER_PAIR_ZERO=1` in a diagnostic build
+with positive separation. This keeps the paired clock and history paths
+active while removing the eye offsets. Zero separation in Options would
+return to mono. Repeat with `QUIVER_PAIR_SHIFT=1` alone to isolate lens
+shift from camera translation. Compare even and odd starting frame
+numbers and check the [held clock](render-scheduling.md) before blaming
+camera geometry. Keep the playback speed and approach path matched.
+
+### Text on Joel's phone
+
+Inspect the phone with the left eye first. Its clock, battery and
+notifications should all sit on the glass. The Read prompt belongs at
+screen depth. Check an unscaled stereo capture with the clock as the
+subject and two nearby patches on the same surface as references.
+These packed left-eye coordinates fit one 3840×2160 capture. Adjust them
+for the current pose so the line between reference centers crosses the
+subject.
+
+```sh
+python3 -B tests/coplanar.py phone.png --subject 1010 611 88 76 \
+    --reference 1077 552 51 37 --reference 915 780 86 60
+```
+
+The observed clock disparity was 51 packed pixels versus 40 on both
+references. The check returns 1 for an absolute difference over two
+pixels and 2 for inconclusive input. Check the same pose at two
+separations and with frame generation off before changing the camera.
+
 ## HUD and occlusion controls
 
 Choose a sharp UI glyph on a dark panel. Select the same packed-eye crop in both views. Use `tests/disparity.py --hud-crop` to compare the centroid of pixels brighter than 160/255. Reject clipped or empty masks and inspect any displacement over one pixel. Test subtitles and moving interface elements separately.

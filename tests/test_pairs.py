@@ -5,6 +5,7 @@ import unittest
 
 import numpy as np
 
+import coplanar
 import occlusion_patch
 import pair_trace
 import pair_transition
@@ -99,6 +100,21 @@ class Views(unittest.TestCase):
         start = 90 + 10 * side
         background[:, start:start + 120] = self.front[:, :120]
         return background
+
+    def test_coplanar(self):
+        # Three features on a slanted plane. Move only the middle one.
+        subject = (144, 50, 32, 36)
+        refs = [(64, 50, 32, 36), (224, 50, 32, 36)]
+        for shift in (0, 11):
+            right = self.front.copy()
+            for x, dx in ((64, 4), (144, 6 + shift), (224, 8)):
+                right[:, x-dx-4:x-dx+36] = self.back[:, x-4:x+36]
+            result = coplanar.check((self.back, right), subject, refs, 24)
+            self.assertEqual(result, (6 + shift, 4, 8, 6))
+        with self.assertRaisesRegex(ValueError, "insufficient"):
+            coplanar.check((self.back, self.front), subject, refs, 24)
+        with self.assertRaisesRegex(ValueError, "bracket"):
+            coplanar.check((self.back, right), subject, refs[:1] * 2, 24)
 
     def test_occlusion(self):
         eyes = (self.view(1), self.view(-1))
