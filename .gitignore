@@ -1,0 +1,16 @@
+/build*/
+/dist/
+/.local/
+/.cache/
+compile_commands.json
+*.log
+*.dmp
+*.mdmp
+*.exe
+*.dll
+*.pdb
+*.zip
+*.7z
+*.png
+*.jpg
+*.raw
