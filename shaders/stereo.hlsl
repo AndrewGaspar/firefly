@@ -1,0 +1,35 @@
+// Half side-by-side depth reprojection. Read the centre frame once per eye.
+// Both views come from this frame, including during camera cuts.
+Texture2D<float4> colour : register(t0);
+Texture2D<float> depth : register(t1);
+SamplerState linearClamp : register(s0);
+
+cbuffer Projection : register(b0) {
+    float2 invDisplay;
+    int2 renderSize; // valid top-left region, before upscaling
+    float depthScale; // 1/z = raw * depthScale + depthBias
+    float depthBias;
+    float convergence;
+    float halfSeparation; // signed for eye swap, zero without fresh depth
+};
+
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    return float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, 0, 1);
+}
+
+float sampleDepth(int x, int y) {
+    return depth.Load(int3(clamp(int2(x, y), int2(0, 0), renderSize - 1), 0));
+}
+
+#define renderWidth renderSize.x
+#include "reproject.hlsli"
+
+float4 ps(float4 position : SV_Position) : SV_Target {
+    float2 uv = position.xy * invDisplay;
+    int eye = uv.x < 0.5 ? 1 : -1;
+    uv.x = frac(uv.x * 2);
+    [branch] if (halfSeparation != 0)
+        uv.x = reproject(uv.x, int(uv.y * renderSize.y), halfSeparation < 0 ? -eye : eye);
+    // The copy, SRV, and RTV have identical formats, preserving HDR10 or scRGB.
+    return colour.SampleLevel(linearClamp, uv, 0);
+}

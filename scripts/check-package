@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Check packaged files without Quiver, Proton, a game install, or GPU access."""
+import argparse
+import filecmp
+import re
+import subprocess
+import tomllib
+from pathlib import Path
+
+games = {"firefly": "steam:1888930", "jackson": "steam:2531310"}
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--latest-dlss", action="store_true")
+parser.add_argument("mod", choices=games, nargs="?")
+args = parser.parse_args()
+root = Path(__file__).resolve().parents[1]
+build = root / ("build-latest" if args.latest_dlss else "build")
+
+
+def require(test, message):
+    if not test:
+        raise SystemExit(f"{name}: {message}")
+
+
+for name in [args.mod] if args.mod else games:
+    lab = build / name / "mod"
+    package = build / name / "package"
+    files = package / "files"
+    manifest = tomllib.loads((package / "quiver-mod.toml").read_text())
+    options = tomllib.loads((package / "quiver-options.toml").read_text())
+    require(manifest["id"] == options["surface"] == name, "incorrect mod identity")
+    require(manifest["games"] == [games[name]], "incorrect game")
+    require(manifest["launch"]["dll"]["dxgi"] == "n,b", "missing native dxgi override")
+    require(options["file"]["ini"]["path"] == f"{name}.ini", "incorrect settings file")
+    metadata = {"quiver-mod.toml", "quiver-options.toml", "MinHook-LICENSE.txt"}
+    payload = {"dxgi.dll", f"{name}.ini"}
+    if args.latest_dlss:
+        payload.add("nvngx_dlss.dll")
+        if name == "jackson":
+            payload.add("nvngx_dlssg.dll")
+    for folder, expected in ((package, metadata | {"files"}), (files, payload), (lab, metadata | payload)):
+        diff = expected ^ {p.name for p in folder.iterdir()}
+        require(not diff, f"unexpected or missing entries under {folder}: {sorted(diff)}")
+    for item in metadata | payload:
+        other = (package if item in metadata else files) / item
+        require(filecmp.cmp(lab / item, other, shallow=False), f"lab and package disagree on {item}")
+
+    pe = subprocess.check_output(["x86_64-w64-mingw32-objdump", "-p", files / "dxgi.dll"], text=True)
+    require("pei-x86-64" in pe, "expected 64-bit PE")
+    imports = re.findall(r"DLL Name: (\S+)", pe.lower(), re.I)
+    for dll in imports:
+        require(not dll.startswith(("libgcc", "libstdc++", "libwinpthread", "dxgi.")), f"imports {dll}")
+    exports = pe.partition("Export Address Table --")[2]
+    for symbol in ("CreateDXGIFactory", "CreateDXGIFactory1", "CreateDXGIFactory2",
+                   "DXGIDeclareAdapterRemovalSupport", "DXGIGetDebugInterface1"):
+        require(re.search(rf"\b{symbol}$", exports, re.M), f"missing export {symbol}")
+    print(f"{name} {manifest['version']} OK ({len(payload)} payload files)")

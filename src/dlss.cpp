@@ -1,0 +1,312 @@
+#include "dlss.h"
+#include "log.h"
+#include "settings.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+#include <mutex>
+#ifdef _WIN32
+#include <windows.h>
+#include <MinHook.h>
+#endif
+
+namespace dlss {
+namespace {
+using U = uint32_t;
+constexpr U dlaaMode = 6;
+constexpr U superResolution = 0;
+constexpr U generation = 1000;
+
+// Only the fields used by these two Streamline versions. Keep all other
+// settings (HDR, exposure, callbacks, etc.) exactly as the game submitted.
+struct Size { U width, height; };
+struct LegacyOptions {
+    U mode;
+    Size output;
+    std::byte rest[28];
+};
+struct Header {
+    void* next;
+    U type, guidTail[3];
+    uint64_t version;
+};
+struct Viewport { Header header; U id; };
+struct Options {
+    Header header;
+    U mode;
+    Size output;
+    std::byte exposure[16];
+    U presets[6];
+    std::byte flags[4];
+};
+struct Optimal { Header header; Size render; float sharpness; Size min, max; };
+struct FgOptions { Header header; U mode, count; std::byte rest[72]; };
+struct FgState { Header header; uint64_t bytes; U status, minSize, presented, maxGenerated; };
+static_assert(sizeof(LegacyOptions) == 40 && sizeof(Viewport) == 40);
+static_assert(offsetof(Options, presets) == 60 && sizeof(Options) == 88);
+static_assert(sizeof(FgOptions) == 112 && offsetof(FgState, maxGenerated) == 52);
+
+using LegacySettings = bool(*)(U, const void*, void*);
+using LegacySet = bool(*)(U, const void*, U, U);
+using GetFunction = int(*)(U, const char*, void**);
+using GetOptimal = int(*)(const Options*, Optimal*);
+using SetOptions = int(*)(const Viewport*, const Options*);
+using SetFg = int(*)(const Viewport*, const FgOptions*);
+using GetFg = int(*)(const Viewport*, FgState*, const FgOptions*);
+
+std::atomic<LegacySettings> queryLegacy;
+std::atomic<LegacySet> submitLegacy;
+std::atomic<GetFunction> lookup;
+std::atomic<GetOptimal> query;
+std::atomic<SetOptions> submit;
+std::atomic<SetFg> submitFg;
+std::atomic<GetFg> queryFg;
+
+bool forceDlaa() {
+    // Lock the choice when the game asks about sizes. Changing the mode while
+    // the game is still rendering at a smaller resolution is unsafe.
+    static const bool enabled = [] { settings::init(); return settings::get().dlaa; }();
+    return enabled;
+}
+
+bool active(U mode, Size size) {
+    return mode >= 1 && mode <= dlaaMode && size.width && size.width <= 16384 &&
+           size.height && size.height <= 16384;
+}
+
+int model(bool legacy) {
+    int value = settings::get().model;
+    if (value < 10 || value > 13) return 0;
+#ifndef LATEST_DLSS
+    if (legacy || value > 11) {
+        static std::once_flag warning;
+        std::call_once(warning, [] { modLog("DLSS preset requires the --latest-dlss build"); });
+        return 0;
+    }
+#else
+    (void)legacy;
+#endif
+    return value;
+}
+
+#ifdef _WIN32
+// SL 1.4.7 predates DLSS preset fields. Supply the hints on the driver's
+// SuperSampling feature only, in the game's own NGX session.
+using Create = U(*)(void*, U, void*, void**);
+Create createOriginal;
+U create(void* list, U feature, void* params, void** handle) {
+    if (feature != 1 || !params) return createOriginal(list, feature, params, handle);
+    // MSVC reverses each overload group in NVSDK_NGX_Parameter's vtable.
+    // MinGW's C++ layout differs. Set(unsigned) is slot 4 in the driver.
+    auto table = *static_cast<void***>(params);
+    auto set = reinterpret_cast<void(*)(void*, const char*, U)>(table[4]);
+    const int preset = model(true);
+    if (preset) {
+        for (const char* key : {"DLSS.Hint.Render.Preset.DLAA", "DLSS.Hint.Render.Preset.Quality",
+                                "DLSS.Hint.Render.Preset.Balanced", "DLSS.Hint.Render.Preset.Performance",
+                                "DLSS.Hint.Render.Preset.UltraPerformance", "DLSS.Hint.Render.Preset.UltraQuality"})
+            set(params, key, preset);
+    }
+    const U result = createOriginal(list, feature, params, handle);
+    modLog("DLSS NGX creation preset=%d result=0x%x", preset, result);
+    return result;
+}
+
+void hookLegacyPreset() {
+    if (!model(true)) return;
+    auto core = GetModuleHandleW(L"_nvngx.dll");
+    if (!core) return;
+    static std::once_flag once;
+    std::call_once(once, [core] {
+        auto fn = reinterpret_cast<void*>(GetProcAddress(core, "NVSDK_NGX_D3D12_CreateFeature"));
+        auto result = MH_Initialize();
+        if (result == MH_OK || result == MH_ERROR_ALREADY_INITIALIZED)
+            result = MH_CreateHook(fn, reinterpret_cast<void*>(&create), reinterpret_cast<void**>(&createOriginal));
+        if (result == MH_OK) result = MH_EnableHook(fn);
+        modLog("DLSS NGX preset hook status=%d", int(result));
+    });
+}
+#else
+void hookLegacyPreset() {}
+#endif
+
+bool legacySettings(U feature, const void* data, void* out) {
+    if (feature != superResolution || !data || !out) return queryLegacy(feature, data, out);
+    auto options = *static_cast<const LegacyOptions*>(data);
+    if (!active(options.mode, options.output)) return queryLegacy(feature, data, out);
+    if (forceDlaa()) options.mode = dlaaMode;
+    hookLegacyPreset();
+    bool ok = queryLegacy(feature, &options, out);
+    Size size{};
+    if (ok) std::memcpy(&size, out, sizeof(size));
+    static std::atomic<unsigned> calls;
+    if (calls.fetch_add(1) < 12)
+        modLog("DLSS optimal mode=%u input=%ux%u output=%ux%u ok=%d", options.mode, size.width,
+               size.height, options.output.width, options.output.height, int(ok));
+    return ok;
+}
+
+bool legacySet(U feature, const void* data, U frame, U viewport) {
+    if (feature != superResolution || !data) return submitLegacy(feature, data, frame, viewport);
+    auto options = *static_cast<const LegacyOptions*>(data);
+    if (!active(options.mode, options.output)) return submitLegacy(feature, data, frame, viewport);
+    if (forceDlaa()) options.mode = dlaaMode;
+    hookLegacyPreset();
+    static std::atomic<U> lastMode;
+    if (lastMode.exchange(options.mode) != options.mode)
+        modLog("DLSS submit mode=%u output=%ux%u", options.mode, options.output.width, options.output.height);
+    return submitLegacy(feature, &options, frame, viewport);
+}
+
+// Jackson, Streamline 2.7.2. Only override known structures. Do not retain
+// chained extension pointers owned by the caller across frames.
+bool known(const Options* o) {
+    return o && o->header.type == 0x6ac826e4 && o->header.version == 3 && !o->header.next;
+}
+
+void apply(Options& options, int preset) {
+    if (!active(options.mode, options.output)) return;
+    if (forceDlaa()) options.mode = dlaaMode;
+    if (preset) std::fill_n(options.presets, 6, preset);
+}
+
+int optimal(const Options* data, Optimal* out) {
+    if (!known(data) || !out) return query(data, out);
+    settings::init();
+    Options options = *data;
+    apply(options, model(false));
+    int result = query(&options, out);
+    static std::atomic<unsigned> calls;
+    if (!result && calls.fetch_add(1) < 12)
+        modLog("DLSS optimal mode=%u input=%ux%u output=%ux%u", options.mode, out->render.width,
+               out->render.height, options.output.width, options.output.height);
+    return result;
+}
+
+template<class T> struct Current {
+    std::mutex mutex;
+    Viewport viewport{};
+    T original{};
+    int applied = -1;
+    bool valid = false;
+    void save(const Viewport* v, const T& o, int value) {
+        valid = v && v->header.type == 0x171b6435 && v->header.version == 1 && !v->header.next && o.mode;
+        if (valid) {
+            viewport = *v;
+            original = o;
+            applied = value;
+        }
+    }
+};
+Current<Options> sr;
+Current<FgOptions> fg;
+std::atomic<U> maxGenerated;
+
+int setOptions(const Viewport* view, const Options* data) {
+    std::lock_guard lock(sr.mutex);
+    sr.valid = false;
+    if (!known(data)) return submit(view, data);
+    settings::init();
+    Options options = *data;
+    int preset = model(false);
+    apply(options, preset);
+    int result = submit(view, &options);
+    if (preset != sr.applied)
+        modLog("DLSS submit mode=%u preset=%d output=%ux%u result=%d", options.mode, preset,
+               options.output.width, options.output.height, result);
+    if (!result) sr.save(view, *data, preset);
+    return result;
+}
+
+int getFg(const Viewport* view, FgState* state, const FgOptions* options) {
+    int result = queryFg(view, state, options);
+    if (!result && state && state->header.type == 0xcc8ac8e1 && state->header.version >= 2) {
+        U maximum = state->maxGenerated;
+        if (maxGenerated.exchange(maximum) != maximum)
+            modLog("DLSS-G capability maxGenerated=%u status=%u", maximum, state->status);
+    }
+    return result;
+}
+
+int sendFg(const Viewport* view, const FgOptions& data, int multiplier) {
+    FgOptions options = data;
+    // Never enable FG unless the game already prepared Reflex, resource tags
+    // and a compatible swap chain. Its temporary off transitions take priority.
+    if (options.mode && multiplier == 1) options.mode = 0;
+    if (options.mode && multiplier >= 2 && multiplier <= 6 && U(multiplier - 1) <= maxGenerated) {
+        options.mode = 1;
+        options.count = multiplier - 1;
+    }
+    int result = submitFg(view, &options);
+    if (fg.applied != multiplier)
+        modLog("DLSS-G requested=%d mode=%u generated=%u result=%d", multiplier, options.mode, options.count, result);
+    return result;
+}
+
+int setFg(const Viewport* view, const FgOptions* data) {
+    std::lock_guard lock(fg.mutex);
+    fg.valid = false;
+    if (!data || data->header.type != 0xfac5f1cb || data->header.version != 3 || data->header.next)
+        return submitFg(view, data);
+    settings::init();
+    int multiplier = settings::get().mfg;
+    int result = sendFg(view, *data, multiplier);
+    if (!result) fg.save(view, *data, multiplier);
+    return result;
+}
+
+template<class T> void* bind(void* fn, std::atomic<T>& original, T hook) {
+    if (fn && fn != reinterpret_cast<void*>(hook)) original.store(reinterpret_cast<T>(fn));
+    return fn ? reinterpret_cast<void*>(hook) : nullptr;
+}
+
+int getFunction(U feature, const char* name, void** fn) {
+    int result = lookup(feature, name, fn);
+    if (result || !name || !fn || !*fn) return result;
+    if (feature == superResolution) {
+        if (!std::strcmp(name, "slDLSSGetOptimalSettings")) *fn = bind(*fn, query, optimal);
+        if (!std::strcmp(name, "slDLSSSetOptions")) *fn = bind(*fn, submit, setOptions);
+    } else if (feature == generation) {
+        if (!std::strcmp(name, "slDLSSGGetState")) *fn = bind(*fn, queryFg, getFg);
+        if (!std::strcmp(name, "slDLSSGSetOptions")) *fn = bind(*fn, submitFg, setFg);
+    }
+    return result;
+}
+} // namespace
+
+void* wrap(const char* name, void* fn, bool legacy) {
+    if (!name || !fn) return fn;
+    if (legacy) {
+        if (!std::strcmp(name, "slGetFeatureSettings")) return bind(fn, queryLegacy, legacySettings);
+        if (!std::strcmp(name, "slSetFeatureConstants")) return bind(fn, submitLegacy, legacySet);
+    } else if (!std::strcmp(name, "slGetFeatureFunction")) {
+        return bind(fn, lookup, getFunction);
+    }
+    return fn;
+}
+
+void beforeEvaluate() {
+    if (!submit.load()) return;
+    std::lock_guard lock(sr.mutex);
+    if (!sr.valid) return;
+    int preset = model(false);
+    if (preset == sr.applied) return;
+    Options options = sr.original;
+    apply(options, preset);
+    int result = submit(&sr.viewport, &options);
+    modLog("DLSS live preset=%d result=%d", preset, result);
+    sr.applied = preset;
+}
+
+void beforePresent() {
+    if (!submitFg.load()) return;
+    std::lock_guard lock(fg.mutex);
+    if (!fg.valid) return;
+    int multiplier = settings::get().mfg;
+    if (multiplier == fg.applied) return;
+    sendFg(&fg.viewport, fg.original, multiplier);
+    fg.applied = multiplier;
+}
+} // namespace dlss

@@ -1,0 +1,16 @@
+[option."dlss.mfg"]
+type = "enum"
+label = "Frame generation multiplier"
+help = "Enable DLSS Frame Generation in the game first. Multipliers above 2× require Multi Frame Generation support."
+values = [
+  { value = "0", label = "Game setting" },
+  { value = "1", label = "Off" },
+  { value = "2", label = "2×" },
+  { value = "3", label = "3×" },
+  { value = "4", label = "4×" },
+  { value = "5", label = "5×" },
+  { value = "6", label = "6×" },
+]
+default = "0"
+experimental = true
+apply = "live"

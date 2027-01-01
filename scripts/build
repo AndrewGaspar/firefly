@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# scripts/build [--latest-dlss] [firefly|jackson|all] [cmake --build flags]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+latest=OFF
+out=build
+if [[ ${1-} == --latest-dlss ]]; then
+    latest=ON
+    out=build-latest
+    shift
+fi
+target=all
+case ${1-} in
+    firefly|jackson|all) target=$1; shift ;;
+    -*|'') ;;
+    *) echo "usage: scripts/build [--latest-dlss] [firefly|jackson|all] [cmake --build flags]" >&2; exit 2 ;;
+esac
+scripts/fetch-deps
+if [[ $latest == ON ]]; then
+    scripts/fetch-dlss
+fi
+cmake -S . -B "$out" -G Ninja --toolchain cmake/mingw-w64.cmake \
+    -DLATEST_DLSS="$latest" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build "$out" --target "$target" "$@"

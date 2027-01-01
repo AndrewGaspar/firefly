@@ -1,0 +1,10 @@
+id = "@MOD_ID@"
+name = "@MOD_NAME@"
+version = "@PROJECT_VERSION@"
+kind = "mod"
+games = ["steam:@STEAM_ID@"]
+description = "Experimental stereoscopic 3D and DLSS controls for @GAME_NAME@."
+save_compatible = true
+
+[launch]
+dll = { dxgi = "n,b" }

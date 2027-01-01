@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Linux x86-64 build dependencies. Only MinHook is linked into the mods.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p build/deps
+cd build/deps
+
+fetch() (
+    local dest=$1 sha=$2 url=$3
+    if [[ -f $dest/.sha256 && $(<"$dest/.sha256") == "$sha" ]]; then
+        return
+    fi
+    if [[ -e $dest ]]; then
+        echo "Please move the old or incomplete build/deps/$dest aside and retry." >&2
+        exit 1
+    fi
+    tmp=$(mktemp -d .fetch-XXXXXX)
+    trap 'rm -rf "$tmp"' EXIT
+    curl --fail --location --retry 2 --output "$tmp/archive" "$url"
+    echo "$sha  $tmp/archive" | sha256sum --check
+    mkdir "$tmp/unpacked"
+    tar -xzf "$tmp/archive" -C "$tmp/unpacked" --strip-components=1 --no-same-owner
+    echo "$sha" > "$tmp/unpacked/.sha256"
+    mv -T "$tmp/unpacked" "$dest"
+)
+
+fetch minhook 1aebeae4ca898330c507860acc2fca2eb335fe446a3a2b8444c3bf8b2660a14e \
+    https://codeload.github.com/TsudaKageyu/minhook/tar.gz/refs/tags/v1.3.4
+fetch dxc 71ee050836a94a9086dd8dfae37c7aa82e7bec55743f4601c3c38d6fb648f005 \
+    https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.10.2611/linux_dxc_2026_11_25.x86_x64.tar.gz

@@ -1,0 +1,10 @@
+[stereo]
+enabled=0
+separation=0.02
+convergence=3
+swap_eyes=0
+
+[dlss]
+dlaa=0
+model=0
+@MFG_INI@

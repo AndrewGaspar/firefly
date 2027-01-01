@@ -1,0 +1,227 @@
+#include "settings.h"
+#include "log.h"
+
+#include <windows.h>
+
+#include <charconv>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <string_view>
+
+#define QUIVER_MOD_VERSION MOD_VERSION
+#define QUIVER_MOD_IMPLEMENTATION
+#include "quiver_mod.h"
+
+namespace {
+std::wstring modFile(const wchar_t* suffix, bool log = false) {
+    wchar_t path[4096];
+    if (log) {
+        DWORD n = GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", path, std::size(path));
+        if (n && n < std::size(path)) return std::wstring(path, n) + L"\\" MOD_ID + suffix;
+    }
+    DWORD n = GetModuleFileNameW(nullptr, path, std::size(path));
+    if (!n || n >= std::size(path)) return {};
+    std::wstring dir(path, n);
+    dir.resize(dir.rfind(L'\\') + 1);
+    return dir + L"" MOD_ID + suffix;
+}
+}
+
+void modLog(const char* fmt, ...) {
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static HANDLE file = CreateFileW(modFile(L".log", true).c_str(), GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    char line[2048];
+    int n = std::snprintf(line, sizeof line, "[%llu %lu] ", GetTickCount64(), GetCurrentThreadId());
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(line + n, sizeof line - n - 1, fmt, ap);
+    va_end(ap);
+    DWORD len = static_cast<DWORD>(std::strlen(line));
+    line[len++] = '\n';
+    DWORD written;
+    AcquireSRWLockExclusive(&lock);
+    WriteFile(file, line, len, &written, nullptr);
+    ReleaseSRWLockExclusive(&lock);
+}
+
+namespace settings {
+namespace {
+using std::string_view;
+constexpr bool jackson = string_view(MOD_ID) == "jackson";
+constexpr const char* options[] = {
+    "stereo.enabled", "stereo.separation", "stereo.convergence", "stereo.swap_eyes",
+    "dlss.dlaa", "dlss.model", "dlss.mfg"
+};
+constexpr size_t count = std::size(options) - !jackson;
+bool live(string_view id) {
+    return id.starts_with("stereo.") || (jackson && (id == "dlss.model" || id == "dlss.mfg"));
+}
+
+quiver_mod* sdk;
+SRWLOCK valueLock = SRWLOCK_INIT, pollLock = SRWLOCK_INIT;
+Settings active;
+
+void publish(const Settings& s, const char* source) {
+    AcquireSRWLockExclusive(&valueLock);
+    active = s;
+    ReleaseSRWLockExclusive(&valueLock);
+    modLog("%s: enabled=%d separation=%.4f convergence=%.2f swap_eyes=%d dlaa=%d model=%d mfg=%d",
+           source, s.enabled, s.separation, s.convergence, s.swapEyes, s.dlaa, s.model, s.mfg);
+}
+
+bool toggle(string_view value, bool& dest) {
+    if (value == "1" || value == "true") dest = true;
+    else if (value == "0" || value == "false") dest = false;
+    else return false;
+    return true;
+}
+
+template<typename T>
+bool number(string_view value, T lo, T hi, T& dest) {
+    T v{};
+    auto end = value.data() + value.size();
+    auto result = std::from_chars(value.data(), end, v);
+    if (result.ec != std::errc{} || result.ptr != end || !(v >= lo && v <= hi)) return false;
+    dest = v;
+    return true;
+}
+
+bool set(Settings& s, string_view id, string_view value) {
+    if (value.empty()) return false;
+    if (id == "stereo.enabled") return toggle(value, s.enabled);
+    if (id == "stereo.separation") return number(value, 0.f, 0.08f, s.separation);
+    if (id == "stereo.convergence") return number(value, 0.1f, 50.f, s.convergence);
+    if (id == "stereo.swap_eyes") return toggle(value, s.swapEyes);
+    if (id == "dlss.dlaa") return toggle(value, s.dlaa);
+    if (id == "dlss.model") {
+        if (value == "0") { s.model = 0; return true; }
+        return number(value, 10, 13, s.model);
+    }
+    return jackson && id == "dlss.mfg" && number(value, 0, 6, s.mfg);
+}
+
+int onValues(void*, const quiver_value* data, int n) {
+    Settings next = get();
+    for (int i = 0; i < n; ++i) {
+        const auto& v = data[i];
+        if (!live(v.id) || !v.text || !set(next, v.id, v.text))
+            quiver_reject(sdk, v.id, "Unsupported value or option requires a restart");
+    }
+    publish(next, "Quiver settings");
+    return 0;
+}
+
+string_view trim(string_view text) {
+    auto start = text.find_first_not_of(" \t\r");
+    if (start == string_view::npos) return {};
+    return text.substr(start, text.find_last_not_of(" \t\r") - start + 1);
+}
+
+bool parseIni(string_view text, Settings& result) {
+    string_view section;
+    bool found = false;
+    while (!text.empty()) {
+        auto end = text.find('\n');
+        auto line = text.substr(0, end);
+        text.remove_prefix(end == string_view::npos ? text.size() : end + 1);
+        line = trim(line.substr(0, line.find_first_of(";#")));
+        if (line.empty()) continue;
+        if (line.front() == '[' && line.back() == ']') {
+            section = trim(line.substr(1, line.size() - 2));
+            continue;
+        }
+        auto eq = line.find('=');
+        if (eq == string_view::npos) return false;
+        auto key = trim(line.substr(0, eq));
+        for (size_t i = 0; i < count; ++i) {
+            string_view id = options[i];
+            auto dot = id.find('.');
+            if (section != id.substr(0, dot) || key != id.substr(dot + 1)) continue;
+            if (!set(result, id, trim(line.substr(eq + 1)))) return false;
+            found = true;
+        }
+    }
+    return found;
+}
+
+void readIni(bool startup) {
+    static const auto path = modFile(L".ini");
+    static FILETIME stamp{};
+    static Settings previous;
+    WIN32_FILE_ATTRIBUTE_DATA attr;
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attr) ||
+        !CompareFileTime(&stamp, &attr.ftLastWriteTime)) return;
+    char data[8192];
+    DWORD size = attr.nFileSizeLow;
+    if (!size || size > sizeof data || attr.nFileSizeHigh) return;
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                              nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    DWORD len;
+    bool read = ReadFile(file, data, size, &len, nullptr) && len == size;
+    CloseHandle(file);
+    if (!read) return;
+    stamp = attr.ftLastWriteTime;
+    Settings parsed;
+    if (!parseIni({data, len}, parsed)) {
+        modLog("Invalid " MOD_ID ".ini, keeping previous settings");
+        return;
+    }
+    Settings next = parsed;
+    if (!startup) {
+        // The SDK can apply a session-only override without rewriting the INI.
+        // File edits should only replace values that actually changed on disk.
+        next = get();
+        if (parsed.enabled != previous.enabled) next.enabled = parsed.enabled;
+        if (parsed.separation != previous.separation) next.separation = parsed.separation;
+        if (parsed.convergence != previous.convergence) next.convergence = parsed.convergence;
+        if (parsed.swapEyes != previous.swapEyes) next.swapEyes = parsed.swapEyes;
+        if (jackson && parsed.model != previous.model) next.model = parsed.model;
+        if (jackson && parsed.mfg != previous.mfg) next.mfg = parsed.mfg;
+    }
+    previous = parsed;
+    publish(next, startup ? "settings loaded" : "settings reloaded");
+}
+}
+
+void init() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        readIni(true);
+        sdk = quiver_open(MOD_ID, nullptr, QUIVER_POLL | QUIVER_NO_SNAPSHOT);
+        quiver_on_values_cb(sdk, onValues, nullptr);
+        for (size_t i = 0; i < count; ++i)
+            if (live(options[i])) quiver_handle_option(sdk, options[i]);
+        modLog(MOD_NAME " " MOD_VERSION " initialized");
+    });
+}
+
+Settings get() {
+    AcquireSRWLockShared(&valueLock);
+    Settings snapshot = active;
+    ReleaseSRWLockShared(&valueLock);
+    return snapshot;
+}
+
+void poll() {
+    if (!TryAcquireSRWLockExclusive(&pollLock)) return;
+    static ULONGLONG nextRead;
+    auto now = GetTickCount64();
+    if (now >= nextRead) {
+        nextRead = now + 250;
+        readIni(false);
+    }
+    quiver_poll(sdk);
+    ReleaseSRWLockExclusive(&pollLock);
+}
+
+void report(bool stereoActive) {
+    quiver_set_stereo_eye_order(sdk, stereoActive && get().swapEyes);
+    quiver_set_stereo_layout(sdk, stereoActive ? "hsbs" : "mono");
+}
+}
