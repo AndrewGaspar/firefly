@@ -154,3 +154,22 @@ Separate 16-image pans in both games passed the [release stereo and repeat check
 The mod waits for matching inputs before using an eye's depth, motion or colour. In one earlier Firefly diagnostic run, the right capture overlapped the left presentation and missed a guide. The game displayed the original pair, warmed both histories on the following pair and resumed interpolation on the next. The release briefly retries that handoff. A missing or stale guide can still interrupt processing.
 
 The [HUD checks](stereo.md#neural-rendering-and-the-interface) compare the original and composited renders before interpolation. Firefly preserved 104,338 fully protected gameplay pixels in one 4K diagnostic frame. Text already drawn into the scene, an unavailable pre-HUD image and interpolation can each affect the final appearance.
+
+### Jackson at sunset, Quality K versus Balanced M
+
+**Quality K** delivered slightly more real camera pairs per second in this Part II Prologue scene. We tested the two profiles in that order, restarting Jackson for each and loading the same horseback checkpoint near the garage. Both used an RTX 5090, 3840×2160 SDR half-SBS, independent cameras, DLSS 5 Subtle B at 100% blend, 4× generation, a 165 Hz cap and the VSync override. We left Dynamic 60 selected in the game.
+
+NGX confirmed the selected preset for both eyes. Quality K used a 2560×1440 input per eye. For Balanced M, NGX created each feature at 2227×1253 and the game supplied a 2232×1256 render area. Jackson upscaled each eye to 3840×2160 before packing the pair.
+
+After a 45-second warmup, we repeated a 14-second stationary view and a 12-second pan of about 35° twice per profile. Counts sum both takes. Rates and the 99th percentile of the interval between Vulkan presentations are medians across the two takes.
+
+| View | DLSS | Real pairs | Vulkan presents | Real pairs/s | Presents/s | p99 interval |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Stationary | Quality K | 828 | 3,312 | 29.56 | 118.27 | 10.75 ms |
+| Stationary | Balanced M | 814 | 3,257 | 29.09 | 116.32 | 10.82 ms |
+| Pan | Quality K | 719 | 2,878 | 29.96 | 119.86 | 11.04 ms |
+| Pan | Balanced M | 711 | 2,845 | 29.64 | 118.55 | 10.87 ms |
+
+Each complete pair produced three interpolations. Timing windows can start or end partway through a group of four presentations. These intervals measure presentation pacing and cannot establish input latency.
+
+In separate captures, Balanced M looked a little crisper at rest. Grass and fence detail looked similar during the pan, and fine foliage appeared steadier with Quality K. Each motion sample covered only 16 presentations, about 0.13 seconds. The horse swayed and the rider's pose and camera position differed slightly between captures. This comparison changed both the input resolution and the preset, so it cannot isolate the effect of K or M alone or predict performance in other scenes.
