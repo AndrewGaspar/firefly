@@ -143,8 +143,10 @@ void checkPrepared() {
     settings::reportPair({}, true, "Waiting for matching eyes");
     expect({"Waiting for a complete camera pair"});
     Sleep(110);
+    settings::reportSyncOverride(true);
     settings::reportPair({2, 1, 1, true}, true);
-    expect({"2x requested, stereo pairs", "\"2\":2"});
+    expect({"2x requested, stereo pairs", "VSync off", "\"2\":2"});
+    settings::reportSyncOverride(false);
     Sleep(110);
     fg::blocker = "Turn off VSync";
     settings::reportPair({4, 2, 1, true}, true);

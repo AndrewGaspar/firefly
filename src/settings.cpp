@@ -10,6 +10,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <charconv>
 #include <cstdarg>
 #include <cstdio>
@@ -106,6 +107,7 @@ quiver_mod* sdk;
 quiver_metric packing, pairStatus, scaling, frameGeneration, renderSettings, presented;
 SRWLOCK valueLock = SRWLOCK_INIT, pollLock = SRWLOCK_INIT;
 Settings active;
+std::atomic<bool> syncOverridden;
 
 void publish(const Settings& s, const char* source) {
     AcquireSRWLockExclusive(&valueLock);
@@ -461,6 +463,11 @@ void poll() {
     ReleaseSRWLockExclusive(&pollLock);
 }
 
+void reportSyncOverride(bool applied) {
+    if (syncOverridden.exchange(applied) != applied)
+        modLog("DLSS-G VSync: %s", applied ? "launch override, interval 1 -> 0" : "using game interval");
+}
+
 static void reportFrame(const eyes::Frame* frame, bool packed, const char* pairIssue) {
     const Settings s = get();
     const bool wantsStereo = s.enabled && s.separation > 0;
@@ -587,8 +594,9 @@ static void reportFrame(const eyes::Frame* frame, bool packed, const char* pairI
         } else if (direct && !dlss::superResolutionActive()) status = "Select fixed DLSS or DLAA";
         else if (wantsStereo && !showingPair) status = "Waiting for a complete camera pair";
         else {
-            std::snprintf(text, sizeof text, "%dx requested, %s, limit %ux", s.mfg,
-                          wantsStereo ? "stereo pairs" : direct ? "mono" : "in-game", limit);
+            std::snprintf(text, sizeof text, "%dx requested, %s, limit %ux%s", s.mfg,
+                          wantsStereo ? "stereo pairs" : direct ? "mono" : "in-game", limit,
+                          syncOverridden.load() ? ", VSync off" : "");
             status = text;
             ratio = direct ? fg::presentationRatio() : dlss::presentationRatio();
         }

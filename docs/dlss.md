@@ -7,11 +7,11 @@ Choose a fixed DLSS quality mode in the game. The overrides modify an existing D
 | DLSS render resolution | Live on supported game builds | Live on supported game builds |
 | Force DLAA | Requires the updated DLSS runtime | Live with DLSS active |
 | DLSS model | Live with the optional runtime | Live with DLSS active |
-| Frame generation multiplier | Live 2–6× after optional startup preparation | Live 2–4× or up to 6× with newer Streamline |
-| Frame generation cap | Live while prepared | Game and Streamline handle pacing |
+| Frame generation multiplier | Live 2–6× after optional startup preparation | Live 2–6× after startup preparation, or native 2–4× to 6× depending on Streamline |
+| Frame generation cap | Live while prepared | Live while prepared |
 | DLSS 5 neural rendering | Live in the private build | Live in the private build |
 
-**Use a mono profile for frame generation.** Both mods suspend NVIDIA generation while stereo has nonzero separation. Jackson restores the requested multiplier on returning to mono. Interpolating a packed stereo image with mono guides can produce alternating flat and stereo frames. If the game uses FSR frame generation, turn it off before using stereo.
+For stereo with frame generation, use **Independent cameras** and [prepare the mod's DLSS frame generation path](#setting-up-frame-generation) before launch. Leave the game's own frame generation off. This experimental option requires updated NVIDIA runtimes. Legacy depth reprojection pauses generation.
 
 ## Independent cameras and temporal history
 
@@ -33,22 +33,25 @@ For Jackson with a compatible GPU, `scripts/build --latest-dlss --streamline jac
 
 ## Setting up frame generation
 
-### Firefly
+### Independent cameras in both games
 
-Part I includes FSR 3.1 frame generation. Its original Streamline installation lacks DLSS-G. Firefly's optional build uses the game's NGX session and a separate D3D12 presentation path. This is experimental.
+1. Install the `--latest-dlss` build. Disable in-game frame generation, dynamic resolution, VSync and HDR. Choose a fixed DLSS quality level. Check VSync again after restarting the game. If the game restores VSync, set `sync.vsync=off` explicitly in [Quiver Tweaks](settings.md#frame-generation-with-independent-cameras). With generation prepared, the mod honors this override on compatible SDR full-frame interval-one presents and leaves tearing flags unchanged.
+2. Turn on **Prepare DLSS frame generation** in Quiver and restart. The corresponding INI key is `prepare_mfg=1` under `[dlss]`. Preparation reserves extra buffers.
+3. Enable **Half side-by-side 3D** and **Independent cameras**. For native-resolution anti-aliasing, select **Force DLAA** or choose **DLAA** under **DLSS render resolution**.
+4. Start at **2×** and check **Presents per frame/pair** during gameplay. Four presentations per pair at 4× consist of three interpolated stereo images and one fully rendered pair. **Off** and **Game setting** both stop direct generation. Clear the preparation option and restart to release the buffers.
+5. Set `mfg_hz` to 60–480 Hz for a combined output cap, or 0 for uncapped. On a 165 Hz display, try 165 with 2× first. At 4× the cap allows at most 41.25 new pairs per second. **At 5× and 6× the same cap allows only 33 and 27.5 pairs per second.** Input can feel less responsive even if the display updates smoothly.
 
-1. Use the `--latest-dlss` build. Select **Prepare DLSS frame generation** before launch. The corresponding INI key is `prepare_mfg=1` under `[dlss]`.
-2. Use fixed-quality DLSS with stereo, HDR, VSync and the game's own frame generation off. The game may restore VSync on startup. Check the display menu if the multiplier stays unavailable.
-3. Once the scene is running, select 2× to 6× up to the limit reported by NGX. **Off** and **Game setting** both stop Firefly from generating frames. Turn off preparation at the next launch to remove the virtual buffers and their extra copy.
-4. Set a cap for the combined output if desired. The live `mfg_hz` value accepts 60–480 Hz or 0 for uncapped. On a 165 Hz display, try 165 with 2× first. The cap runs on the game's presentation thread. At 4× and 165 Hz the maximum real-frame rate is about 41 fps. **At 5× and 6× the same cap allows only 33 and 27.5 real fps respectively.** Input may feel less responsive even when motion appears smooth.
+Each mod uses the game's NGX session. At each DLSS evaluation it captures that eye's motion vectors, depth and camera constants. Generation waits until both captures reach the presenting queue and the two full-resolution colours belong to the same pair. Each eye has its own DLSS-G feature. The presenter packs left and right interpolations at the same point in time into a single half-SBS image, then restores the real pair after the last interpolation. The final game images include the HUD, so moving text and indicators may show interpolation artifacts.
 
-The game uses a three-buffer rotation even when additional frames advance the physical swapchain. Firefly keeps those indices independent. It captures depth and motion at DLSS evaluation, checks that the command list reached the presenting queue, saves the real image and requests intermediate frames at presentation time. Menus without new DLSS inputs pass through. There is no separate HUD layer for interpolation.
+A virtual swapchain lets the game advance its logical buffer without displaying an unfinished left eye. Menus without new DLSS inputs pass through. Generation skips invalid pairs and warms up after camera cuts. A size change must remain stable for 30 complete pairs before the mod recreates generation resources. Switching back to mono with preparation enabled uses one DLSS-G feature.
 
-At 4K DLAA and 4×, budget about 760 MiB for the virtual buffers, guide copies, saved real frames and generated images alone. NGX and driver allocations are additional. Turning generation off keeps these resources ready for a live restart. If the render size changes, generation waits for 30 consecutive frames at a stable size before rebuilding the feature.
+Memory use grows with resolution and multiplier. At 3840×2160 with 32-bit colour and 4× generation, three in-flight pairs can require about 570 MiB just for the 18 generated eye images. Guide copies, saved images, virtual buffers, NGX and driver allocations are additional.
 
-### Jackson
+For a lab check, set `QUIVER_PAIR_TRACE=1` and `FIREFLY_FG_METRICS=1`. Run `python3 tests/mfg_trace.py LOG --first N --last M --multiplier 4` over a steady range of completed pairs at 4×. The checker expects six successful NGX evaluations, three generated presents and one real present in each group. It measures the API boundary. To verify the images reaching the display pipeline, check the [captured stereo output](../research/pairs/README.md) too.
 
-Enable DLSS Frame Generation in the game first. The game controls Reflex, tagged buffers, swapchain setup and temporary pauses. The mod can suppress generation or request a fixed multiplier up to the runtime's reported maximum. A 4× request adds three images per real frame. Select **Game setting** to restore the multiplier last requested by the game.
+### Native frame generation in Jackson
+
+For mono play with **Prepare DLSS frame generation** off, enable DLSS Frame Generation in the game. The game controls Reflex, tagged buffers, swapchain setup and temporary pauses. Jackson can suppress generation or request a fixed multiplier up to the runtime's reported maximum. Select **Game setting** to restore the multiplier last requested by the game.
 
 If Streamline rejects a request to disable DLSS frame generation or reports unfamiliar options, Jackson stays in mono. Turn off frame generation in the game to resume stereo.
 
@@ -64,9 +67,9 @@ For a custom percentage, turn off frame generation and dynamic resolution and ch
 
 DLAA requests Streamline mode 6 for both optimal render size and evaluation. A change to render size requires buffer reallocation. Check the mod log for matching input and output sizes and confirm the tagged depth extent during gameplay.
 
-For live resolution changes in either game, turn off frame generation first. Jackson switched from 4K DLAA to Balanced and back with the original Streamline 2.7.2. We also tested [switching between DLAA and fixed DLSS Quality](jackson.md#live-dlaa-and-sound-checks) during gameplay with Streamline 2.14.16.
+Turn off in-game frame generation before live resolution changes. Jackson switched from 4K DLAA to Balanced and back with the original Streamline 2.7.2. We also tested [switching between DLAA and fixed DLSS Quality](jackson.md#live-dlaa-and-sound-checks) during gameplay with Streamline 2.14.16.
 
-* **Firefly** intercepts the legacy settings and constants queries. Its Streamline version lacks preset fields, so it supplies six preset hints during NGX Super Sampling creation. For live DLAA or model changes, turn off frame generation and keep DLSS active. Firefly asks the engine to drain its queue, release Streamline resources and recalculate the render size. On an RTX 5090 this took about 38–54 ms during stereo gameplay. A brief hitch is normal.
+* **Firefly** intercepts the legacy settings and constants queries. Its Streamline version lacks preset fields, so it supplies six preset hints during NGX Super Sampling creation. For live DLAA or model changes, keep DLSS active with in-game frame generation off. Firefly asks the engine to drain its queue, release Streamline resources and recalculate the render size. On an RTX 5090 this took about 38–54 ms during stereo gameplay. A brief hitch is normal.
 * **Jackson** wraps the functions the game obtains through [Streamline](https://github.com/NVIDIA-RTX/Streamline/tree/v2.7.2/include). It retains the original scene options and reapplies a changed preset at DLSS evaluation. Unknown structure versions and chained extensions pass through.
 
 ## Lab evidence

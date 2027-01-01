@@ -15,6 +15,7 @@ float presentationRatio();
 bool tracking(); // install command queue markers for either optional path
 void colorSpace(DXGI_COLOR_SPACE_TYPE value);
 bool neuralAllowed(); // build eligibility before startup options are loaded
+bool sdrOutput();
 bool neuralAvailable();
 bool neuralActive();
 void initialize(ID3D12CommandQueue* queue);

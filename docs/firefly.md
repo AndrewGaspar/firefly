@@ -349,6 +349,13 @@ found that the buffer the engine wrote could differ from the current
 swap-chain index. Check the displayed eye order with foreground
 geometry on each launch, including after a live reset.
 
+In an instrumented 1080p run the game wrote buffers 1, 2 and 0
+while DXGI reported 0, 1 and 2 respectively. A diagnostic camera
+offset applied once per four renders appeared on the intended phase
+in both ten-present samples. `research/pairs/pulse.py --require-offset`
+measured 7.52 times the next largest response at the title and 3.67
+times in the bedroom. The test used a stationary camera in each scene.
+
 The opening cinematic passed the clock, camera, history and presentation
 trace checks across 3,351 consecutive pairs. All 6,702 GPU markers
 matched. Five resets started fresh histories in both eyes, with no

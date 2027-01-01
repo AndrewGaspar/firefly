@@ -20,6 +20,7 @@
 #include "fg.h"
 #include "flip.h"
 #include "flip_policy.h"
+#include "sync_policy.h"
 #include "log.h"
 #include "settings.h"
 #include "stereo.h"
@@ -446,9 +447,20 @@ HRESULT STDMETHODCALLTYPE getBuffer(IDXGISwapChain* chain, UINT i, REFIID iid, v
 struct Display {
     bool held{};
     UINT64 pair{};
+    LARGE_INTEGER start{};
 };
 
-Display beforePresent(IDXGISwapChain* chain, UINT interval, UINT flags, fg::Present real) {
+bool launchSyncOff() {
+    static const bool off = [] {
+        char dxvk[4096]{}, vkd3d[64]{};
+        auto n = GetEnvironmentVariableA("DXVK_CONFIG", dxvk, sizeof dxvk);
+        auto m = GetEnvironmentVariableA("VKD3D_SWAPCHAIN_PRESENT_MODE", vkd3d, sizeof vkd3d);
+        return n < sizeof dxvk && m < sizeof vkd3d && flip::syncOff({dxvk, n}, {vkd3d, m});
+    }();
+    return off;
+}
+
+Display beforePresent(IDXGISwapChain* chain, UINT& interval, UINT flags, fg::Present real) {
     if (flags & DXGI_PRESENT_TEST) return {};
     static std::atomic<bool> entered;
     const bool first = !entered.load(std::memory_order_relaxed) && !entered.exchange(true);
@@ -460,6 +472,16 @@ Display beforePresent(IDXGISwapChain* chain, UINT interval, UINT flags, fg::Pres
     auto s = settings::get();
     const bool expectsProxy = flip::requested();
     const bool virtualized = expectsProxy && flip::blit(chain, queue.Get());
+    if (s.prepareMfg) {
+        const flip::SyncPolicy sync{launchSyncOff(), fg::requested(), virtualized, real != nullptr,
+            fg::sdrOutput(), graphics::nativeFgDisabled() && !dlss::gameFrameGenerationEnabled() &&
+                             dlss::stereoCompatible()};
+        const bool overrideSync = sync.overrideInterval(interval, flags);
+        settings::reportSyncOverride(overrideSync);
+        // Use the same interval for generated and real Present/Present1
+        // calls. The game retains its own setting and its original flags.
+        if (overrideSync) interval = 0;
+    }
     const bool packed = wantsStereo(s);
     const auto frame = eyes::present();
     // Advance the game's logical buffer even for a held left
@@ -486,13 +508,14 @@ Display beforePresent(IDXGISwapChain* chain, UINT interval, UINT flags, fg::Pres
     const bool generate = policy.allowGeneration(frame, completed);
     fg::present(chain, queue.Get(), interval, flags, generate ? real : nullptr, virtualized,
                 frame, completed);
-    return {result.held, completed && virtualized && s.mfg >= 2 ? frame.pair : 0};
+    Display display{result.held, completed && virtualized && s.mfg >= 2 && pairTrace() ? frame.pair : 0};
+    if (display.pair) QueryPerformanceCounter(&display.start);
+    return display;
 }
 
 void afterPresent(IDXGISwapChain* chain, UINT flags, Display display, HRESULT hr) {
     if (flags & DXGI_PRESENT_TEST) return;
-    if (flip::requested()) flip::advance(chain, hr);
-    if (display.pair && pairTrace()) {
+    if (display.pair) {
         LARGE_INTEGER now{};
         QueryPerformanceCounter(&now);
         static const auto frequency = [] {
@@ -500,9 +523,10 @@ void afterPresent(IDXGISwapChain* chain, UINT flags, Display display, HRESULT hr
             QueryPerformanceFrequency(&f);
             return f.QuadPart;
         }();
-        modLog("MFG real pair=%llu result=%#x qpc=%llu frequency=%llu",
-               display.pair, unsigned(hr), UINT64(now.QuadPart), UINT64(frequency));
+        modLog("MFG real pair=%llu result=%#x qpc=%llu frequency=%llu start=%llu",
+               display.pair, unsigned(hr), UINT64(now.QuadPart), UINT64(frequency), UINT64(display.start.QuadPart));
     }
+    if (flip::requested()) flip::advance(chain, hr);
 }
 
 void beforeResize(IDXGISwapChain* chain) {

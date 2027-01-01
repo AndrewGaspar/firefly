@@ -46,6 +46,7 @@ struct Settings {
 void init();
 void poll();
 Settings get();
+void reportSyncOverride(bool applied);
 // Call for depth reprojection and mono. Camera rendering reports once per
 // eye, with the actual output layout and the reason for any missing pair.
 void report(bool stereoActive);

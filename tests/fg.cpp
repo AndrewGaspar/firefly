@@ -62,7 +62,7 @@ void check(const std::string_view scenario) {
     if (expectProxy) {
         limit = 4;
         step(0, DXGI_PRESENT_ALLOW_TEARING);
-        assert(prepared() && enabled() && maxMultiplier() == 4);
+        assert(prepared() && enabled() && sdrOutput() && maxMultiplier() == 4);
         s.scale = 75;
         assert(!enabled());
         s.scale = 0;
@@ -78,6 +78,26 @@ void check(const std::string_view scenario) {
         s.enabled = true;
         s.dlaa = true;
         assert(enabled());
+        eyes::Frame l{123, 62, 0, true};
+        eyes::Frame r{124, 62, 1, true};
+        assert(classify(l, l, true) == GuideUse::retain);
+        assert(classify(r, l, true) == GuideUse::retain);
+        assert(classify(l, r, true) == GuideUse::left);
+        assert(classify(r, r, true) == GuideUse::right);
+        assert(classify(l, r, false) == GuideUse::discard);
+        assert(classify({}, r, true) == GuideUse::discard);
+        assert(&guideSet(l) != &guideSet(r));
+        guideSet(l).depth.width = 1920;
+        guideSet(r).depth.width = 3840;
+        assert(guideSet(l).depth.width == 1920 && guideSet(r).depth.width == 3840);
+        l.swap = true;
+        assert(classify(l, r, true) == GuideUse::discard);
+        l.swap = false;
+        --l.number;
+        assert(classify(l, r, true) == GuideUse::discard);
+        ++l.number;
+        --l.pair;
+        assert(classify(l, r, true) == GuideUse::discard);
         s.independent = false;
         assert(!enabled());
         s.independent = true;
@@ -90,7 +110,7 @@ void check(const std::string_view scenario) {
         graphics::disabled = true;
         colorSpace(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
         assert(!prepared() && !enabled());
-        assert(std::string_view(presentationIssue()) == "Turn off HDR");
+        assert(!sdrOutput() && std::string_view(presentationIssue()) == "Turn off HDR");
         colorSpace(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
         step(0, 0, false);
         assert(!prepared() && !enabled());

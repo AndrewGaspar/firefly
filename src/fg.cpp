@@ -2,6 +2,7 @@
 #include "fg_camera.h"
 #include "stereo.h"
 #include "fg_metrics.h"
+#include "fg_pacer.h"
 #include "fg_motion.h"
 #include "dlss.h"
 
@@ -14,12 +15,12 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <chrono>
-#include <charconv>
 #include <atomic>
 #include <cmath>
 #include <cstring>
 #include <mutex>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace fg {
@@ -159,64 +160,6 @@ std::atomic<bool> sdr{true}, compatiblePresent, syncRequested, neuralSupported, 
 std::atomic<UINT> limit;
 std::atomic<float> measured;
 std::atomic<UINT> pendingDrops, busyDrops, lockDrops;
-
-// Optional cap in physical presents/sec. Schedule from Present *entry*, so
-// time blocked in DXGI counts toward the interval. Do not catch up a missed
-// deadline by issuing a burst. Leave history resets and loading screens alone.
-struct Pacer {
-    Clock::time_point previous{};
-    UINT intervals{}, late{};
-    double sumMs{}, sumSquares{};
-    int hz{};
-    void configure(int cap) {
-        static const int labRate = [] {
-            if (!isolated()) return 0;
-            char value[8]{};
-            DWORD n = GetEnvironmentVariableA("FIREFLY_FG_HZ", value, sizeof value);
-            if (!n || n >= sizeof value) return 0;
-            int rate{};
-            auto [end, error] = std::from_chars(value, value + n, rate);
-            if (error != std::errc{} || end != value + n || rate < 60 || rate > 480) return 0;
-            return rate;
-        }();
-        if (cap == 0) cap = labRate;
-        if (cap < 60 || cap > 480) cap = 0;
-        if (hz == cap) return;
-        *this = {};
-        hz = cap;
-        modLog(MOD_NAME " DLSS-G cap=%d Hz", hz);
-    }
-    void present() {
-        using namespace std::chrono;
-        if (!hz && !metrics::requested()) return;
-        auto now = Clock::now();
-        if (previous != Clock::time_point{} && now - previous < milliseconds(80)) {
-            if (hz) {
-                const auto due = previous + nanoseconds(1000000000 / hz);
-                while (now < due) {
-                    const auto us = duration_cast<microseconds>(due - now).count();
-                    if (us >= 1600) Sleep(DWORD((us - 600) / 1000));
-                    else if (us >= 150) SwitchToThread();
-                    else YieldProcessor();
-                    now = Clock::now();
-                }
-            }
-            const double ms = duration<double, std::milli>(now - previous).count();
-            sumMs += ms;
-            sumSquares += ms * ms;
-            if (hz && ms * hz > 1500.) ++late;
-            if (++intervals == 600) {
-                auto mean = sumMs / intervals;
-                auto sigma = std::sqrt(std::max(0., sumSquares / intervals - mean * mean));
-                modLog(MOD_NAME " DLSS-G pacing targetHz=%d callsHz=%.1f meanMs=%.3f stddevMs=%.3f late=%u",
-                       hz, 1000. / mean, mean, sigma, late);
-                intervals = late = 0;
-                sumMs = sumSquares = 0;
-            }
-        }
-        previous = now;
-    }
-};
 
 struct Generator {
     ComPtr<ID3D12Device> device;
@@ -517,7 +460,7 @@ struct Generator {
         transition(list, f.real.Get(), dest, read);
 
         if (neuralMode()) { infer(f, back.Get(), q); return; }
-        pacer.configure(interval ? -1 : settings::get().mfgHz);
+        pacer.configure(interval ? -1 : settings::get().mfgHz, isolated(), left ? count + 1 : 0);
         static const bool trace = [] {
             char v[2]{};
             return metrics::requested() || (GetEnvironmentVariableA("QUIVER_PAIR_TRACE", v, 2) == 1 && v[0] == '1');
@@ -578,13 +521,15 @@ struct Generator {
             }
             if (!f.submit(q)) { stop("generated submission"); return; }
             changed = true;
-            pacer.present();
+            pacer.present(i == 0);
+            LARGE_INTEGER start{};
+            if (trace) QueryPerformanceCounter(&start);
             HRESULT hr = original(chain, interval, flags);
             if (trace || hr != S_OK) {
                 LARGE_INTEGER time{};
                 QueryPerformanceCounter(&time);
-                modLog("MFG generated pair=%llu index=%u count=%u result=%#x qpc=%llu",
-                       f.eye.pair, i + 1, count, UINT(hr), UINT64(time.QuadPart));
+                modLog("MFG generated pair=%llu index=%u count=%u result=%#x qpc=%llu start=%llu",
+                       f.eye.pair, i + 1, count, UINT(hr), UINT64(time.QuadPart), UINT64(start.QuadPart));
             }
             if (hr == S_OK) ++extraCount;
             if (!f.next() || FAILED(swap->GetBuffer(swap->GetCurrentBackBufferIndex(),
@@ -597,7 +542,7 @@ struct Generator {
         if (changed) copyBack(list, f.real.Get(), read, back.Get());
         if (!f.submit(q)) stop("real submission");
         else if (changed && !interrupted) pacer.present();
-        else pacer.previous = {};
+        else pacer.reset();
         if (realCount <= 3 || realCount % 300 == 0)
             modLog(MOD_NAME " DLSS-G real=%llu generated=%llu count=%u reset=%d gaps=%u pending=%u busy=%u overlap=%u",
                    realCount, extraCount, count, int(reset), gaps, pendingDrops.load(), busyDrops.load(), lockDrops.load());
@@ -632,6 +577,20 @@ Guides& guideSet(const eyes::Frame& frame) {
     auto& slot = guides[number % guides.size()];
     if (slot.number != number) slot = {number, {}, {}};
     return slot;
+}
+// Decide only when presenting an independent camera. Submitted captures
+// can be reordered or arrive ahead of a prior held left.
+enum class GuideUse { retain, discard, left, right };
+GuideUse classify(const eyes::Frame& guide, const eyes::Frame& current, bool enabled) {
+    if (!guide.stereo) return GuideUse::discard;
+    if (guide.number > current.number) return GuideUse::retain;
+    if (!enabled || guide.pair != current.pair || guide.swap != current.swap) return GuideUse::discard;
+    if (current.eye == 0 && !guide.eye && guide.number == current.number) return GuideUse::retain;
+    if (current.eye == 1) {
+        if (!guide.eye && guide.number + 1 == current.number) return GuideUse::left;
+        if (guide.eye == 1 && guide.number == current.number) return GuideUse::right;
+    }
+    return GuideUse::discard;
 }
 ViewHistory views;
 // Avoid COM teardown in DllMain during process exit under Wine.
@@ -695,6 +654,7 @@ void colorSpace(DXGI_COLOR_SPACE_TYPE value) {
     sdr = value == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 ||
           value == DXGI_COLOR_SPACE_RGB_STUDIO_G22_NONE_P709;
 }
+bool sdrOutput() { return sdr; }
 bool neuralAvailable() { return neuralSupported && !failed && sdr && compatiblePresent; }
 bool neuralActive() { return neuralAvailable() && neuralVisible; }
 bool prepared() { return proxyReady && !failed && sdr && compatiblePresent; }
@@ -772,9 +732,9 @@ void capture(List* list, UINT viewport, const eyes::Frame& frame) {
     UINT height = depth.height ? depth.height : d.Height;
     static bool logged;
     if (!logged) {
-        modLog(MOD_NAME " %s depth %ux%u fmt=%u mv %ux%u fmt=%u scale=%g,%g motion=%u reset=%u paused=%u",
+        modLog(MOD_NAME " %s depth %ux%u fmt=%u mv %ux%u fmt=%u scale=%g,%g motion=%u reset=%u paused=%u jittered=%u dilated=%u",
                label(), width, height, d.Format, mv.width, mv.height, m.Format, view.scale[0], view.scale[1],
-               view.motion, view.reset, view.paused);
+               view.motion, view.reset, view.paused, view.jittered, view.dilated);
         logged = true;
     }
     if (!width || !height || width > d.Width || height > d.Height || width > m.Width || height > m.Height ||
@@ -782,9 +742,9 @@ void capture(List* list, UINT viewport, const eyes::Frame& frame) {
         (mv.height && mv.height != height) || view.paused == 1 || view.ortho == 1) return;
     if (frame.stereo && frame.pair % 300 == 1) {
         const auto m = cameraMetrics(view, frame);
-        modLog("FG view frame=%llu pair=%llu eye=%u mv=%g,%g shift=%g projError=%g motionError=%g lens=%g",
+        modLog("FG view frame=%llu pair=%llu eye=%u mv=%g,%g shift=%g projError=%g motionError=%g lens=%g jittered=%u dilated=%u",
                frame.number, frame.pair, frame.eye, view.scale[0], view.scale[1], view.matrices[0][8],
-               m.inverse, m.motion, view.matrices[2][0]);
+               m.inverse, m.motion, view.matrices[2][0], view.jittered, view.dilated);
     }
     Frame* slot = g.reserve();
     if (!slot) return;
@@ -871,20 +831,19 @@ void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
     const bool ready = enabled();
     const auto options = settings::get();
     const bool wantPair = options.enabled && options.independent && options.separation > 0;
-    Frame *rendering{}, *left{}, *retired[6]{};
+    Frame *rendering{}, *left{};
+    Frame* retired[std::extent_v<decltype(g.frames)>]{};
     unsigned n{};
     {
         std::lock_guard handoff(captureMutex);
         if (frame.stereo) {
             for (auto& f : g.frames) {
                 if (!f.owner) continue;
-                auto& e = f.eye;
-                if (e.stereo && e.number > frame.number) continue;
-                const bool matches = e.stereo && e.pair == frame.pair && e.swap == frame.swap;
-                if (ready && matches && !e.eye && !frame.eye && e.number == frame.number) continue;
-                if (ready && matches && frame.eye == 1) {
-                    if (!e.eye && e.number + 1 == frame.number) left = &f;
-                    if (e.eye == 1 && e.number == frame.number) rendering = &f;
+                switch (classify(f.eye, frame, ready)) {
+                case GuideUse::retain: continue;
+                case GuideUse::discard: break;
+                case GuideUse::left: left = &f; break;
+                case GuideUse::right: rendering = &f; break;
                 }
                 retired[n++] = &f;
             }
