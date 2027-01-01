@@ -75,6 +75,27 @@ cancels the pair. The outer, draw and render frame numbers continue to
 advance with each eye. The simulation counter for a right iteration
 includes the left update, then stays unchanged for the next left.
 
+### Releasing scripted render settings
+
+The Part I scene settings mixer at `1f03780` checks the previous game
+delta at `1f0387b` and the current one at `1f03895`. A paused frame
+skips target updates. On the first frame after a pause, the mixer also
+retains scripted settings with zero release time. With a synthetic hold
+every other frame, neither eye could retire these settings.
+
+In Hometown, the office close-up set the far plane to 30. Its script
+released that setting about five seconds later. The old layer stayed at
+full weight into the drive, clipping the road in both eyes. In mono the
+game removed it immediately, switched to 100, then restored 5000.
+
+[RendererPause](../src/renderer_pause.h) recognizes an advancing left
+update, its matching held right, then another advancing left on the
+same clock. Only on that third update does the mixer's previous-delta
+test ignore the synthetic pause. Native pauses and the current-delta
+test keep their original behavior. The mod leaves all clock fields,
+the layer weights and the clipping distances under engine control.
+See the [office cut test](stereo-test-plan.md#office-to-car-cut).
+
 ### Where character animation gets its delta
 
 The Part I initializer at `1fa8288` assigns `context + d8` to the

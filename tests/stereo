@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build/tests
-for src in tests/stereo.cpp tests/display.cpp tests/camera_lens.cpp tests/material_clock.cpp tests/test_flip.cpp tests/sync_policy.cpp tests/fg_camera.cpp tests/fg_interval.cpp tests/presentation_meter.cpp research/scheduler/test_clock.cpp; do
+for src in tests/stereo.cpp tests/display.cpp tests/camera_lens.cpp tests/material_clock.cpp tests/renderer_pause.cpp tests/test_flip.cpp tests/sync_policy.cpp tests/fg_camera.cpp tests/fg_interval.cpp tests/presentation_meter.cpp research/scheduler/test_clock.cpp; do
     filename=${src##*/}
     binary=build/tests/${filename%.cpp}
     "${CXX:-c++}" -std=c++20 -O2 -Wall -Wextra "$src" -o "$binary"
