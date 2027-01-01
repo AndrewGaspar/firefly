@@ -265,6 +265,28 @@ pairs/s and 78.98 presentations/s. The 99th-percentile presentation
 interval was 15.80 ms. Increasing the multiplier can reduce the rate
 of new game frames and make input feel less responsive.
 
+### 4K with the game's dynamic resolution setting
+
+A later development build overlapped presentation and rendering.
+We repeated the Patrol test with Streamline 2.14.16, 4× generation,
+the game's dynamic resolution setting at 60 fps, VSync on in the
+game menu, native generation off and SDR. Quiver's explicit VSync
+override (`dxgi.syncInterval = 0`) changed the submitted interval
+from 1 to 0. Jackson locked the DLAA minimum and maximum to the
+3840×2160 output. This combination let us leave both the VSync
+and dynamic resolution menu settings alone.
+
+| DLAA preset | Sample | New pairs/s | Output frames/s | p99 interval |
+| --- | ---: | ---: | ---: | ---: |
+| M | 30 s | 24.13 | 96.52 | 12.02 ms |
+| K | 24 s | 26.71 | 106.83 | 10.86 ms |
+
+These are consecutive Vulkan presentations in the same view at the
+stream crossing. The simulation clock advanced within 1.4 ms of the
+measured duration in both samples. With preset K, a separate panning
+capture showed the three intermediate views progressing in order
+in both eyes. A live switch to mono and back restored paired 4× output.
+
 ### Native mono generation
 
 For mono gameplay, enable **Options → Display → Frame Generation →

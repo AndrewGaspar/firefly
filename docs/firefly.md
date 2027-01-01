@@ -482,3 +482,27 @@ to 75% gave 2880×1624 inputs. Returning to DLAA restored 3840×2160.
 In another launch with VSync on in the game, the launch override
 `dxgi.syncInterval = 0` allowed 2× at the title and 4× in the bedroom.
 The game's saved VSync preference stayed on.
+
+### Release verification at 165 Hz
+
+We tested the updated runtime from [commit dc2a363](https://github.com/AndrewGaspar/firefly/commit/dc2a363)
+with `dxgi.dll` SHA-256
+`e62ba838b62b1ef4347aa8be6136cd9182e417f86ad053df2616087e11fc1a95`.
+The 3840×2160 SDR profile used independent cameras, DLAA K, 4×
+generation, a 165 Hz cap and Quiver's VSync-off launch override.
+
+* In the traced run, swapping eyes, switching to mono and back,
+  and switching from 4× to 3× to off and back to 4× all worked live.
+  Switching between DLAA, Quality and 75% produced two pairs whose
+  eyes had different input sizes. The compositor held the previous
+  complete pair both times. Changing the game's display resolution to
+  2560×1440 and back to 3840×2160 rebuilt both eyes and restored 4×.
+* We restarted without diagnostic flags. Hometown averaged 127.05
+  presents/s (31.76 new pairs/s) over 30 seconds with an 11.71 ms
+  99th percentile interval. From pause, loading **Complete** in the
+  lab and opening **The Last of Us → Chapters → Bill's Town** let us
+  start the first section on Moderate. Across 24 seconds outdoors we
+  measured 128.74 presents/s (32.19 new pairs/s) and a 9.27 ms
+  99th percentile interval. A separate 16-present pan showed
+  motion between every frame and a 95th percentile vertical difference
+  of at most one pixel on unambiguous matches in each frame.
