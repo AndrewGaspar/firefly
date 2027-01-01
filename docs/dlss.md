@@ -155,6 +155,25 @@ The mod waits for matching inputs before using an eye's depth, motion or colour.
 
 The [HUD checks](stereo.md#neural-rendering-and-the-interface) compare the original and composited renders before interpolation. Firefly preserved 104,338 fully protected gameplay pixels in one 4K diagnostic frame. Text already drawn into the scene, an unavailable pre-HUD image and interpolation can each affect the final appearance.
 
+### Firefly in Hometown, Quality K versus Balanced M
+
+**Balanced M** delivered about 0.4 more real camera pairs per second in the Part I bedroom. We launched Firefly separately for each profile, starting with Quality K, and loaded the same checkpoint. Both used an RTX 5090, 3840×2160 SDR half-SBS, independent cameras, DLSS 5 Subtle B at 100% blend, 4× generation and a 165 Hz cap.
+
+NGX confirmed the requested preset for each eye, and neither feature changed during timing. Quality K used 2560×1440 per eye. Balanced M used a 2227×1253 feature size and a 2232×1256 render area. Firefly upscaled each eye to 3840×2160 before packing the pair.
+
+After at least 45 seconds of warmup, we recorded two 12-second stationary views and two 12-second pan windows per profile, for 48 seconds each. Each pan covered about 50° over 6.65 seconds, with the camera still before and after the movement. Counts sum both takes. Rates and the 99th percentile of the interval between Vulkan presentations are medians across the two takes.
+
+| View | DLSS | Real pairs | Vulkan presents | Real pairs/s | Presents/s | p99 interval |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Stationary | Quality K | 752 | 3,010 | 31.36 | 125.43 | 9.75 ms |
+| Stationary | Balanced M | 762 | 3,052 | 31.80 | 127.18 | 9.58 ms |
+| Pan | Quality K | 768 | 3,074 | 32.02 | 128.08 | 9.53 ms |
+| Pan | Balanced M | 777 | 3,111 | 32.42 | 129.66 | 9.38 ms |
+
+In matched stills, the poster, lamp and desk looked slightly crisper with Balanced M in both eyes. Stronger edge contrast alone cannot establish how much detail was recovered. Sarah's idle pose varied, so we compared fixed objects.
+
+We captured 16 consecutive presentations per profile during separate pans. Both samples showed similar motion on the poster, with no repeated eye images or pronounced trails. Each covered only about 0.12 seconds. These results apply to this room and combine changes to both render resolution and preset.
+
 ### Jackson at sunset, Quality K versus Balanced M
 
 **Quality K** delivered slightly more real camera pairs per second in this Part II Prologue scene. We tested the two profiles in that order, restarting Jackson for each and loading the same horseback checkpoint near the garage. Both used an RTX 5090, 3840×2160 SDR half-SBS, independent cameras, DLSS 5 Subtle B at 100% blend, 4× generation, a 165 Hz cap and the VSync override. We left Dynamic 60 selected in the game.
