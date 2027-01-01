@@ -15,6 +15,7 @@
 #include <cstring>
 #include "resources.h"
 #include "eyes.h"
+#include "pair.h"
 
 namespace replay {
 namespace {
@@ -49,7 +50,8 @@ std::mutex guard;
 FILE *logFile;
 Stats stats;
 std::atomic<bool> tracked;
-bool eyeMode;
+bool eyeMode, pairMode;
+Pair pair;
 struct Candidate {
     unsigned bytes;
     UINT64 frame, generation;
@@ -57,7 +59,7 @@ struct Candidate {
 struct Experiment {
     UINT64 frame{};
     int mm{};
-    Eye eye{};
+    Eye eye{}, other{};
     std::map<Gpu, Candidate> views;
     unsigned writes{}, matched{}, changes{}, mask{};
     std::map<std::pair<unsigned, unsigned>, unsigned> callers;
@@ -248,6 +250,24 @@ void STDMETHODCALLTYPE copy(ID3D12Device *device, UINT toCount, const D3D12_CPU_
             }
         }
     }
+    if (pair.ready && type == Pair::type && pair.device.Get() == device) {
+        UINT i = 0, j = 0, x = 0, y = 0;
+        while (i < toCount && j < fromCount) {
+            UINT n = toSizes ? toSizes[i] : 1, m = fromSizes ? fromSizes[j] : 1;
+            auto len = (std::min)(n - x, m - y);
+            pair.copy({to[i].ptr + UINT64(x) * pair.step}, {from[j].ptr + UINT64(y) * pair.step}, len);
+            x += len;
+            y += len;
+            if (x == n) {
+                ++i;
+                x = 0;
+            }
+            if (y == m) {
+                ++j;
+                y = 0;
+            }
+        }
+    }
     originalCopy(device, toCount, to, toSizes, fromCount, from, fromSizes, type);
 }
 void(STDMETHODCALLTYPE *originalSimple)(ID3D12Device *, UINT, D3D12_CPU_DESCRIPTOR_HANDLE,
@@ -259,6 +279,8 @@ void STDMETHODCALLTYPE simple(ID3D12Device *device, UINT n, D3D12_CPU_DESCRIPTOR
         stats.descriptors.copiesTo[to.ptr] = n;
         stats.descriptors.copy(to.ptr, from.ptr, n);
     }
+    if (pair.ready && type == Pair::type && pair.device.Get() == device)
+        pair.copy(to, from, n);
     originalSimple(device, n, to, from, type);
 }
 
@@ -268,6 +290,18 @@ template <unsigned Slot, class C, class R, class... Args, R (C::*Method)(Args...
 struct Counter<Slot, Method> {
     static inline R(STDMETHODCALLTYPE *real)(C *, Args...);
     static R STDMETHODCALLTYPE count(C *self, Args... args) {
+        if constexpr (Slot == 10 || Slot == 11 || Slot == 21 || Slot == 22 || Slot == 28 || Slot == 29 ||
+                      Slot == 30 || Slot == 31 || Slot == 32 || Slot == 46 || Slot == 13 || Slot == 59) {
+            if (pairMode && pair.ready) {
+                if (Pair::inside)
+                    return real(self, args...);
+                if constexpr (Slot == 13 || Slot == 59) {
+                    if (pair.draw<Slot>(self, real, args...))
+                        return;
+                } else
+                    pair.record<Slot>(self, args...);
+            }
+        }
         if (sampling.load(std::memory_order_relaxed)) {
             std::lock_guard lock(guard);
             ++stats.commands[Slot];
@@ -338,6 +372,8 @@ void STDMETHODCALLTYPE cbv(ID3D12Device *device, const D3D12_CONSTANT_BUFFER_VIE
         }
         record(17, 0, desc->BufferLocation, desc->SizeInBytes, dst.ptr);
     }
+    if (pair.ready && pair.device.Get() == device)
+        pair.descriptor(desc, dst);
     originalCbv(device, desc, dst);
 }
 
@@ -395,6 +431,7 @@ void track(IUnknown *device) {
 #define COUNT(idx, name) Counter<idx, &List::name>::track(cl.Get())
     COUNT(9, Close);
     COUNT(10, Reset);
+    COUNT(11, ClearState);
     COUNT(12, DrawInstanced);
     COUNT(13, DrawIndexedInstanced);
     COUNT(14, Dispatch);
@@ -404,9 +441,11 @@ void track(IUnknown *device) {
     COUNT(18, CopyTiles);
     COUNT(19, ResolveSubresource);
     COUNT(21, RSSetViewports);
+    COUNT(22, RSSetScissorRects);
     COUNT(26, ResourceBarrier);
     COUNT(27, ExecuteBundle);
     COUNT(28, SetDescriptorHeaps);
+    COUNT(29, SetComputeRootSignature);
     COUNT(30, SetGraphicsRootSignature);
     COUNT(31, SetComputeRootDescriptorTable);
     COUNT(32, SetGraphicsRootDescriptorTable);
@@ -469,8 +508,67 @@ HRESULT STDMETHODCALLTYPE createHwnd(IDXGIFactory2 *f, IUnknown *device, HWND w,
 }
 } // namespace
 
-void enableEye() { eyeMode = true; }
-void placeEye(UINT64 frame, const void *camera, const void *shifted, int mm) {
+void enableEye(bool enabled) {
+    eyeMode = true;
+    pairMode = enabled;
+}
+namespace {
+using Device = ID3D12Device;
+using Cpu = D3D12_CPU_DESCRIPTOR_HANDLE;
+void(STDMETHODCALLTYPE *originalSrv)(Device *, Resource *, const D3D12_SHADER_RESOURCE_VIEW_DESC *, Cpu);
+void(STDMETHODCALLTYPE *originalUav)(Device *, Resource *, Resource *,
+                                     const D3D12_UNORDERED_ACCESS_VIEW_DESC *, Cpu);
+HRESULT(STDMETHODCALLTYPE *originalSignature)(Device *, const D3D12_COMMAND_SIGNATURE_DESC *,
+                                              ID3D12RootSignature *, REFIID, void **);
+void STDMETHODCALLTYPE srv(Device *dev, Resource *resource, const D3D12_SHADER_RESOURCE_VIEW_DESC *view,
+                           Cpu dst) {
+    if (pair.ready && dev == pair.device.Get()) {
+        pair.clear(dst);
+        if (pair.visible(dst))
+            originalSrv(dev, resource, view, pair.twin(dst));
+    }
+    originalSrv(dev, resource, view, dst);
+}
+void STDMETHODCALLTYPE uav(Device *dev, Resource *resource, Resource *counter,
+                           const D3D12_UNORDERED_ACCESS_VIEW_DESC *view, Cpu dst) {
+    if (pair.ready && dev == pair.device.Get()) {
+        pair.clear(dst);
+        if (pair.visible(dst))
+            originalUav(dev, resource, counter, view, pair.twin(dst));
+    }
+    originalUav(dev, resource, counter, view, dst);
+}
+HRESULT STDMETHODCALLTYPE signature(Device *dev, const D3D12_COMMAND_SIGNATURE_DESC *desc,
+                                    ID3D12RootSignature *root, REFIID iid, void **out) {
+    HRESULT hr = originalSignature(dev, desc, root, iid, out);
+    if (SUCCEEDED(hr) && desc && desc->NumArgumentDescs && out && *out &&
+        iid == __uuidof(ID3D12CommandSignature)) {
+        auto last = desc->pArgumentDescs[desc->NumArgumentDescs - 1].Type;
+        UINT draw = last == D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED ||
+                    last == D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+        static_cast<ID3D12CommandSignature *>(*out)->SetPrivateData(Pair::drawKey, sizeof(draw), &draw);
+    }
+    return hr;
+}
+} // namespace
+void mirror(void *heap) {
+    if (!pairMode || !pair.start(static_cast<ID3D12DescriptorHeap *>(heap)))
+        return;
+    auto *dev = pair.device.Get();
+    patch(dev, 16, originalRoot, root);
+    patch(dev, 17, originalCbv, cbv);
+    patch(dev, 18, originalSrv, srv);
+    patch(dev, 19, originalUav, uav);
+    patch(dev, 23, originalCopy, copy);
+    patch(dev, 24, originalSimple, simple);
+    patch(dev, 41, originalSignature, signature);
+    pair.makeCbv = originalCbv;
+    pair.copyRange = originalSimple;
+    pair.ready =
+        originalCbv && originalSrv && originalUav && originalCopy && originalSimple && originalSignature;
+}
+
+void placeEye(UINT64 frame, const void *camera, const void *shifted, const void *other, int mm) {
     if (!tracked || !eyeMode)
         return;
     std::lock_guard lock(guard);
@@ -489,6 +587,10 @@ void placeEye(UINT64 frame, const void *camera, const void *shifted, int mm) {
     e.callers.clear();
     std::erase_if(e.views, [&](const auto &kv) { return kv.second.frame + 1 < frame; });
     e.eye = {Transforms::read(camera), Transforms::read(shifted)};
+    if (pairMode) {
+        e.other = {e.eye.source, Transforms::read(other)};
+        pair.report(logFile, frame, mm);
+    }
 }
 void written(UINT64 gpu, void *cpu, unsigned caller) {
     if (!tracked || !eyeMode || !gpu || !cpu)
@@ -513,6 +615,8 @@ void written(UINT64 gpu, void *cpu, unsigned caller) {
         return;
     ++e.matched;
     if (!e.mm)
+        return;
+    if (pairMode && (!pair.ready || !pair.write(gpu, cpu, e.other, view.bytes)))
         return;
     auto result = e.eye.patch(cpu, view.bytes - 255);
     if (result.count) {

@@ -1,6 +1,6 @@
 # Part I camera research
 
-This is a lab experiment in [research/camera](../research/camera). It can move the main camera to one eye at a time. The [default stereo path](stereo.md) uses depth reprojection. **Two independently rendered eyes from one update remain unverified.**
+The [lab probe](../research/camera) rendered Part I's main menu geometry from two different viewpoints within the same update. **This is an experiment with visible lighting and post-processing errors.** Full per-eye rendering and gameplay remain unverified. The [default stereo path](stereo.md) uses depth reprojection.
 
 ## Reproduce the probe
 
@@ -103,6 +103,34 @@ c++ -std=c++20 -Wall -Wextra -Werror research/replay/eyes_test.cpp -o /tmp/test-
 
 The first successful material-only run changed 28 matrices in 13 views of 2,816 bytes each at the main menu. Twelve views came through `1efff13`, one through `1f01562`. The bitmask `8a` indicates camera offsets `40`, `c0` and `1c0`. These changed while the two prepared engine cameras remained centred. At ±32 mm the same window region moved 44.08 pixels (159 matches) and the menu region moved less than 0.001 pixels (79 matches). The original camera setter experiment measured 44.35 pixels for the window. Both tests compare distinct moments. Matching the menu's parallax does not establish coverage of all passes or simultaneous rendering.
 
+## Paired geometry experiment
+
+Mode `pair` is a diagnostic for the 1280×720 lab. It allocates one mirror for each of three shader-visible heaps, each with 786,432 resource descriptors. The game creates these in the loop at `1ee40a7` using the allocator at `1ecbed8`. The probe requires the allocator checksum and exact heap shape. It mirrors SRVs, UAVs and CBVs. A copied camera CBV on the mirror points at a separate upload containing the opposite eye. A material writer can run before or after the descriptor copy. The private upload has 32,768 slots of 2,816 bytes (88 MiB). Once full, it refuses new addresses. Keep this experiment to short captures.
+
+Set `camera.millimetres` as above to request a pair. Zero disables the second draw. When the probe confirms camera substitutions, it records eligible indexed draws and indirect draw executions twice into half-width viewports in the same command list. It restores the descriptor tables, viewport and scissor afterward. Eligibility includes a depth attachment, a single approximately 16:9 scene viewport, and a known type for indirect signatures.
+
+The default compositor stays separate. This experiment leaves deferred shading, temporal reconstruction, screen-space effects and UI sharing the original full-width frame. The menu test showed uneven lighting and mismatched fog between the two halves, even near zero separation. Text was visible in both halves. The two eyes still need separate post-processing and one controlled UI composite.
+
+In the first successful menu test, frame 558 had 13 paired camera uploads and 164 descriptor substitutions across 24,580 copied descriptors. Of 156 calls matching the scene filter, the probe recorded 96 indexed draws and 58 indirect draw calls twice. Two indirect signatures were left unchanged. The simulation and the command-list submission count were left alone.
+
+Each measurement below compares the halves of **one** 1280×720 capture. Threshold's `stereo_disparity.py` used 24-pixel patches at 16-pixel stride, maximum shift 50 and a window region of 320,60–432,485 in the 640×720 half. The median changed sign when the eyes swapped. The near-zero control had a residual offset. Shared effects and moving curtains limit the precision of these measurements.
+
+| Requested offset per eye | Window patches | Median horizontal disparity |
+| ---: | ---: | ---: |
+| +32 mm | 164 | +20.36 pixels |
+| −32 mm | 150 | −24.34 pixels |
+| +1 mm | 162 | −1.70 pixels |
+
+Returning to zero restored the original full-width view and the log reported no second draws. These measurements cover the curtain menu only. The earlier Hometown cinematic measurements used single-camera modes.
+
+The descriptor test uses synthetic addresses and no GPU.
+
+```sh
+x86_64-w64-mingw32-g++ -std=c++20 -O2 -static -Wall -Wextra -Werror research/replay/pair_test.cpp -o build/camera/pair_test.exe
+mkdir -p build/camera/wine
+WINEPREFIX="$PWD/build/camera/wine" wine build/camera/pair_test.exe
+```
+
 ## What to try next
 
-A candidate must keep pose and prior pose per eye and share one jitter sequence. It must also separate DLSS viewports, TAA, motion, fog, ambient occlusion and reflection histories. Keep world updates, culling queues, streaming and UI advancement to one per simulation. Correlate jobs by frame number, since a single thread-local eye state cannot cover the observed workers. Before accepting a pair, test zero separation, camera cuts, lateral motion, and visibility around foreground edges.
+Keep pose and prior pose per eye and share one jitter sequence. Separate DLSS viewports, TAA, motion, fog, ambient occlusion and reflection histories. Keep world updates, culling queues, streaming and UI advancement to one per simulation. Widen the central culling frustum to cover both off-axis projections. Correlate jobs by frame number, since a single thread-local eye state cannot cover the observed workers. Before accepting a pair, test zero separation with replay forced on, camera cuts, lateral motion and visibility around foreground edges.

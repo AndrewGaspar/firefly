@@ -9,7 +9,7 @@
 #include "../replay/replay.h"
 
 namespace {
-bool gpu, writer;
+bool gpu, writer, pairMode;
 using Byte = unsigned char;
 using Counter = unsigned long long;
 Byte *image;
@@ -39,6 +39,8 @@ using Setter = void (*)(unsigned, const Camera *);
 using Prepare = void (*)(Frame *);
 using Constants = void (*)(void *, const Frame *, void *, void *, void *);
 using Rebuild = void (*)(Camera *, const Vec *);
+using Heap = bool (*)(void ***, unsigned, unsigned char, unsigned char);
+Heap makeHeap;
 using Writer = Counter (*)(Counter, Counter, void *, void *, void *, void *);
 using Address = Counter (*)(Counter);
 Writer writeBlock;
@@ -59,6 +61,7 @@ struct Site {
         return h == expected;
     }
 };
+constexpr Site heapSite{0x1ecbed8, 0x115, 0xb009f9b8};
 constexpr Site writerSite{0x1efff3c, 0x24d, 0x32766f15};
 constexpr Site cpuSite{0x1ed1448, 0x61, 0x3a6b8e65};
 constexpr Site gpuSite{0x1ee8e80, 0x6f, 0x85150b7c};
@@ -110,6 +113,13 @@ int eyeOffset() {
     int current = offset;
     ReleaseSRWLockExclusive(&lock);
     return current;
+}
+
+bool onHeap(void ***object, unsigned count, unsigned char type, unsigned char visible) {
+    bool result = makeHeap(object, count, type, visible);
+    if (result && count == 786432 && visible == 1 && object && *object && **object)
+        replay::mirror(**object);
+    return result;
 }
 
 Counter onWrite(Counter flags, Counter upload, void *desc, void *a, void *b, void *c) {
@@ -165,7 +175,10 @@ void onConstants(void *out, const Frame *f, void *a, void *b, void *c) {
             Camera shifted;
             int mm = eyeOffset();
             auto moved = translate(shifted, cam, mm);
-            replay::placeEye(f->number, &cam, moved ? &shifted : &cam, moved ? mm : 0);
+            Camera other;
+            auto both = pairMode && moved && translate(other, cam, -mm);
+            replay::placeEye(f->number, &cam, moved ? &shifted : &cam, both ? &other : &cam,
+                             moved ? mm : 0);
         }
         replay::frame(f->number, &cam, cam.position.x, cam.position.y, cam.position.z);
     }
@@ -177,9 +190,11 @@ void install() {
     auto n = GetEnvironmentVariableA("FIREFLY_CAMERA_PROBE", mode, sizeof(mode));
     if (!GetEnvironmentVariableA("QUIVER_LAB", nullptr, 0) || !n || n >= sizeof(mode) ||
         !(std::strcmp(mode, "1") == 0 || std::strcmp(mode, "bias") == 0 ||
-          std::strcmp(mode, "gpu") == 0 || std::strcmp(mode, "constants") == 0))
+          std::strcmp(mode, "gpu") == 0 || std::strcmp(mode, "constants") == 0 ||
+          std::strcmp(mode, "pair") == 0))
         return;
-    writer = std::strcmp(mode, "constants") == 0;
+    pairMode = std::strcmp(mode, "pair") == 0;
+    writer = pairMode || std::strcmp(mode, "constants") == 0;
     allowBias = writer || std::strcmp(mode, "bias") == 0;
     output = std::fopen("firefly-camera.csv", "w");
     if (!output)
@@ -189,7 +204,7 @@ void install() {
     const auto nt = reinterpret_cast<IMAGE_NT_HEADERS64 *>(image + dos->e_lfanew);
     if (nt->FileHeader.TimeDateStamp != 0x685bebe1 || nt->OptionalHeader.SizeOfImage != 0x8451000 ||
         !setterSite.matches() || !prepareSite.matches() || !constantsSite.matches() ||
-        !rebuildSite.matches() ||
+        !rebuildSite.matches() || (pairMode && !heapSite.matches()) ||
         (writer && (!writerSite.matches() || !cpuSite.matches() || !gpuSite.matches()))) {
         std::fputs("Unsupported game build, no instrumentation\n", output);
         std::fclose(output);
@@ -200,7 +215,7 @@ void install() {
     if (writer) {
         resolveCpu = reinterpret_cast<Address>(image + cpuSite.rva);
         resolveGpu = reinterpret_cast<Address>(image + gpuSite.rva);
-        replay::enableEye();
+        replay::enableEye(pairMode);
     }
     std::fputs("ms,thread,event,frame,slot,caller,mm,x,y,z,rx,ry,rz,aspect,zoom,near,far,"
                "p00,p11,p20,p21,p22,p23,p32,v30,v31\n",
@@ -212,6 +227,7 @@ void install() {
         MH_CreateHook(image + constantsSite.rva, (void *)onConstants, (void **)&constants) != MH_OK ||
         (writer &&
          MH_CreateHook(image + writerSite.rva, (void *)onWrite, (void **)&writeBlock) != MH_OK) ||
+        (pairMode && MH_CreateHook(image + heapSite.rva, (void *)onHeap, (void **)&makeHeap) != MH_OK) ||
         MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
         AcquireSRWLockExclusive(&outputLock);
         std::fputs("# Hook installation failed\n", output);
