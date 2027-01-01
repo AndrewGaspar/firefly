@@ -134,6 +134,8 @@ The trace checker independently requires distinct, stable NGX generation histori
 
 `--dlaa-log` joins the markers to full pair IDs by comparing Wine performance-counter timestamps to the Sight layer's monotonic raw clock. It rejects ambiguous wraps, differences of half a second or more, and missing camera, history or GPU checks. It requires native-resolution mode 6 and the requested multiplier throughout the sampled pairs. Use this only on the same host and run as the burst. For image-only diagnostics omit the log.
 
+To check a release build during a pan, use `python3 tests/mfg_output.py OUT --untagged`. This checks stereo geometry and flags any repeated eye without assuming a multiplier. A passing release burst cannot identify which frames were generated. Pair it with the tagged test above and a separate timing run.
+
 ### Sustained pacing
 
 Record a separate interval without screenshots. The first command runs on the Lab host with Python's standard library and `tests/lab_burst.py`. Copy the resulting private folder back for the second command.

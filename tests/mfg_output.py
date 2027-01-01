@@ -136,7 +136,8 @@ def verify_images(pairs, marks, mult, radius):
                 if abs(left["phase"] - right["phase"]) > 0.35:
                     errors.append(f"frame {first+n}: eyes out of step")
         samples.append({"from": first, "to": last, "eyes": phases_lr})
-    return {"spatial": spatial["disparity"], "intervals": samples, "errors": errors, "repeated_eyes": repeats}
+    return {"spatial": spatial["disparity"], "intervals": samples, "errors": errors,
+            "repeated_eyes": repeats, "motion": spatial.get("motion")}
 
 
 def single(folder, pattern):
@@ -221,20 +222,25 @@ def read_burst(folder):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("folder", type=Path)
-    p.add_argument("--multiplier", type=int, required=True, choices=range(1, 7))
+    p.add_argument("--multiplier", type=int, choices=range(1, 7))
     p.add_argument("--swap", action="store_true")
     p.add_argument("--dlaa-log", type=Path, help="correlate to the same Wine run's DLAA + MFG trace")
-    p.add_argument("--untagged", action="store_true", help="inspect untagged 1x baseline only")
+    p.add_argument("--untagged", action="store_true", help="inspect stereo motion without classifying frames")
     p.add_argument("--radius", type=int, default=48, help="horizontal search in packed-eye pixels")
     args = p.parse_args()
-    if args.untagged and args.multiplier != 1:
-        p.error("generated frames need final presenter markers")
-    if args.dlaa_log and args.multiplier == 1:
+    if args.untagged and (args.multiplier not in (1, None) or args.swap):
+        p.error("generation and eye identity checks need final presenter markers")
+    if not args.untagged and args.multiplier is None:
+        p.error("choose --multiplier for tagged frames or --untagged for a release build")
+    if args.dlaa_log and (args.untagged or args.multiplier == 1):
         p.error("--dlaa-log requires generated frames")
     pairs, metadata, ring, summary = read_burst(args.folder)
     marks = ([(i, 0) for i in range(len(pairs))] if args.untagged
              else [decode(pair, args.swap) for pair in pairs])
-    result = verify_images(pairs, marks, args.multiplier, args.radius)
+    result = verify_images(pairs, marks, args.multiplier or 1, args.radius)
+    if args.untagged and args.multiplier is None and result["repeated_eyes"]:
+        result["errors"].append("repeated eye during untagged pan")
+    result["identity"] = "unknown" if args.untagged else "tagged"
     if args.dlaa_log and not result["errors"]:
         result["trace"] = link_trace(args.dlaa_log.read_text(errors="replace").splitlines(),
                                      marks, metadata, args.multiplier)
