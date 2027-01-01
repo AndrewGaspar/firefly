@@ -12,6 +12,9 @@
 #include <cstdint>
 #include <wrl/client.h>
 #include "hud.h"
+#ifdef QUIVER_NATIVE_DEPTH
+#include "../research/depth/native.h"
+#endif
 #ifdef FIREFLY_UI_PROBE
 #include "../research/ui/probe.h"
 #endif
@@ -366,6 +369,9 @@ struct Renderer {
         constants.useScene = UINT(useScene && sceneBound);
         sceneBound = false;
         auto list = f.list.Get();
+#ifdef QUIVER_NATIVE_DEPTH
+        native_depth::arm(list, w, h, options, sdr.load(std::memory_order_relaxed));
+#endif
         if (timing) {
             if (!f.timer.init(device.Get(), queue)) {
                 modLog("stereo: GPU timestamps unavailable");
@@ -543,6 +549,9 @@ bool present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float separation,
     Frame& f = r.frame();
     if (!(separation > 0)) {
         hud::disable();
+#ifdef QUIVER_NATIVE_DEPTH
+        native_depth::disable();
+#endif
         latestDepth.store(false, std::memory_order_relaxed);
         r.active = r.sceneBound = false;
         if (!r.recorded) return false;
@@ -568,6 +577,9 @@ bool hasDepth() {
 
 void resize() {
     Guard guard;
+#ifdef QUIVER_NATIVE_DEPTH
+    native_depth::disable();
+#endif
     hud::disable();
     latestDepth.store(false, std::memory_order_relaxed);
     auto& r = renderer();
