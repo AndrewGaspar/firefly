@@ -11,6 +11,8 @@ Two experimental [Quiver](https://github.com/AndrewGaspar/quiver) mods for the S
 
 **Stereo uses two independently rendered cameras.** The game draws a left and a right view of the same simulation step. The mod packs those views into one half side-by-side frame. Select **Independent cameras** under [Stereo method](docs/settings.md#stereo-method). The older 0.3 and 0.4 releases use depth reprojection only.
 
+[Version 0.5.0](https://github.com/AndrewGaspar/firefly/tree/v0.5.0) supports DLAA or DLSS Super Resolution with independent cameras. Frame generation in this release requires mono. For the 4K lab scenes on an RTX 5090, we recommend starting with Quality M in [Hometown](docs/firefly.md#4k-gameplay-on-050) and DLAA M in [Patrol](docs/jackson.md#4k-camera-performance). We measured about 54 and 36 new stereo pairs per second respectively.
+
 [Build and check the packages](docs/build.md) with `scripts/build` and `scripts/check-package`. The optional `--latest-dlss` build uses pinned NVIDIA runtimes. [Create a Quiver stereo profile](docs/install.md) to switch between the mod and vanilla. Use a licensed installation of each game. Keep game binaries, screenshots, private save fixtures and crash logs outside source control.
 
 For the tested runtime combinations, build Firefly with `scripts/build --latest-dlss firefly` or Jackson with `scripts/build --latest-dlss --streamline jackson`. The [custom DLSS resolution](docs/settings.md#quiver-tweaks-and-dlss) control supports one third or 50–100% of each output dimension. Turn off dynamic resolution and frame generation to use a custom percentage.

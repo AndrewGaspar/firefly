@@ -78,6 +78,31 @@ returned 0 pixels of 95th-percentile horizontal and vertical disparity
 in Patrol. The zero-baseline trace passed for 341 consecutive gameplay
 pairs with 682 matching GPU markers.
 
+### 4K camera performance
+
+Commit `a65dcef` with Streamline 2.14.16 and the updated DLSS libraries
+ran alone on the RTX 5090 at 3840×2160, 165 Hz, VSync on and frame
+generation off. The lab continued into Patrol and held the camera on
+horseback. Live eye swapping and a separation change from 0.006 to
+0.012 changed median horizontal disparity from −7 to +15 packed
+pixels. The benchmark restored normal eye order and 0.006.
+
+Quiver measured two interleaved 12-second rounds per mode with four
+seconds to settle after each change. The table reports medians.
+Each new stereo pair takes two presentations. The p99 column measures
+one presentation interval.
+
+| DLSS | Input | Presents/s | Pairs/s | p99 |
+| --- | --- | ---: | ---: | ---: |
+| DLAA M | 3840×2160 | 72.0 | 36.0 | 15.1 ms |
+| Quality M | 2560×1440 | 71.6 | 35.8 | 15.1 ms |
+| Quality K | 2560×1440 | 81.6 | 40.8 | 13.4 ms |
+
+The Quiver SDK pair counter independently measured 36.0 and 36.1 pairs/s
+for DLAA M. The first switch to Quality K needed 9.31 s to recreate the
+DLSS features, overlapping its measurement window. The second switch
+took 64 ms. Expect variation at first use and in other chapters.
+
 ### Earlier depth-based path
 
 Jackson commit `5c67e2e` with the optional NVIDIA 310.9.16 runtimes

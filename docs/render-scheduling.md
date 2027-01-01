@@ -142,7 +142,12 @@ of 0.525 during walking and 0.411 during a pan. The walking sample
 exceeded the test's 0.5 threshold. A second pan with both
 `graphics.motion_blur=0` and `graphics.film_grain=0` measured 0.034.
 Those runs used different movements and changed both effects together.
-Test unequal buffer indices separately.
+In a separate 1080p launch of the instrumented 0.5.0 candidate, the
+game wrote one slot ahead of the physical swapchain index in all
+3,963 recorded GPU samples. The [camera pulse test](../research/pairs)
+identified the intended frame in the title and bedroom captures. Its
+signal was 7.52 and 3.67 times the next strongest phase, respectively.
+All eight repeated pairs matched pixel for pixel.
 
 ## Check the paired mod
 
