@@ -83,6 +83,32 @@ shift from camera translation. Compare even and odd starting frame
 numbers and check the [held clock](render-scheduling.md) before blaming
 camera geometry. Keep the playback speed and approach path matched.
 
+### Office-to-car cut
+
+In Hometown, start recording before entering Joel's office. Keep **Independent
+cameras** active with nonzero separation and `QUIVER_PAIR_TRACE=1`. Play through
+the cut into the car without pausing, skipping, changing modes, adjusting time
+or switching diagnostic settings. Keep recording for several seconds in the
+car. The checker uses the real-time millisecond stamps on `pair-camera` lines.
+
+```sh
+python3 -B tests/test_office_cut.py -v
+python3 -B tests/office_cut.py firefly.log
+```
+
+For multiple attempts, add `--first N` with a pair ID before the intended
+office cut. Include at least ten matched pairs at far plane 5000 beforehand.
+Both eyes must then reach 30 for about five seconds, 100 for about 25 seconds,
+and 5000 again in the car. The accepted windows are 2–12 and 12–50 seconds,
+with at least ten pairs per stage and at least half a second in the car.
+An isolated cancelled pair at a cut is allowed when the next pair resets.
+Each counted pair needs adjacent engine frames, a shared center, distinct
+eye positions, opposite offsets and matching far planes.
+
+A late jump directly from 30 to 5000 fails even if the scene becomes visible.
+This check verifies camera progression. Inspect both eyes for missing geometry,
+lighting and reflections separately.
+
 ### Text on Joel's phone
 
 Inspect the phone with the left eye first. Its clock, battery and
