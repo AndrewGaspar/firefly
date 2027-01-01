@@ -3,6 +3,7 @@
 #include "settings.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -98,17 +99,31 @@ bool active(U mode, Size size) {
            size.height && size.height <= 16384;
 }
 
+constexpr bool selectableModel(int value) {
+#ifdef LATEST_DLSS
+    if (value == 1) return true; // Recommended, expanded before submission
+#endif
+    return value == 0 || (value >= 10 && value <= 13);
+}
+
+// Streamline's option order is DLAA, Quality, Balanced, Performance,
+// Ultra Performance, Ultra Quality. Use the same order for legacy NGX.
+constexpr std::array<U, 6> hints(int preset) {
+    if (preset == 1) return {11, 11, 11, 13, 12, 11};
+    std::array<U, 6> result{};
+    result.fill(U(preset));
+    return result;
+}
+
 int model(bool legacy) {
     int value = legacy ? configuredModel() : settings::get().model;
-    if (value < 10 || value > 13) return 0;
+    if (!value || !selectableModel(value)) return 0;
 #ifndef LATEST_DLSS
     if (legacy || value > 11) {
         static std::once_flag warning;
         std::call_once(warning, [] { modLog("DLSS preset requires the --latest-dlss build"); });
         return 0;
     }
-#else
-    (void)legacy;
 #endif
     return value;
 }
@@ -124,10 +139,12 @@ U create(void* list, U feature, void* params, void** handle) {
     // Streamline reuses its parameter map. Explicitly clear a previous
     // override on the first recreation after returning to game settings.
     if (preset || requestedModel.load()) {
-        for (const char* key : {"DLSS.Hint.Render.Preset.DLAA", "DLSS.Hint.Render.Preset.Quality",
-                                "DLSS.Hint.Render.Preset.Balanced", "DLSS.Hint.Render.Preset.Performance",
-                                "DLSS.Hint.Render.Preset.UltraPerformance", "DLSS.Hint.Render.Preset.UltraQuality"})
-            ngx::Params{params}.number(key, preset);
+        constexpr const char* keys[]{"DLSS.Hint.Render.Preset.DLAA", "DLSS.Hint.Render.Preset.Quality",
+                                     "DLSS.Hint.Render.Preset.Balanced", "DLSS.Hint.Render.Preset.Performance",
+                                     "DLSS.Hint.Render.Preset.UltraPerformance", "DLSS.Hint.Render.Preset.UltraQuality"};
+        const auto values = hints(preset);
+        for (size_t i = 0; i < values.size(); ++i)
+            ngx::Params{params}.number(keys[i], values[i]);
     }
     const U result = createOriginal(list, feature, params, handle);
     if (result == 1) requestedModel = preset;
@@ -207,7 +224,10 @@ bool known(const Options* o) {
 void apply(Options& options, int preset) {
     if (!active(options.mode, options.output)) return;
     if (int requested = configuredMode()) options.mode = U(requested);
-    if (preset) std::fill_n(options.presets, 6, preset);
+    if (preset) {
+        const auto values = hints(preset);
+        std::copy(values.begin(), values.end(), options.presets);
+    }
 }
 
 int optimal(const Options* data, Optimal* out) {
@@ -242,6 +262,8 @@ Current<Options> sr;
 Current<FgOptions> fg;
 std::atomic<U> maxGenerated;
 std::atomic<bool> fgRequested;
+// Keep the game's intended mode separate from the mode accepted by SL.
+std::atomic<bool> fgAllowsStereo{true};
 
 int permitted() {
     auto s = settings::get();
@@ -302,13 +324,18 @@ int sendFg(const Viewport* view, const FgOptions& data, int multiplier) {
         options.mode = 1;
         options.count = multiplier - 1;
     }
+    if (options.mode) fgAllowsStereo = false;
     int result = submitFg(view, &options);
     if (fg.applied != multiplier && data.mode)
         modLog("DLSS-G requested=%d mode=%u generated=%u result=%d", multiplier, options.mode, options.count, result);
     if (result && (data.mode != options.mode || data.count != options.count)) {
         modLog("DLSS-G override rejected result=%d, retrying game options", result);
-        result = submitFg(view, &data);
+        // The game can continue in mono if SL rejected our off request.
+        // Block packing before restoring the original active mode.
+        fgAllowsStereo = false;
+        return submitFg(view, &data);
     }
+    fgAllowsStereo = !result && !options.mode;
     return result;
 }
 
@@ -316,8 +343,10 @@ int setFg(const Viewport* view, const FgOptions* data) {
     std::lock_guard lock(fg.mutex);
     fg.valid = false;
     fgRequested = false;
-    if (!data || data->header.type != 0xfac5f1cb || data->header.version != 3 || data->header.next)
+    if (!data || data->header.type != 0xfac5f1cb || data->header.version != 3 || data->header.next) {
+        fgAllowsStereo = false;
         return submitFg(view, data);
+    }
     settings::init();
     int multiplier = permitted();
     int result = sendFg(view, *data, multiplier);
@@ -345,12 +374,16 @@ void forget(U feature) {
 }
 int setLoaded(U feature, bool loaded) {
     if (!loaded) forget(feature);
-    return loadFeature(feature, loaded);
+    int result = loadFeature(feature, loaded);
+    if (!result && !loaded && feature == generation) fgAllowsStereo = true;
+    return result;
 }
 int shutDown() {
     forget(superResolution);
     forget(generation);
-    return shutdown();
+    int result = shutdown();
+    if (!result) fgAllowsStereo = true;
+    return result;
 }
 
 template<class T> void* bind(void* fn, std::atomic<T>& original, T hook) {
@@ -387,7 +420,7 @@ void* wrap(const char* name, void* fn, bool legacy) {
 }
 
 void reconfigureMode(int choice, int preset) {
-    if (!selectable(choice) || (preset && (preset < 10 || preset > 13))) return;
+    if (!selectable(choice) || !selectableModel(preset)) return;
     selection() = (U(choice) << 8) | U(preset);
     modLog("DLSS engine reconfiguration mode=%d preset=%d", choice, preset);
 }
@@ -423,6 +456,7 @@ bool appliedDlaa() { return mode == dlaaMode; }
 int appliedModel() { return requestedModel; }
 float presentationRatio() { return superResolutionActive() ? presentRatio.load() : 0; }
 bool gameFrameGenerationEnabled() { return fgRequested.load(); }
+bool stereoCompatible() { return fgAllowsStereo.load(); }
 
 unsigned maxFrameMultiplier() {
     U maximum = maxGenerated.load();

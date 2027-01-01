@@ -62,9 +62,11 @@ This affects just that profile. Use `play_on=` to clear the choice. Keep the gam
 From 0.3.0, use **Quiver Tweaks** for supported DLSS controls. Quiver sends these to the mod and omits the corresponding driver overrides. For example, request DLAA with preset M in a Firefly profile using the [updated NVIDIA runtime](build.md#optional-nvidia-runtime-overrides). Check that the resulting plan names Firefly as the provider.
 
 ```sh
-quiver tweaks set steam:1888930 dlss.sr.scale=dlaa dlss.sr.model=M --profile "Firefly Stereo"
+quiver tweaks set steam:1888930 dlss.sr.scale=dlaa dlss.sr.model=M --profile "Firefly Stereo" --all-displays
 quiver tweaks plan steam:1888930 --profile "Firefly Stereo"
 ```
+
+This sets the profile's defaults across displays. To choose a scale for a specific display, use `--display "Name"` in place of `--all-displays`. Run `quiver displays list` to find the name.
 
 For Jackson use `steam:2531310`, `"Jackson Stereo"` and `jackson`. Explicit choices under **Options** take priority. See [Quiver Tweaks and DLSS](settings.md#quiver-tweaks-and-dlss) for supported values, timing and precedence.
 

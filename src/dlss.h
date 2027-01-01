@@ -21,5 +21,6 @@ bool appliedDlaa();
 int appliedModel();
 float presentationRatio(); // physical DXGI calls per DLSS evaluation
 bool gameFrameGenerationEnabled();
+bool stereoCompatible(); // false for active or unconfirmed DLSS-G state
 unsigned maxFrameMultiplier(); // 0 until the runtime reports its limit
 }

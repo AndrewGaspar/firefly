@@ -83,6 +83,8 @@ def test(root, package):
     schema = fixture(root, package)
     mod = schema["surface"]
     env = environment(root)
+    models = schema["provides"].get("dlss.sr.model", {}).get("map", {})
+    frames = schema["provides"].get("dlss.fg.frames", {}).get("map", {})
 
     def quiver(*args):
         result = subprocess.run([CLI, "--source", "agent:firefly", *args], capture_output=True,
@@ -102,11 +104,15 @@ def test(root, package):
     with launch(root, env):
         quiver("mods", GAME, "install", str(root / "mod"), "--name", mod)
         quiver("profiles", GAME, "create", PROFILE, "--blank", "--shared-settings", "--mods", mod)
-        if mod == "firefly":
+        if "dlss.prepare_mfg" in schema["option"]:
             edit("dlss.prepare_mfg=true")
-        quiver("tweaks", "set", GAME, "dlss.sr.model=M", "dlss.sr.scale=quality", "--profile", PROFILE)
+        settings = ["dlss.sr.scale=quality"]
+        if models:
+            settings.append("dlss.sr.model=M" if "M" in models else "dlss.sr.model=J")
+        quiver("tweaks", "set", GAME, *settings, "--profile", PROFILE, "--all-displays")
         selected = plan()
-        assert selected["dlss.sr.model"]["value"] == "13", selected
+        if models:
+            assert selected["dlss.sr.model"]["value"] == ("13" if "M" in models else "10"), selected
         assert selected["dlss.sr.scale"]["value"] == "3", selected
         edit("dlss.dlaa=true")
         assert plan()["dlss.sr.scale"]["kind"] == "blocked"
@@ -136,14 +142,18 @@ def test(root, package):
                 ("dlss.sr.scale=ultra_performance", "dlss.scale", "4"),
                 ("dlss.sr.scale=dlaa", "dlss.scale", "6"),
                 ("dlss.sr.scale=app", "dlss.scale", "0"),
-                ("dlss.sr.model=K", "dlss.model", "11"),
-                ("dlss.fg.frames=3x", "dlss.mfg", "3"),
             ]
-            if "6x" in schema["provides"]["dlss.fg.frames"]["map"]:
+            if "M" in models:
+                changes.append(("dlss.sr.model=latest", "dlss.model", "1"))
+            if models:
+                changes.append(("dlss.sr.model=K", "dlss.model", "11"))
+            if frames:
+                changes.append(("dlss.fg.frames=3x", "dlss.mfg", "3"))
+            if "6x" in frames:
                 changes.append(("dlss.fg.frames=6x", "dlss.mfg", "6"))
             with ThreadPoolExecutor(max_workers=1) as worker:
                 for change, key, value in changes:
-                    task = worker.submit(quiver, "tweaks", "set", GAME, change, "--profile", PROFILE)
+                    task = worker.submit(quiver, "tweaks", "set", GAME, change, "--profile", PROFILE, "--all-displays")
                     message = json.loads(stream.readline())
                     assert message["t"] == "set" and message["values"][key]["text"] == value, message
                     send({"t": "ack", "seq": message["seq"]})

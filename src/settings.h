@@ -12,7 +12,7 @@ struct Settings {
     bool dlaa = false;
     int scale = 0;
     int requestedMode() const { return dlaa ? 6 : scale; }
-    int model = 0;
+    int model = 0; // 0 game, 1 recommended per mode, 10–13 force J–M
     int mfg = 0;
     int mfgHz = 0;
     bool prepareMfg = false;

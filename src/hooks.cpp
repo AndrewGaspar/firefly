@@ -138,7 +138,7 @@ void setDepth(Depth d) {
 }
 
 bool wantsStereo(const settings::Settings& s) {
-    return s.enabled && s.separation > 0 && !graphics::fsrFrameGeneration();
+    return s.enabled && s.separation > 0 && !graphics::fsrFrameGeneration() && dlss::stereoCompatible();
 }
 
 void capture(ID3D12GraphicsCommandList* list, UINT viewport, const Depth* local = nullptr) {

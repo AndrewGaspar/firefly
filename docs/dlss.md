@@ -16,7 +16,7 @@ Choose a fixed DLSS quality mode in the game. The overrides modify an existing D
 
 The inspected Steam builds contain Streamline 1.4.7 and DLSS 3.1.2 in Part I, Streamline 2.7.2 and DLSS/G 310.1.0 in Part II. The default build preserves those files. For both games, [build with the optional 310.9.16 runtimes](build.md) to request presets J, K, L or M. Jackson also exposes J and K with the original runtime.
 
-The [NVIDIA SDK](https://github.com/NVIDIA/DLSS/blob/v310.9.16/include/nvsdk_ngx_defs.h) recommends K for DLAA, Quality and Balanced, L for Ultra Performance and M for Performance. J trades less ghosting in some scenes for more flicker. Selecting **Game setting** restores the application's requests.
+In the optional builds, **Recommended** (`model=1`) follows [NVIDIA's per-mode guidance](https://www.nvidia.com/en-us/geforce/news/nvidia-app-dlss-4-5-dynamic-multi-frame-generation-available-now/). It requests K for DLAA, Quality and Balanced, M for Performance and L for Ultra Performance. A fixed preset applies to all modes. The [NVIDIA SDK](https://github.com/NVIDIA/DLSS/blob/v310.9.16/include/nvsdk_ngx_defs.h) notes that J trades less ghosting in some scenes for more flicker. Selecting **Game setting** restores the application's requests.
 
 For Jackson with a compatible GPU, `scripts/build --latest-dlss --streamline jackson` stages the six matching production plugins from [Streamline 2.14.16](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16). These unlock the runtime's higher frame generation limit on the RTX 5090. The script verifies the SDK archive and each DLL. See the [build instructions](build.md) for the isolated output path.
 
@@ -38,6 +38,8 @@ At 4K DLAA and 4×, budget about 760 MiB for the virtual buffers, guide copies, 
 ### Jackson
 
 Enable DLSS Frame Generation in the game first. The game controls Reflex, tagged buffers, swapchain setup and temporary pauses. The mod can suppress generation or request a fixed multiplier up to the runtime's reported maximum. A 4× request adds three images per real frame. Select **Game setting** to restore the multiplier last requested by the game.
+
+If Streamline rejects a request to disable DLSS frame generation or reports unfamiliar options, Jackson stays in mono. Turn off frame generation in the game to resume stereo.
 
 ## Live model and resolution changes
 

@@ -18,16 +18,18 @@ Quiver can route its standard Tweaks controls to the active mod. In a compatible
 | Quiver Tweak | Mod option | Available values |
 | --- | --- | --- |
 | `dlss.sr.scale` | `dlss.scale` | Game, DLAA, Quality, Balanced, Performance, Ultra Performance |
-| `dlss.sr.model` | `dlss.model` | J and K in stock Jackson, J through M with updated runtimes |
+| `dlss.sr.model` | `dlss.model` | J and K in stock Jackson, Recommended and J through M with updated runtimes |
 | `dlss.fg.frames` | `dlss.mfg` | 2× through 4× in Jackson, up to 6× with updated Streamline or in prepared Firefly |
 
-Turn off **Force DLAA** to change the render resolution. This switch preserves the native-resolution lock in older profiles. Disable frame generation before changing render resolution. Both games rebuild rendering resources during play. The mod leaves custom ratios, automatic preset selection via **Recommended (latest)** and dynamic generation unsupported.
+Turn off **Force DLAA** to change the render resolution. This switch preserves the native-resolution lock in older profiles. Disable frame generation before changing render resolution. Both games rebuild rendering resources during play. Custom ratios and dynamic generation remain unsupported.
 
-For example, after installing Firefly with updated runtimes, check the launch plan and select Balanced with preset K in the stereo profile.
+With updated runtimes, **Recommended (latest)** follows [NVIDIA’s DLSS 4.5 recommendations](https://www.nvidia.com/en-us/geforce/news/nvidia-app-dlss-4-5-dynamic-multi-frame-generation-available-now/). It selects M for Performance, L for Ultra Performance and K for the other modes, including DLAA. Choose a letter to use that preset at every resolution, or **Game setting** to keep the game's own choice.
+
+For example, after installing Firefly with updated runtimes, select Balanced with preset K for all displays in the stereo profile. Then check the launch plan.
 
 ```sh
+quiver tweaks set steam:1888930 dlss.sr.scale=balanced dlss.sr.model=K --profile "Firefly Stereo" --all-displays
 quiver tweaks plan steam:1888930 --profile "Firefly Stereo"
-quiver tweaks set steam:1888930 dlss.sr.scale=balanced dlss.sr.model=K --profile "Firefly Stereo"
 ```
 
 Check that the plan names Firefly or Jackson as the provider. An explicit environment variable in the launch profile or Steam can still affect the driver's final choice. Updating runtime libraries and changing the launch environment require a restart.

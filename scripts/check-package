@@ -78,7 +78,8 @@ def verify_options(schema):
     require(("dlss.sr.model" in providers) == ("dlss.model" in opts), "incorrect model provider availability")
     require(("dlss.fg.frames" in providers) == supports_mfg, "incorrect MFG provider availability")
     if "dlss.model" in opts:
-        presets = {"J": "10", "K": "11"}
+        presets = {"latest": "1"} if args.latest_dlss else {}
+        presets.update(J="10", K="11")
         if args.latest_dlss:
             presets.update(L="12", M="13")
         choices("dlss.model", ["0", *presets.values()])

@@ -18,6 +18,7 @@ bool fgEnabled;
 unsigned limit;
 unsigned maxFrameMultiplier() { return limit; }
 bool gameFrameGenerationEnabled() { return fgEnabled; }
+bool stereoCompatible() { return true; }
 bool superResolutionActive() { return false; }
 bool appliedDlaa() { return false; }
 int appliedMode() { return 0; }
@@ -192,6 +193,13 @@ int main() {
     assert(receive().find("rejected") == std::string::npos && settings::get().requestedMode() == 2);
     send(R"({"t":"set","seq":24,"values":{"dlss.scale":{"text":"5"}}})");
     assert(receive().find("rejected") != std::string::npos && settings::get().requestedMode() == 2);
+    if (jackson || latest) {
+        send(R"({"t":"set","seq":26,"values":{"dlss.model":{"text":"1"}}})");
+        assert((receive().find("rejected") == std::string::npos) == latest);
+        assert(settings::get().model == (latest ? 1 : 0));
+        send(R"({"t":"set","seq":27,"values":{"dlss.model":{"text":"0"}}})");
+        assert(receive().find("rejected") == std::string::npos && !settings::get().model);
+    }
     graphics::canRefresh = false;
     if (!jackson && latest) {
         send(R"({"t":"set","seq":13,"values":{"dlss.mfg":{"text":"3"}}})");

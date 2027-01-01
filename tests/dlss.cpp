@@ -14,7 +14,7 @@ namespace {
 Options observed{};
 FgOptions generated{};
 unsigned calls, fgCalls, oldMode, optimalMode;
-bool reject;
+bool reject, rejectOff;
 int send(const Viewport*, const Options* o) {
     observed = *o;
     ++calls;
@@ -23,7 +23,7 @@ int send(const Viewport*, const Options* o) {
 int set(const Viewport*, const FgOptions* o) {
     generated = *o;
     ++fgCalls;
-    return reject && o->count == 3 ? 1 : 0;
+    return (reject && o->count == 3) || (rejectOff && !o->mode);
 }
 int loadTest(U, bool) { return 0; }
 int endTest() { return 0; }
@@ -95,6 +95,21 @@ int main(int argc, char**) {
 #else
     assert(observed.presets[0] == 1);
 #endif
+    settings::config.model = 1;
+    beforeEvaluate();
+    unsigned recommendedCalls = calls;
+    beforeEvaluate();
+    assert(calls == recommendedCalls);
+    reconfigureMode(expected, 1);
+#ifdef LATEST_DLSS
+    constexpr std::array<U, 6> recommended{11, 11, 11, 13, 12, 11};
+    assert(appliedModel() == 1 && model(true) == 1 && hints(model(true)) == recommended);
+    assert(std::equal(recommended.begin(), recommended.end(), observed.presets));
+#else
+    assert(!appliedModel() && !configuredModel() && !model(true));
+    assert(std::equal(std::begin(o.presets), std::end(o.presets), observed.presets));
+#endif
+    reconfigure(settings::config.dlaa, 0);
     settings::config.model = 0;
     beforeEvaluate();
     assert(observed.presets[2] == 3);
@@ -120,10 +135,26 @@ int main(int argc, char**) {
     assert(fgCalls == 2 && generated.count == 3 && g.count == 1);
     settings::config.enabled = true;
     beforePresent();
-    assert(generated.mode == 0);
+    assert(generated.mode == 0 && stereoCompatible());
     settings::config.separation = 0;
     beforePresent();
     assert(generated.mode == 1 && generated.count == 3);
+    // A successful fallback to the game's active FG request must not
+    // authorize stereo, even when suppression was requested live.
+    settings::config.separation = 0.02f;
+    rejectOff = true;
+    unsigned previous = fgCalls;
+    beforePresent();
+    beforePresent();
+    assert(fgCalls == previous + 2 && generated.mode == 1 && generated.count == 1);
+    assert(!stereoCompatible() && gameFrameGenerationEnabled());
+    assert(setG(&v, &g) == 0 && !stereoCompatible());
+    rejectOff = false;
+    assert(setG(&v, &g) == 0 && stereoCompatible() && generated.mode == 0);
+    g.header.next = &g;
+    assert(setG(&v, &g) == 0 && !stereoCompatible() && generated.mode == 1);
+    g.header.next = nullptr;
+    assert(setG(&v, &g) == 0 && stereoCompatible());
     settings::config.enabled = false;
     settings::config.separation = 0.02f;
     settings::config.mfg = 6;
@@ -155,7 +186,9 @@ int main(int argc, char**) {
     assert(presentationRatio() == 4.0f);
     auto unload = reinterpret_cast<Load>(wrap("slSetFeatureLoaded", reinterpret_cast<void*>(loadTest), false));
     auto end = reinterpret_cast<Shutdown>(wrap("slShutdown", reinterpret_cast<void*>(endTest), false));
+    assert(!stereoCompatible());
     assert(unload(generation, false) == 0 && !gameFrameGenerationEnabled() && !maxFrameMultiplier());
+    assert(stereoCompatible());
     assert(end() == 0 && !superResolutionActive());
     unsigned savedSR = calls, savedFG = fgCalls;
     settings::config.mfg = 1;

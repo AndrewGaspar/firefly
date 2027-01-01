@@ -3,12 +3,17 @@ set(DLSS_IDS "")
 set(DLSS_OPTIONS "")
 set(DLSS_INI "")
 set(EXTRA_PRESETS "")
+set(RECOMMENDED_PRESET "")
+set(PRESET_HELP "Choose a preset supported by the active DLSS runtime.")
 set(EXTRA_MULTIPLIERS "")
 set(PRESET_MAP "")
 set(MULTIPLIER_MAP "")
 set(MFG_CONDITION "")
 if(LATEST_DLSS)
-  set(PRESET_MAP [=[, L = "12", M = "13"]=])
+  set(PRESET_MAP [=[, L = "12", M = "13", latest = "1"]=])
+  set(PRESET_HELP "Recommended uses M for Performance, L for Ultra Performance and K otherwise.")
+  set(RECOMMENDED_PRESET [=[  { value = "1", label = "Recommended" },
+]=])
   set(EXTRA_PRESETS [=[  { value = "12", label = "L" },
   { value = "13", label = "M" },
 ]=])

@@ -182,6 +182,7 @@ bool set(Settings& s, string_view id, string_view value) {
     }
     if (id == "dlss.model") {
         if (value == "0") { s.model = 0; return true; }
+        if (latest && value == "1") { s.model = 1; return true; }
         return (latest || jackson) && number(value, 10, latest ? 13 : 11, s.model);
     }
     return id == "dlss.mfg" && number(value, 0, multiplierLimit, s.mfg);
@@ -412,7 +413,9 @@ void report(bool stereoActive) {
     if (now < nextUpdate || !quiver_connected(sdk)) return;
     nextUpdate = now + 100;
     const bool wantsStereo = s.enabled && s.separation > 0;
-    const char* pending = graphics::fsrFrameGeneration() ? "Disable FSR frame generation" : "Waiting for stereo output";
+    const bool fgBlocksStereo = wantsStereo && !dlss::stereoCompatible();
+    const char* pending = fgBlocksStereo ? "Disable DLSS frame generation" :
+        graphics::fsrFrameGeneration() ? "Disable FSR frame generation" : "Waiting for stereo output";
     quiver_text(sdk, packing, stereoActive ? (stereo::hasDepth() ? "Half SBS, depth" : "Half SBS, flat")
                                            : (wantsStereo ? pending : "Mono"));
     quiver_text(sdk, renderSettings, graphics::available() ? "Render snapshot active" : "No render snapshot");
@@ -438,6 +441,8 @@ void report(bool stereoActive) {
             std::snprintf(text, sizeof text, "Waiting for %s", modes[s.requestedMode()]);
         else if (s.model != preset)
             std::snprintf(text, sizeof text, "%s, waiting for preset change", mode);
+        else if (preset == 1)
+            std::snprintf(text, sizeof text, "%s, Recommended", mode);
         else if (preset >= 10 && preset <= 13)
             std::snprintf(text, sizeof text, "%s, preset %c", mode, 'A' + preset - 1);
         else
@@ -447,7 +452,8 @@ void report(bool stereoActive) {
     if constexpr (jackson || latest) {
         unsigned limit = frameLimit();
         const char* blocker = jackson ? nullptr : fg::presentationIssue();
-        if (wantsStereo) quiver_text(sdk, frameGeneration, "Off during stereo");
+        if (fgBlocksStereo) quiver_text(sdk, frameGeneration, pending);
+        else if (wantsStereo) quiver_text(sdk, frameGeneration, "Off during stereo");
         else if (s.mfg == 1) quiver_text(sdk, frameGeneration, "Off");
         else if (!jackson && !s.mfg) quiver_text(sdk, frameGeneration, "Game setting");
         else if (!jackson && !fg::requested())
