@@ -108,6 +108,14 @@ int main(int argc, char**) {
     beforePresent();
     beforePresent();
     assert(fgCalls == 2 && generated.count == 3 && g.count == 1);
+    settings::config.enabled = true;
+    beforePresent();
+    assert(generated.mode == 0);
+    settings::config.separation = 0;
+    beforePresent();
+    assert(generated.mode == 1 && generated.count == 3);
+    settings::config.enabled = false;
+    settings::config.separation = 0.02f;
     settings::config.mfg = 6;
     beforePresent();
     assert(generated.count == 1);
@@ -130,6 +138,11 @@ int main(int argc, char**) {
     o.header.next = nullptr;
     assert(setSR(&v, &o) == 0 && observed.mode == expected && observed.presets[0] == 1);
     assert(appliedModel() == 0);
+    for (int frame = 0; frame < 61; ++frame) {
+        beforeEvaluate();
+        for (int i = 0; i < 4; ++i) beforePresent();
+    }
+    assert(presentationRatio() == 4.0f);
     auto unload = reinterpret_cast<Load>(wrap("slSetFeatureLoaded", reinterpret_cast<void*>(loadTest), false));
     auto end = reinterpret_cast<Shutdown>(wrap("slShutdown", reinterpret_cast<void*>(endTest), false));
     assert(unload(generation, false) == 0 && !gameFrameGenerationEnabled() && !maxFrameMultiplier());

@@ -74,6 +74,35 @@ disparity from −1.193% to +1.208%. With the driver override absent,
 changing the INI preset from M to K and back to M changed the corresponding
 NGX creation log entries during the same process.
 
+## DLSS frame generation
+
+For mono gameplay, enable **Options → Display → Frame Generation →
+DLSS Frame Generation** and apply the change. The game disables dynamic
+resolution scaling in this mode. Leave **Max Generated Frames** at 1 to
+use 2× as the game's default. Jackson's `mfg` values specify the total
+output multiplier, including the rendered frame.
+
+At 4K with DLAA, preset M and the 310.9.16 NVIDIA runtimes, the game's
+Streamline 2.7.2 reported a limit of three generated frames. During
+Patrol, two rounds of live changes gave these median ratios of displayed
+to rendered frames in Quiver's Vulkan layer (`fg.ratio`). Each round
+sampled each setting ten times at 250 ms intervals after settling for
+two seconds.
+
+| `mfg` | Request | Measured ratio |
+| ---: | --- | ---: |
+| 1 | Off | 1.001× |
+| 2 | 2× | 2.000× |
+| 3 | 3× | 3.006× |
+| 4 | 4× | 4.015× |
+| 0 | Restore game setting | 2.012× |
+
+Keep frame generation **off** for stereo. With both features active
+at 2× in a development build, only 296 of the first 600 displayed frames
+had fresh depth. Two captures had median disparity of 0% and −1.209%.
+That alternation between identical views and stereo pairs can be
+uncomfortable.
+
 ## Chapter checks
 
 On a completed original playthrough, **Story → Original → Chapters** offers

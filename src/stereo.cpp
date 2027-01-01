@@ -1,4 +1,5 @@
 #include "stereo.h"
+#include "gpu_timer.h"
 
 #include "log.h"
 #include "settings.h"
@@ -169,6 +170,7 @@ struct Frame {
     Texture colour, depth, readback;
     UINT64 submitted{};
     bool sampled = false;
+    GpuTimer timer;
 
     // Diagnostics only. Recycle after the slot fence, never stall for a read.
     bool hadDepth() {
@@ -213,6 +215,14 @@ struct Renderer {
     Frame frames[count];
     bool failed = false;
     unsigned depthFrames = 0, recordings = 0, overlaps = 0;
+    unsigned timedFrames = 0;
+    double timeMs = 0, peakMs = 0;
+    bool timing = [] {
+        wchar_t value[2]{};
+        return GetEnvironmentVariableW(L"QUIVER_LAB", nullptr, 0) &&
+               GetEnvironmentVariableW(L"QUIVER_STEREO_TIMING", value, 2) == 1 && value[0] == L'1';
+    }();
+
     Marker marker;
     Texture depth;
     DXGI_FORMAT srv{};
@@ -334,6 +344,20 @@ struct Renderer {
         constants.halfSeparation = active ? (swapEyes ? -0.5f : 0.5f) * separation : 0.f;
         constants.halfCrossed = 0.5f * settings::get().maxCrossed;
         auto list = f.list.Get();
+        if (timing) {
+            if (!f.timer.init(device.Get(), queue)) {
+                modLog("stereo: GPU timestamps unavailable");
+                timing = false;
+            } else {
+                const double ms = f.timer.milliseconds();
+                if (ms >= 0) {
+                    ++timedFrames;
+                    timeMs += ms;
+                    peakMs = std::max(peakMs, ms);
+                }
+                f.timer.start(list);
+            }
+        }
 #ifdef FIREFLY_UI_PROBE
         if (active) ui_probe::arm(list, w, h, back.Get());
 #endif
@@ -365,6 +389,7 @@ struct Renderer {
         if (active) transition(list, depth.Get(), read, dest);
         transition(list, f.colour.Get(), read, dest);
         transition(list, back.Get(), target, display);
+        if (timing) f.timer.stop(list);
         if (serial == 0) modLog("stereo: closing and submitting command list");
         if (!ok(list->Close(), "close command list")) return false;
         ID3D12CommandList* lists[]{list};
@@ -377,6 +402,12 @@ struct Renderer {
                    w, h, unsigned(d.Format), serial, unsigned(hadDepth), depthFrames,
                    recordings, overlaps, separation,
                    convergence, unsigned(swapEyes));
+            if (timedFrames) {
+                modLog("stereo: GPU composite frames=%u meanMs=%.3f peakMs=%.3f",
+                       timedFrames, timeMs / timedFrames, peakMs);
+                timedFrames = 0;
+                timeMs = peakMs = 0;
+            }
             if (serial) depthFrames = recordings = overlaps = 0;
         }
         return true;

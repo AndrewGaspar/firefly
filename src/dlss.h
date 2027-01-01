@@ -17,6 +17,7 @@ bool superResolutionActive();
 bool appliedDlaa();
 int appliedModel();
 unsigned lastPresentedCount();
+float presentationRatio(); // physical DXGI calls per DLSS evaluation
 bool gameFrameGenerationEnabled();
 unsigned maxFrameMultiplier(); // 0 until the runtime reports its limit
 }

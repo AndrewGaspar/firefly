@@ -69,6 +69,13 @@ and how many overlapped another recording within the same Present interval.
 The flag readbacks lag by four frames. A packed frame by itself doesn't
 prove that stereo depth works.
 
+Set `env.QUIVER_STEREO_TIMING=1` in Quiver Lab for D3D12 timestamp queries.
+The `stereo: GPU composite` lines give sample count, mean and peak GPU
+milliseconds over the reporting window. This measures the backbuffer
+copy, stereo draw and transitions on the presentation queue. It excludes
+the earlier depth copy, CPU work, display scanout and the game's rendering.
+Desktop runs skip these queries entirely.
+
 Capture a scene with distinct foreground and background detail. Run
 `tests/disparity.py screenshot.png` with NumPy and Pillow available. The
 tool matches textured patches along each scan line between the two halves

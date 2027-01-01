@@ -72,7 +72,8 @@ std::atomic<SetFg> submitFg;
 std::atomic<GetFg> queryFg;
 std::atomic<Load> loadFeature;
 std::atomic<Shutdown> shutdown;
-std::atomic<U> mode, presented, presentSerial, evaluatedAt{UINT32_MAX - 3};
+std::atomic<U> mode, presented, presentSerial, evaluatedAt{UINT32_MAX - 16};
+std::atomic<float> presentRatio;
 std::atomic<int> requestedModel;
 
 // The render resolution and legacy model change together on the engine's
@@ -237,9 +238,14 @@ Current<FgOptions> fg;
 std::atomic<U> maxGenerated;
 std::atomic<bool> fgRequested;
 
-int permitted(int multiplier) {
-    if (multiplier >= 2 && U(multiplier - 1) > maxGenerated) return 0;
-    return multiplier;
+int permitted() {
+    auto s = settings::get();
+    // Jackson applies packing after the scene tags. A generated frame
+    // made from those mono guides can alternate with a correctly packed
+    // real frame. Resume the requested multiplier on returning to mono.
+    if (s.enabled && s.separation > 0) return 1;
+    if (s.mfg >= 2 && U(s.mfg - 1) > maxGenerated) return 0;
+    return s.mfg;
 }
 
 int setOptions(const Viewport* view, const Options* data) {
@@ -315,7 +321,7 @@ int setFg(const Viewport* view, const FgOptions* data) {
     if (!data || data->header.type != 0xfac5f1cb || data->header.version != 3 || data->header.next)
         return submitFg(view, data);
     settings::init();
-    int multiplier = permitted(settings::get().mfg);
+    int multiplier = permitted();
     int result = sendFg(view, *data, multiplier);
     if (!result) {
         fg.save(view, *data, multiplier);
@@ -410,11 +416,12 @@ bool configuredDlaa() { return (selection().load() & forceNative) != 0; }
 int configuredModel() { return int(selection().load() & 255); }
 
 bool superResolutionActive() {
-    return mode.load() && presentSerial.load() - evaluatedAt.load() < 4;
+    return mode.load() && presentSerial.load() - evaluatedAt.load() < 4 + maxFrameMultiplier();
 }
 bool appliedDlaa() { return mode == dlaaMode; }
 int appliedModel() { return requestedModel; }
 unsigned lastPresentedCount() { return presented; }
+float presentationRatio() { return superResolutionActive() ? presentRatio.load() : 0; }
 bool gameFrameGenerationEnabled() { return fgRequested.load(); }
 
 unsigned maxFrameMultiplier() {
@@ -448,6 +455,21 @@ void beforeEvaluate() {
     if (!submit.load()) return;
     std::lock_guard lock(sr.mutex);
     if (!sr.valid) return;
+    // Jackson polls slDLSSGGetState only at setup. Extra polls would consume
+    // its counter. Count the lower DXGI Present calls per scene evaluation
+    // over a short window instead, including calls from the SL worker.
+    static U start, frames, windows;
+    U serial = presentSerial.load();
+    if (!frames) start = serial;
+    if (frames == 30) {
+        U calls = serial - start;
+        presentRatio = calls && calls <= 6 * frames + 6 ? float(calls) / frames : 0.f;
+        if (fgRequested && (++windows <= 3 || windows % 10 == 0))
+            modLog("DLSS-G physical presents=%u evaluations=%u ratio=%.3f", calls, frames, presentRatio.load());
+        start = serial;
+        frames = 0;
+    }
+    ++frames;
     int preset = model(false);
     if (preset == sr.applied) return;
     Options options = sr.original;
@@ -463,7 +485,7 @@ void beforePresent() {
     if (!submitFg.load()) return;
     std::lock_guard lock(fg.mutex);
     if (!fg.valid) return;
-    int multiplier = permitted(settings::get().mfg);
+    int multiplier = permitted();
     if (multiplier == fg.applied) return;
     sendFg(&fg.viewport, fg.original, multiplier);
     fg.applied = multiplier;

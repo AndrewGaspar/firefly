@@ -10,6 +10,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <chrono>
+#include <charconv>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -116,6 +117,9 @@ struct Frame {
     Camera camera{};
     UINT rw{}, rh{};
     UINT64 serial{};
+    // id runs from recording until the present thread has signalled reuse.
+    UINT64 id{}, order{};
+    ComPtr<ID3D12CommandQueue> owner;
 
     bool prepare(ID3D12Device* device) {
         if (!allocator && FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
@@ -136,10 +140,63 @@ struct Frame {
 std::atomic<bool> failed;
 std::atomic<UINT> pendingDrops, busyDrops, lockDrops;
 
+// Optional cap in physical presents/sec. Schedule from Present *entry*, so
+// time blocked in DXGI counts toward the interval. Do not catch up a missed
+// deadline by issuing a burst. Leave history resets and loading screens alone.
+struct Pacer {
+    Clock::time_point previous{};
+    UINT intervals{}, late{};
+    double sumMs{}, sumSquares{};
+    static int target() {
+        static int hz = [] {
+            char value[8]{};
+            DWORD n = GetEnvironmentVariableA("FIREFLY_FG_HZ", value, sizeof value);
+            if (!n || n >= sizeof value) return 0;
+            int rate{};
+            auto [end, error] = std::from_chars(value, value + n, rate);
+            if (error != std::errc{} || end != value + n || rate < 60 || rate > 480) return 0;
+            return rate;
+        }();
+        return hz;
+    }
+    void present() {
+        using namespace std::chrono;
+        const int hz = target();
+        if (!hz && !metrics::requested()) return;
+        auto now = Clock::now();
+        if (previous != Clock::time_point{} && now - previous < milliseconds(80)) {
+            if (hz) {
+                const auto due = previous + nanoseconds(1000000000 / hz);
+                while (now < due) {
+                    const auto us = duration_cast<microseconds>(due - now).count();
+                    if (us >= 1600) Sleep(DWORD((us - 600) / 1000));
+                    else if (us >= 150) SwitchToThread();
+                    else YieldProcessor();
+                    now = Clock::now();
+                }
+            }
+            const double ms = duration<double, std::milli>(now - previous).count();
+            sumMs += ms;
+            sumSquares += ms * ms;
+            if (hz && ms * hz > 1500.) ++late;
+            if (++intervals == 600) {
+                auto mean = sumMs / intervals;
+                auto sigma = std::sqrt(std::max(0., sumSquares / intervals - mean * mean));
+                modLog("Firefly DLSS-G pacing targetHz=%d callsHz=%.1f meanMs=%.3f stddevMs=%.3f late=%u",
+                       hz, 1000. / mean, mean, sigma, late);
+                intervals = late = 0;
+                sumMs = sumSquares = 0;
+            }
+        }
+        previous = now;
+    }
+};
+
 struct Generator {
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12Fence> fence;
     Frame frames[3];
+    Pacer pacer;
     UINT64 serial{}, realCount{}, extraCount{};
     ngx::Api api{};
     ngx::Params params, creation;
@@ -147,10 +204,31 @@ struct Generator {
     Format previous{};
     UINT maximum{}, samples{};
     double totalMs{};
-    UINT recording{}, gaps{};
-    bool fresh{}, reset = true;
+    UINT gaps{};
+    bool reset = true;
     Clock::time_point last{};
-    Frame& frame() { return frames[recording % std::size(frames)]; }
+
+    // Workers can record more than one evaluation before a queue submission.
+    // Slot IDs protect unsubmitted and currently rendering work. Fences
+    // protect completed CPU submissions still in use by the GPU.
+    Frame* reserve() {
+        Frame* oldest{};
+        for (auto& f : frames)
+            if (!f.id && (!oldest || f.serial < oldest->serial)) oldest = &f;
+        if (!oldest) { ++pendingDrops; return nullptr; }
+        if (oldest->serial && fence->GetCompletedValue() < oldest->serial) {
+            ++busyDrops;
+            return nullptr;
+        }
+        return oldest;
+    }
+
+    Frame* submittedFrame() {
+        Frame* oldest{};
+        for (auto& f : frames)
+            if (f.owner && (!oldest || f.order < oldest->order)) oldest = &f;
+        return oldest;
+    }
 
     bool stop(const char* where) {
         if (!failed.exchange(true)) modLog("Firefly %s suspended at %s", label(), where);
@@ -387,6 +465,7 @@ struct Generator {
             copyBack(list, f.generated[i].Get(), write, back.Get());
             if (!f.submit(q)) { stop("generated submission"); return; }
             changed = true;
+            pacer.present();
             HRESULT hr = original(chain, 0, flags);
             if (hr == S_OK) ++extraCount;
             if (!f.next() || FAILED(swap->GetBuffer(swap->GetCurrentBackBufferIndex(),
@@ -398,6 +477,8 @@ struct Generator {
         }
         if (changed) copyBack(list, f.real.Get(), read, back.Get());
         if (!f.submit(q)) stop("real submission");
+        else if (changed && !interrupted) pacer.present();
+        else pacer.previous = {};
         if (realCount <= 3 || realCount % 300 == 0)
             modLog("Firefly DLSS-G real=%llu generated=%llu count=%u reset=%d gaps=%u pending=%u busy=%u overlap=%u",
                    realCount, extraCount, count, int(reset), gaps, pendingDrops.load(), busyDrops.load(), lockDrops.load());
@@ -430,9 +511,8 @@ Generator& generator() {
     return *g;
 }
 constexpr GUID captureKey{0x3e4f87e5,0x969e,0x41b7,{0x8d,0x10,0x32,0x58,0x25,0xfe,0x4b,0x55}};
-std::atomic<UINT64> awaiting;
-UINT64 nextId;
-ComPtr<ID3D12CommandQueue> submittedQueue;
+std::atomic<UINT> awaiting;
+UINT64 nextId, nextOrder;
 
 bool lab() {
 #ifdef LATEST_DLSS
@@ -447,7 +527,7 @@ bool lab() {
 bool enabled() {
     if (!lab()) return false;
     auto options = settings::get();
-    if (options.enabled || !graphics::nativeFgDisabled()) return false;
+    if ((options.enabled && options.separation > 0) || !graphics::nativeFgDisabled()) return false;
     return neuralMode() ? options.mfg == 0 : options.mfg >= 2 && options.mfg <= 6;
 }
 } // namespace
@@ -491,7 +571,6 @@ void capture(List* list, UINT viewport) {
     std::unique_lock lock(captureMutex, std::try_to_lock);
     if (!lock) { ++lockDrops; return; }
     auto& g = generator();
-    if (g.fresh) { ++pendingDrops; return; }
     if (failed || !list || !depth.resource || !mv.resource ||
         depth.view != viewport || mv.view != viewport ||
         list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
@@ -508,8 +587,9 @@ void capture(List* list, UINT viewport) {
     if (!width || !height || width > d.Width || height > d.Height || width > m.Width || height > m.Height ||
         d.SampleDesc.Count != 1 || m.SampleDesc.Count != 1 || (mv.width && mv.width != width) ||
         (mv.height && mv.height != height) || view.paused == 1 || view.ortho == 1) return;
-    Frame& f = g.frame();
-    if (f.serial && g.fence->GetCompletedValue() < f.serial) { ++busyDrops; return; }
+    Frame* slot = g.reserve();
+    if (!slot) return;
+    Frame& f = *slot;
     // The game's list may be a Streamline proxy. Create all private
     // resources and lists on the presenting queue's native device.
     if (!g.device) return;
@@ -532,23 +612,24 @@ void capture(List* list, UINT viewport) {
     f.camera = view;
     f.rw = width;
     f.rh = height;
-    g.fresh = true;
-    awaiting.store(id);
+    f.id = id;
+    ++awaiting;
 }
 
 void submitted(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {
-    auto id = awaiting.load(std::memory_order_relaxed);
-    if (!id) return;
+    if (!awaiting.load(std::memory_order_acquire)) return;
     for (UINT i = 0; i < count; ++i) {
         UINT64 marker{};
         UINT size = sizeof marker;
-        if (FAILED(lists[i]->GetPrivateData(captureKey, &size, &marker)) || marker != id) continue;
+        if (FAILED(lists[i]->GetPrivateData(captureKey, &size, &marker)) || !marker) continue;
         std::lock_guard lock(captureMutex);
-        if (awaiting == id) {
-            submittedQueue = queue;
-            awaiting = 0;
+        for (auto& f : generator().frames) {
+            if (f.id != marker || f.owner) continue;
+            f.owner = queue;
+            f.order = ++nextOrder;
+            --awaiting;
+            break;
         }
-        return;
     }
 }
 
@@ -565,27 +646,27 @@ void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
         cameraViewport = UINT_MAX;
     }
     Frame* rendering;
-    ComPtr<ID3D12CommandQueue> owner;
     {
         std::lock_guard handoff(captureMutex);
-        if (!submittedQueue || !std::exchange(g.fresh, false)) {
+        rendering = g.submittedFrame();
+        if (!rendering) {
             if (g.realCount && enabled()) ++g.gaps;
             g.reset = true;
             return;
         }
-        owner = std::move(submittedQueue);
-        rendering = &g.frame();
-        ++g.recording;
     }
     Frame& f = *rendering;
-    if (queue == owner.Get() && original && !failed && enabled() && interval == 0 &&
+    if (queue == f.owner.Get() && original && !failed && enabled() && interval == 0 &&
         !(flags & ~UINT(DXGI_PRESENT_ALLOW_TEARING))) {
         UINT count = neuralMode() ? 0u : UINT(settings::get().mfg - 1);
         g.render(f, chain, queue, flags, original, count, virtualBuffers);
     } else {
         g.reset = true;
     }
-    g.finish(owner.Get(), f);
+    g.finish(f.owner.Get(), f);
+    std::lock_guard handoff(captureMutex);
+    f.owner.Reset();
+    f.id = 0;
 }
 
 void resize() {
@@ -594,9 +675,11 @@ void resize() {
     guides[0] = guides[1] = {};
     cameraViewport = UINT_MAX;
     auto& g = generator();
-    if (submittedQueue) {
-        g.finish(submittedQueue.Get(), g.frame());
-        submittedQueue.Reset();
+    for (auto& f : g.frames) {
+        if (!f.owner) continue;
+        g.finish(f.owner.Get(), f);
+        f.owner.Reset();
+        f.id = 0;
     }
     if (awaiting) {
         g.stop("resize before guide submission");
