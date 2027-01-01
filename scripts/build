@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# scripts/build [--latest-dlss [--streamline]] [firefly|jackson|all] [cmake --build flags]
+# scripts/build [--latest-dlss [--streamline] [--neural]] [firefly|jackson|all] [cmake --build flags]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 latest=OFF
 streamline=OFF
+neural=OFF
 out=build
-while [[ ${1-} == --latest-dlss || ${1-} == --streamline ]]; do
+while (( $# )); do
     case $1 in
         --latest-dlss) latest=ON; out=build-latest ;;
         --streamline) streamline=ON ;;
+        --neural) neural=ON ;;
+        *) break ;;
     esac
     shift
 done
@@ -21,10 +24,19 @@ if [[ $streamline == ON ]]; then
     target=jackson
     out=build-sl214
 fi
+if [[ $neural == ON ]]; then
+    if [[ $latest == OFF ]]; then
+        echo "--neural requires --latest-dlss" >&2
+        exit 2
+    fi
+    umask 077
+    scripts/check-neural "${DLSSNR_LIBRARY-}"
+    if [[ $streamline == ON ]]; then out=build-sl214-neural; else out=build-neural; fi
+fi
 case ${1-} in
     firefly|jackson|all) target=$1; shift ;;
     -*|'') ;;
-    *) echo "usage: scripts/build [--latest-dlss [--streamline]] [firefly|jackson|all] [cmake --build flags]" >&2; exit 2 ;;
+    *) echo "usage: scripts/build [--latest-dlss [--streamline] [--neural]] [firefly|jackson|all] [cmake --build flags]" >&2; exit 2 ;;
 esac
 scripts/fetch-deps
 if [[ $latest == ON ]]; then
@@ -34,6 +46,6 @@ if [[ $streamline == ON ]]; then
     scripts/fetch-streamline
 fi
 cmake -S . -B "$out" -G Ninja --toolchain cmake/mingw-w64.cmake \
-    -DLATEST_DLSS="$latest" -DSTREAMLINE_214="$streamline" \
+    -DLATEST_DLSS="$latest" -DSTREAMLINE_214="$streamline" -DLOCAL_DLSSNR="$neural" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build "$out" --target "$target" "$@"

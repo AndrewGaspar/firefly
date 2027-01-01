@@ -3,8 +3,14 @@ project(firefly VERSION 0.2.0 LANGUAGES C CXX)
 
 option(LATEST_DLSS "Include the optional NVIDIA runtimes from scripts/fetch-dlss" OFF)
 option(STREAMLINE_214 "Package Jackson with the optional Streamline 2.14 runtime" OFF)
-if(STREAMLINE_214 AND NOT LATEST_DLSS)
-  message(FATAL_ERROR "The Streamline variant requires LATEST_DLSS.")
+option(LOCAL_DLSSNR "Include the owner's local neural rendering library" OFF)
+if((STREAMLINE_214 OR LOCAL_DLSSNR) AND NOT LATEST_DLSS)
+  message(FATAL_ERROR "The Streamline and neural variants require LATEST_DLSS.")
+endif()
+if(LOCAL_DLSSNR)
+  set(neural "$ENV{DLSSNR_LIBRARY}")
+  set(check_neural "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-neural")
+  execute_process(COMMAND "${check_neural}" "${neural}" COMMAND_ERROR_IS_FATAL ANY)
 endif()
 set(deps "${CMAKE_CURRENT_SOURCE_DIR}/build/deps")
 set(dxc "${deps}/dxc/bin/dxc")
@@ -75,12 +81,20 @@ function(add_mod MOD_ID MOD_NAME STEAM_ID GAME_NAME)
     list(APPEND payload ${dlss}/nvngx_dlss.dll ${dlss}/nvngx_dlssg.dll)
   endif()
   if(STREAMLINE_214)
+    target_compile_definitions(${proxy} PRIVATE STREAMLINE_214=1)
     set(sl "${CMAKE_CURRENT_SOURCE_DIR}/third_party/Streamline-2.14.16")
     foreach(plugin common dlss dlss_g interposer pcl reflex)
       list(APPEND payload ${sl}/sl.${plugin}.dll)
     endforeach()
     list(APPEND metadata ${sl}/Streamline-LICENSE.txt ${sl}/Streamline-3rd-party-licenses.md
                          ${sl}/Reflex-LICENSE.txt ${sl}/NVIDIA-RTX-LICENSE.txt)
+  endif()
+  if(LOCAL_DLSSNR)
+    target_compile_definitions(${proxy} PRIVATE LOCAL_DLSSNR=1)
+    set(local_copy
+      COMMAND "${check_neural}" "${neural}"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${neural}" "${out}/mod/nvngx_dlssnr.dll"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${neural}" "${out}/package/files/nvngx_dlssnr.dll")
   endif()
 
   # Quiver Lab overlays one flat folder. Installed mods overlay only package/files.
@@ -89,6 +103,7 @@ function(add_mod MOD_ID MOD_NAME STEAM_ID GAME_NAME)
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${metadata} ${payload} ${out}/mod/
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${metadata} ${out}/package/
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${payload} ${out}/package/files/
+    ${local_copy}
     DEPENDS ${proxy} VERBATIM COMMENT "Packaging ${MOD_NAME} for Quiver and the lab")
 endfunction()
 

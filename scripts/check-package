@@ -12,6 +12,7 @@ games = {"firefly": "steam:1888930", "jackson": "steam:2531310"}
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--latest-dlss", action="store_true")
 parser.add_argument("--streamline", action="store_true", help="check the optional Jackson Streamline 2.14 variant")
+parser.add_argument("--neural", action="store_true", help="check a private build with the local neural rendering library")
 parser.add_argument("mod", choices=games, nargs="?")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
@@ -21,6 +22,10 @@ if args.streamline:
         parser.error("--streamline requires --latest-dlss and supports Jackson only")
     args.mod = "jackson"
     build = root / "build-sl214"
+if args.neural:
+    if not args.latest_dlss:
+        parser.error("--neural requires --latest-dlss")
+    build = root / ("build-sl214-neural" if args.streamline else "build-neural")
 
 
 def require(test, message):
@@ -64,6 +69,10 @@ for name in [args.mod] if args.mod else games:
         metadata.update(("Streamline-LICENSE.txt", "Streamline-3rd-party-licenses.md",
                          "Reflex-LICENSE.txt", "NVIDIA-RTX-LICENSE.txt"))
         verify_runtime("fetch-streamline", files, package)
+    if args.neural:
+        payload.add("nvngx_dlssnr.dll")
+        status = subprocess.run([root / "scripts/check-neural", files / "nvngx_dlssnr.dll"])
+        require(status.returncode == 0, "local neural rendering library verification failed")
     for folder, expected in ((package, metadata | {"files"}), (files, payload), (lab, metadata | payload)):
         diff = expected ^ {p.name for p in folder.iterdir()}
         require(not diff, f"unexpected or missing entries under {folder}: {sorted(diff)}")

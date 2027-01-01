@@ -43,6 +43,17 @@ This produces `build-sl214/jackson/mod` and `build-sl214/jackson/package`. Stock
 
 The build checks the original SDK ZIP, then extracts six matching release DLLs and four license notices. Set `STREAMLINE_ARCHIVE` to an existing SDK ZIP to skip downloading it. The package checker compares both layouts and verifies each NVIDIA runtime, plugin and notice against its pinned SHA-256 digest offline. The installable package keeps the notices outside the game overlay. Keep these experimental packages private. When testing alongside an existing version, use a distinct Quiver version label such as `0.2.0-sl214` and `--no-update`.
 
+### Private neural rendering builds
+
+The [neural rendering experiment](dlss.md#dlss-5-lab-experiment) requires your own local `nvngx_dlssnr.dll` from RTX Remix 1.6.1. Only use this option if you already have the library and permission to use it. Supply its absolute path explicitly.
+
+```sh
+DLSSNR_LIBRARY=/path/to/nvngx_dlssnr.dll scripts/build --latest-dlss --neural
+scripts/check-package --latest-dlss --neural
+```
+
+These builds live in `build-neural/`. To combine the two optional features for Jackson, add `--streamline` to both commands and use `build-sl214-neural/jackson/`. The build verifies the local library before staging it. It never downloads the neural rendering DLL. The checker verifies the staged copy without needing access to the original. Keep the library, build directory and resulting packages private. The ordinary builds omit this library and its Quiver setting.
+
 ## Quiver
 
 Quiver can lint the generated settings against the INI files on a machine where the games are installed.
