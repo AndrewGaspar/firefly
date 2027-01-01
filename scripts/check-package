@@ -39,9 +39,8 @@ def verify_runtime(script, *paths):
     require(result.returncode == 0, f"checksum verification failed in {script}")
 
 
-def verify_shaders(dll):
+def verify_shaders(image):
     """Reject a proxy built with stale shaders or without the requested neural compositor."""
-    image = dll.read_bytes()
     shaders = ["stereo_vs", "stereo_ps"]
     if args.neural:
         shaders.append("neural_cs")
@@ -51,6 +50,30 @@ def verify_shaders(dll):
         require(array, f"missing DXC output for {symbol}")
         code = bytes.fromhex("".join(re.findall(r"0x([0-9a-fA-F]{2})", array[1])))
         require(code.startswith(b"DXBC") and code in image, f"missing or stale embedded shader {symbol}")
+
+
+def verify_hud_metrics(metrics, image):
+    """Keep the installed HUD catalog and the proxy's lab declarations in sync."""
+    for key, role, unit in (
+        ("base_fps", "fps.base", "fps"),
+        ("generated_fps", "fps.generated", "fps"),
+        ("fg_ratio", "fg.ratio", "x"),
+        ("fg_active", "fg.state", None),
+    ):
+        claimants = [k for k, metric in metrics.items() if role in metric.get("roles", [])]
+        require(claimants == ([key] if args.latest_dlss else []), f"incorrect HUD providers for {role}")
+        require((key in metrics) == args.latest_dlss, f"incorrect metric availability for {key}")
+        if args.latest_dlss:
+            require(key.encode() + b"\0" in image and f'"{role}"'.encode() in image,
+                    f"proxy missing HUD declaration for {key}")
+            metric = metrics[key]
+            if unit:
+                require(metric["kind"] == "gauge" and metric["unit"] == unit, f"invalid gauge for {role}")
+            else:
+                require(metric["kind"] == "state" and metric["values"] == [
+                    {"value": "off", "label": "Off", "level": "dim"},
+                    {"value": "on", "label": "On"},
+                ], "invalid frame generation state")
 
 
 def verify_neural(schema):
@@ -229,7 +252,9 @@ for name in [args.mod] if args.mod else games:
     for item in ("dxgi.dll", f"{name}.ini", "quiver-mod.toml", "quiver-options.toml"):
         require(filecmp.cmp(lab / item, build / name / item, shallow=False), f"stale copy of {item}")
 
-    verify_shaders(files / "dxgi.dll")
+    image = (files / "dxgi.dll").read_bytes()
+    verify_shaders(image)
+    verify_hud_metrics(options["metric"], image)
     pe = subprocess.check_output(["x86_64-w64-mingw32-objdump", "-p", files / "dxgi.dll"], text=True)
     require("pei-x86-64" in pe, "expected 64-bit PE")
     imports = re.findall(r"DLL Name: (\S+)", pe.lower(), re.I)

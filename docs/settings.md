@@ -94,7 +94,7 @@ Legacy depth reprojection pauses generation. Custom sizes require fixed-quality 
 
 ### Turn off VSync in just one profile
 
-Set **Tweaks → Vertical sync** to **Off** in your prepared profile before launch. The game's VSync setting can stay on. The following Part I example applies to every display for that profile.
+Set **Tweaks → Vertical sync** to **Off** in your prepared profile before launch. The following Part I example applies to every display for that profile.
 
 ```sh
 quiver tweaks set steam:1888930 sync.vsync=off --profile "Firefly Stereo MFG" --all-displays
@@ -104,6 +104,10 @@ quiver tweaks plan steam:1888930 --profile "Firefly Stereo MFG"
 Check the plan for `dxgi.syncInterval = 0` or `VKD3D_SWAPCHAIN_PRESENT_MODE=IMMEDIATE`. On a prepared SDR swapchain, the mod applies that launch override to both generated and real frames when the game requests a regular one-refresh interval. Look for **VSync off** in the generation metric. The mod leaves the game's preferences and presentation flags alone. **Off, without tearing** is a separate mode and does not activate this override.
 
 To restore the game's choice, replace `sync.vsync=off` with `sync.vsync=app` and relaunch. A conflicting custom launch setting can still take priority.
+
+If **Frame generation request** says **Turn off VSync** even though the profile says Off, turn VSync off in the game's Display menu. Keep in-game frame generation off. On desktop Steam launches with Quiver `9efd6ab`, we saw the mod receive the right settings while Steam received the game-level environment. The launch log lacked the profile's VSync override and NVIDIA applied a different driver preset. Check `steam-run.log` if the profile preview and runtime disagree. The in-game VSync switch also affects other profiles that share the game's settings.
+
+If **Neural rendering** still says **Off** after the blocker clears, toggle it off and back on. A saved selection can survive a rejected live request. Check for **Active** before comparing looks.
 
 ## Compare DLSS 5 with the original image
 
@@ -168,6 +172,19 @@ An accepted change can still depend on a game setting or a frame with valid dept
 | `neural` (private builds only) | Shows the active look, model and relative blend. **Original** means comparison is on or blend is zero. A blocker explains why processing is unavailable. |
 
 The generation metrics appear in Jackson and the optional NVIDIA runtime build of Firefly. See [frame generation with independent cameras](#frame-generation-with-independent-cameras) for setup.
+
+### Base FPS and the performance overlay
+
+From 0.7.1, the updated-runtime builds of both mods supply Quiver's HUD with measured rates when its own frame counters have no samples. In independent stereo, one new pair counts as one real frame. A held left eye or a repeat of an old pair adds no new gameplay frame. At a steady 4×, for example, 31 new pairs and 93 generated pairs per second produce 124 displayed pairs per second.
+
+In 0.7.0 the mod could report 4× under **Presents per frame/pair** while the performance overlay counted every presentation as a real frame. To diagnose a discrepancy, check the running game with the matching command.
+
+```sh
+quiver perf watch steam:1888930 --metrics 'fps,fps.base,fps.generated,fg.active,fg.ratio,firefly.generation,firefly.presented' --count 5
+quiver perf watch steam:2531310 --metrics 'fps,fps.base,fps.generated,fg.active,fg.ratio,jackson.generation,jackson.presented' --count 5
+```
+
+**Frame generation request** shows what the mod is trying to do. The HUD multiplier follows successful presentations. Give it a moment to settle after a change. Keep the game's own frame generation off for the mod's stereo path. Quiver gives priority to its own live frame counters when available.
 
 For stereo, select a fixed DLSS quality level in the game and start with frame generation off. See [stereo tuning](stereo.md) and [DLSS controls](dlss.md) for runtime differences between games and builds.
 

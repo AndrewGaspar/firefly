@@ -6,6 +6,7 @@
 #include "fg.h"
 #include "graphics.h"
 #include "log.h"
+#include "presentation_rates.h"
 #include "stereo.h"
 
 #include <windows.h>
@@ -106,6 +107,7 @@ bool live(string_view id) {
 
 quiver_mod* sdk;
 quiver_metric packing, pairStatus, scaling, frameGeneration, renderSettings, presented;
+quiver_metric baseFps, generatedFps, fgRatio, fgActive;
 SRWLOCK valueLock = SRWLOCK_INIT, pollLock = SRWLOCK_INIT;
 Settings active;
 std::atomic<bool> syncOverridden;
@@ -454,6 +456,16 @@ void init() {
         pairStatus = quiver_metric_declare(sdk, "eyes", QUIVER_TEXT, R"({"label":"Eye pair"})");
         scaling = quiver_metric_declare(sdk, "dlss", QUIVER_TEXT, R"({"label":"DLSS request"})");
         renderSettings = quiver_metric_declare(sdk, "graphics", QUIVER_TEXT, R"({"label":"Graphics hook"})");
+        if constexpr (latest) {
+            baseFps = quiver_metric_declare(sdk, "base_fps", QUIVER_GAUGE,
+                R"({"label":"Base FPS","unit":"fps","roles":["fps.base"]})");
+            generatedFps = quiver_metric_declare(sdk, "generated_fps", QUIVER_GAUGE,
+                R"({"label":"Generated FPS","unit":"fps","roles":["fps.generated"]})");
+            fgRatio = quiver_metric_declare(sdk, "fg_ratio", QUIVER_GAUGE,
+                R"({"label":"FG multiplier","unit":"x","roles":["fg.ratio"]})");
+            fgActive = quiver_metric_declare(sdk, "fg_active", QUIVER_STATE,
+                R"({"label":"Frame generation","roles":["fg.state"],"values":[{"value":"off","label":"Off","level":"dim"},{"value":"on","label":"On"}]})");
+        }
 #ifdef LOCAL_DLSSNR
         neural = quiver_metric_declare(sdk, "neural", QUIVER_TEXT, R"({"label":"Neural rendering"})");
 #endif
@@ -518,6 +530,20 @@ static void reportFrame(const eyes::Frame* frame, bool packed, const char* pairI
         quiver_set_stereo_layout(sdk, packed ? "hsbs" : "mono");
 
     if (quiver_connected(sdk)) {
+        if constexpr (latest) {
+            // One sampler under outputLock, even if deferred flips retire
+            // elsewhere. Quiver prefers its own fresh Reflex counts.
+            static fg::PresentationRates rates;
+            const auto counts = fg::presentationCounts();
+            if (auto sample = rates.update(counts, fg::PresentationRates::Clock::now())) {
+                quiver_state(sdk, fgActive, sample->generated > 0 ? "on" : "off");
+                if (sample->base > 0) {
+                    quiver_gauge(sdk, baseFps, sample->base);
+                    quiver_gauge(sdk, generatedFps, sample->generated);
+                    quiver_gauge(sdk, fgRatio, sample->ratio);
+                }
+            }
+        }
         const char* output = "Mono";
         const char* status = "Off";
         char pairText[64];

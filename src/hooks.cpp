@@ -19,6 +19,7 @@
 #include "dlss.h"
 #include "fg.h"
 #include "fg_delivery.h"
+#include "presentation_meter.h"
 #include "flip.h"
 #include "flip_policy.h"
 #include "sync_policy.h"
@@ -29,6 +30,11 @@
 #ifdef QUIVER_DEPTH_PROBE
 #include "../research/depth/probe.h"
 #endif
+
+namespace fg {
+static PresentationMeter meter;
+PresentationCounts presentationCounts() { return meter.snapshot(); }
+}
 
 namespace hooks {
 namespace {
@@ -455,6 +461,7 @@ struct Display {
     UINT64 pair{};
     LARGE_INTEGER start{};
     bool mfg{}, neural{};
+    fg::PresentationGroup group{};
 };
 
 bool launchSyncOff() {
@@ -545,6 +552,7 @@ struct RealFlip {
             return DXGI_ERROR_WAS_STILL_DRAWING;
         }
         delivering.store(nullptr);
+        fg::meter.finish(display.group, status == S_OK);
         if (status != S_OK) fg::delivery::unavailable = true;
         return status;
     }
@@ -611,9 +619,15 @@ Display beforePresent(IDXGISwapChain* chain, UINT& interval, UINT flags, fg::Pre
                               packed && s.independent};
     const bool completed = policy.completed(frame, result.packed && result.paired, result.held);
     const bool generate = policy.allowGeneration(frame, completed);
-    fg::present(chain, queue.Get(), interval, flags, generate ? real : nullptr, virtualized,
-                frame, completed);
+    const unsigned generated = fg::present(chain, queue.Get(), interval, flags,
+                                            generate ? real : nullptr, virtualized, frame, completed);
     Display display{result.held};
+    const auto mode = policy.camerasActive ? fg::ViewMode::cameras :
+                      packed ? fg::ViewMode::depth : fg::ViewMode::mono;
+    const bool native = graphics::fsrFrameGeneration() || dlss::gameFrameGenerationEnabled();
+    if (!result.held)
+        display.group = {chain, mode, !native && fg::requested() && fg::prepared(), native,
+                         completed ? frame.pair : 0, generated};
     if (completed && virtualized && pairTrace()) {
         display.mfg = s.mfg >= 2;
         display.neural = fg::neuralActive();
@@ -636,11 +650,13 @@ Display beforePresent(IDXGISwapChain* chain, UINT& interval, UINT flags, fg::Pre
 void afterPresent(IDXGISwapChain* chain, UINT flags, const Display& display, HRESULT hr) {
     if (flags & DXGI_PRESENT_TEST) return;
     tracePresent(display, hr);
+    fg::meter.finish(display.group, hr == S_OK);
     if (flip::requested()) flip::advance(chain, hr);
 }
 
 void beforeResize(IDXGISwapChain* chain) {
     if (!presentingQueue(chain)) return;
+    fg::meter.resize(chain);
     setDepth({});
     eyes::reset();
     {
@@ -711,6 +727,7 @@ void track(IUnknown* device, IDXGISwapChain* chain) {
     // DXGI retains the queue and releases it with the chain. No global map
     // or Release interception is needed when the game recreates a window.
     if (FAILED(sc->SetPrivateDataInterface(queueKey, queue.Get()))) return;
+    fg::meter.track(sc.Get());
     modLog("Tracking swap chain %p on queue %p", sc.Get(), queue.Get());
     stereo::initialize(queue.Get());
     stereo::colorSpace(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);

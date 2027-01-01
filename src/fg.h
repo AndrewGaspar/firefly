@@ -25,7 +25,8 @@ void tag(UINT type, ID3D12Resource* resource, UINT state, UINT width, UINT heigh
 void camera(const void* constants, UINT viewport, bool modern = false, const eyes::Frame& frame = {});
 void capture(ID3D12GraphicsCommandList* list, UINT viewport, const eyes::Frame& frame = {});
 void submitted(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists);
-void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
-             UINT flags, Present original, bool virtualBuffers, const eyes::Frame& frame = {}, bool completed = false);
+// Number of additional physical flips that actually returned S_OK.
+unsigned present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
+                 UINT flags, Present original, bool virtualBuffers, const eyes::Frame& frame = {}, bool completed = false);
 void resize();
 }

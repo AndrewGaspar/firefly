@@ -5,6 +5,7 @@
 #include "dlss.h"
 #include "graphics.h"
 #include "fg.h"
+#include "presentation_rates.h"
 
 #include <windows.h>
 #include <cassert>
@@ -33,6 +34,8 @@ float presentationRatio() { return 0; }
 }
 namespace stereo { bool hasDepth() { return false; } }
 namespace fg {
+PresentationCounts counts;
+PresentationCounts presentationCounts() { return counts; }
 bool ready;
 bool neural;
 bool neuralAllowed() {
@@ -80,6 +83,37 @@ bool fsrFrameGeneration() { return false; }
 #include "sdk_peer.h"
 
 namespace {
+
+void checkPresentationRates() {
+    using namespace std::chrono_literals;
+    fg::PresentationRates rates;
+    const fg::PresentationRates::Clock::time_point start{};
+    // 40 complete pairs a second, 4x, plus 20 physical repeats a second.
+    assert(!rates.update({100, 300, 450, 1, true, true}, start));
+    assert(!rates.update({101, 303, 455, 1, true, true}, start + 25ms));
+    auto sample = rates.update({120, 360, 540, 1, true, true}, start + 500ms);
+    assert(sample && sample->base == 40 && sample->generated == 120 && sample->ratio == 4);
+    // No generated frames despite repeated physical output and an active proxy.
+    sample = rates.update({140, 360, 580, 1, true, true}, start + 1000ms);
+    assert(sample && sample->base == 40 && sample->generated == 0 && sample->ratio == 1);
+    // Count the actual partially delivered burst, without rounding up.
+    sample = rates.update({160, 390, 630, 1, true, true}, start + 1500ms);
+    assert(sample && sample->ratio == 2.5);
+    // Stalls, resize, mode changes, native generation and counter reset.
+    sample = rates.update({161, 393, 634, 1, true, true}, start + 3500ms);
+    assert(sample && !sample->base && !sample->generated);
+    assert(!rates.update({161, 393, 675, 1, true, true}, start + 4000ms));
+    assert(!rates.update({0, 0, 0, 2, false, true}, start + 4100ms));
+    sample = rates.update({30, 30, 60, 2, false, true}, start + 4600ms);
+    assert(sample && sample->base == 60 && sample->ratio == 2);
+    sample = rates.update({35, 35, 70, 2, false, false, true}, start + 4700ms);
+    assert(sample && !sample->base && !sample->generated);
+    assert(!rates.update({65, 35, 130, 2, false, false, true}, start + 5200ms));
+    assert(!rates.update({95, 35, 190, 2, false, false}, start + 5700ms));
+    sample = rates.update({125, 35, 220, 2, false, false}, start + 6200ms);
+    assert(sample && sample->base == 60 && sample->ratio == 1);
+    assert(!rates.update({4, 0, 4, 2, false, false}, start + 6700ms));
+}
 
 void testRenderOptions(bool first) {
     for (const auto& opt : graphics::renderOptions) {
@@ -187,11 +221,26 @@ void checkPrepared() {
     fg::blocker = "Turn off VSync";
     settings::reportPair({4, 2, 1, true}, true);
     expect({"Turn off VSync", "\"2\":0"});
+    fg::blocker = nullptr;
+    send(R"({"t":"metrics_ok","ids":{")" MOD_ID R"(.base_fps":4,")" MOD_ID R"(.generated_fps":5,")" MOD_ID R"(.fg_ratio":6,")" MOD_ID R"(.fg_active":7}})");
+    // The requested multiplier remains 2x. Only successful presentations
+    // drive the performance overlay, even when their count differs.
+    fg::counts = {0, 0, 0, 1, true, true};
+    settings::reportPair({8, 4, 1, true}, true);
+    Sleep(350);
+    fg::counts = {12, 36, 48, 1, true, true};
+    settings::reportPair({32, 16, 1, true}, true);
+    expect({"\"4\":", "\"5\":", "\"6\":4", "\"7\":\"on\""});
+    Sleep(350);
+    fg::counts = {24, 36, 72, 1, true, true};
+    settings::reportPair({56, 28, 1, true}, true);
+    expect({"\"4\":", "\"5\":0", "\"6\":1", "\"7\":\"off\""});
     std::puts(MOD_ID " prepared stereo generation settings passed");
 }
 }
 
 int main(int argc, char**) {
+    checkPresentationRates();
     if (argc > 1) {
         checkPrepared();
         return 0;
@@ -240,13 +289,19 @@ int main(int argc, char**) {
     assert(ids.find("dlss.prepare_mfg") == std::string::npos);
     auto metrics = receive();
     constexpr std::string_view label = R"("label":")";
-    unsigned count = 0;
     for (size_t pos = 0; (pos = metrics.find(label, pos)) != std::string::npos;) {
-        ++count;
         pos += label.size();
         assert(metrics.find('"', pos) - pos <= 24);
     }
-    assert(count == (jackson || latest ? 6u : 4u) + neural);
+    unsigned count = 0;
+    for (size_t pos = 0; (pos = metrics.find("\"kind\":", pos)) != std::string::npos; ++pos) ++count;
+    assert(count == (jackson || latest ? 6u : 4u) + neural + (latest ? 4u : 0u));
+    for (const auto role : {"fps.base", "fps.generated", "fg.ratio", "fg.state"}) {
+        const auto claim = std::string("\"roles\":[\"") + role + "\"]";
+        auto pos = metrics.find(claim);
+        assert((pos != std::string::npos) == latest);
+        if (latest) assert(metrics.find(claim, pos + 1) == std::string::npos);
+    }
     assert(metrics.find(MOD_ID ".output") != std::string::npos);
     assert(metrics.find(MOD_ID ".eyes") != std::string::npos);
     assert(metrics.find(MOD_ID ".graphics") != std::string::npos);

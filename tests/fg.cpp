@@ -159,7 +159,7 @@ void check(const std::string_view scenario) {
 
     auto step = [](UINT interval = 0, UINT flags = 0, bool virtualized = true) {
         // Empty capture queue, so the callback never dereferences a GPU object.
-        present(nullptr, nullptr, interval, flags, nullptr, virtualized);
+        assert(present(nullptr, nullptr, interval, flags, nullptr, virtualized) == 0);
     };
     if (expectProxy) {
         checkRetirement();

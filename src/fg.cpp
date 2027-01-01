@@ -1027,11 +1027,12 @@ void submitted(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* 
     }
 }
 
-void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
-             UINT flags, Present original, bool virtualBuffers, const eyes::Frame& frame, bool completed) {
-    if (!active()) return;
+unsigned present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
+                 UINT flags, Present original, bool virtualBuffers, const eyes::Frame& frame, bool completed) {
+    if (!active()) return 0;
     std::lock_guard lock(presentMutex);
     auto& g = generator();
+    const auto before = g.extraCount;
     static const bool testVsync = [] {
         char value[2]{};
         return isolated() && GetEnvironmentVariableA("FIREFLY_FG_VSYNC", value, sizeof value) == 1 &&
@@ -1134,6 +1135,7 @@ void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
         retired[i]->id = 0;
     }
     if (requested() && options.mfg <= 1) g.trimIdle();
+    return unsigned(g.extraCount - before);
 }
 
 void resize() {

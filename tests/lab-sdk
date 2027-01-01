@@ -3,9 +3,33 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 import re
 import tomllib
+
+
+RATES = ("base_fps", "generated_fps", "fg_ratio", "fg_active")
+
+
+def number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def check_rates(values, expected, errors):
+    base, generated, ratio, state = (values.get(key) for key in RATES)
+    if not all(map(number, (base, generated, ratio))) or base <= 0 or generated < 0:
+        errors.append(f"Expected positive base FPS and valid generation rates, got {base!r}, {generated!r}, {ratio!r}")
+        return ""
+    effective = 1 + generated / base
+    if not math.isclose(ratio, effective, abs_tol=0.01):
+        errors.append(f"FG ratio {ratio} disagrees with observed FPS ({effective:.3f}×)")
+    active = "on" if generated else "off"
+    if state != active:
+        errors.append(f"Expected fg_active {active!r} at {generated} generated FPS, got {state!r}")
+    if expected and (not expected - 0.2 <= effective <= expected + 0.2 or (expected == 1 and generated)):
+        errors.append(f"Expected {expected}× generation, observed {effective:.3f}×")
+    return f"{base:g} base + {generated:g} generated FPS, {ratio:g}× ({state})"
 
 
 def main():
@@ -21,16 +45,18 @@ def main():
                         help="Require the original comparison or a specific active neural look")
     parser.add_argument("--style", choices=("A", "B", "C"), help="Require this DLSS 5 neural model")
     parser.add_argument("--blend", type=int, metavar="PERCENT", help="Require the selected relative blend")
-    parser.add_argument("--mfg", type=int, choices=range(2, 7), metavar="N",
-                        help="Check the generation request and measured presents per frame or pair")
+    parser.add_argument("--mfg", type=int, choices=range(1, 7), metavar="N",
+                        help="Check Off (1) or requested and measured generation (2–6)")
+    parser.add_argument("--rates", action="store_true",
+                        help="Require observed base and generated FPS, multiplier and FG state")
     parser.add_argument("--vsync-overridden", action="store_true",
                         help="Require launch override of the game's requested one-refresh interval")
     parser.add_argument("--right-first", action=argparse.BooleanOptionalAction, default=None)
     args = parser.parse_args()
     if (args.depth or args.cameras) and args.layout == "mono":
         parser.error("Stereo output checks require half-SBS")
-    if args.vsync_overridden and not args.mfg:
-        parser.error("--vsync-overridden requires --mfg")
+    if args.vsync_overridden and (args.mfg or 0) < 2:
+        parser.error("--vsync-overridden requires --mfg 2 or higher")
     if (args.style or args.blend is not None) and args.neural in (None, "off"):
         parser.error("--style and --blend require an active or original --neural check")
     layout = "hsbs" if args.depth or args.cameras else args.layout
@@ -65,7 +91,8 @@ def main():
         metric = metrics.get(key, {})
         if metric.get("kind") != spec["kind"]:
             errors.append(f"Missing or incompatible metric {key}")
-        elif metric.get("value") is None:
+        # Native generation cannot supply counts for the direct presentation path.
+        elif metric.get("value") is None and suffix not in RATES:
             errors.append(f"Metric {key} has no value yet")
     output = metrics.get(f"{surface}.output", {}).get("value")
     pair = metrics.get(f"{surface}.eyes", {}).get("value")
@@ -93,8 +120,12 @@ def main():
         if not str(scale).startswith("DLAA,"):
             errors.append(f"Expected active DLAA, got {scale!r}")
         extra.append(str(scale))
-    if args.mfg:
-        request = metrics.get(f"{surface}.generation", {}).get("value")
+    request = metrics.get(f"{surface}.generation", {}).get("value")
+    if args.mfg == 1:
+        if request != "Off":
+            errors.append(f"Expected generation off, got {request!r}")
+        extra.append("FG off")
+    elif args.mfg:
         measured = metrics.get(f"{surface}.presented", {}).get("value")
         expected = f"{args.mfg}x requested, " + ("stereo pairs" if args.cameras else "")
         if not str(request).startswith(expected):
@@ -103,9 +134,16 @@ def main():
             if not str(request).endswith(", VSync off"):
                 errors.append(f"Expected VSync override, got {request!r}")
             extra.append("VSync overridden")
-        if not isinstance(measured, (float, int)) or not args.mfg - 0.2 <= measured <= args.mfg + 0.2:
+        if not number(measured) or not args.mfg - 0.2 <= measured <= args.mfg + 0.2:
             errors.append(f"Expected {args.mfg} ± 0.2 presents, got {measured!r}")
         extra.append(f"{measured}× measured")
+    # Older and stock manifests do not advertise the four observed rates.
+    has_rates = any(key in schema["metric"] for key in RATES)
+    if args.rates and not has_rates:
+        errors.append("This manifest does not declare observed frame rates")
+    elif args.rates or (has_rates and args.mfg and ", in-game" not in str(request)):
+        values = {key: metrics.get(f"{surface}.{key}", {}).get("value") for key in RATES}
+        extra.append(check_rates(values, args.mfg, errors))
     if errors:
         raise SystemExit("\n".join(errors))
     print(f"{surface} {conn['version']} via {conn['sdk']}, {len(live)} live controls, "

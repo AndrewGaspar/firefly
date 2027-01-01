@@ -10,3 +10,32 @@ special = [{ value = 0, label = "No fixed cap" }]
 when = { "dlss.prepare_mfg" = true }
 experimental = true
 apply = "live"
+
+# Quiver uses these rates when its own frame-generation counters are unavailable.
+# A rendered frame in camera mode is one complete stereo pair.
+[metric.base_fps]
+kind = "gauge"
+label = "Base FPS"
+unit = "fps"
+roles = ["fps.base"]
+
+[metric.generated_fps]
+kind = "gauge"
+label = "Generated FPS"
+unit = "fps"
+roles = ["fps.generated"]
+
+[metric.fg_ratio]
+kind = "gauge"
+label = "FG multiplier"
+unit = "x"
+roles = ["fg.ratio"]
+
+[metric.fg_active]
+kind = "state"
+label = "Frame generation"
+roles = ["fg.state"]
+values = [
+  { value = "off", label = "Off", level = "dim" },
+  { value = "on", label = "On" },
+]
