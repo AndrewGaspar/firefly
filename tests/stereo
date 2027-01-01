@@ -2,5 +2,9 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build/tests
-"${CXX:-c++}" -std=c++20 -O2 -Wall -Wextra tests/stereo.cpp -o build/tests/stereo
-build/tests/stereo
+for src in tests/stereo.cpp tests/camera_lens.cpp research/scheduler/test_clock.cpp; do
+    filename=${src##*/}
+    binary=build/tests/${filename%.cpp}
+    "${CXX:-c++}" -std=c++20 -O2 -Wall -Wextra "$src" -o "$binary"
+    "$binary"
+done

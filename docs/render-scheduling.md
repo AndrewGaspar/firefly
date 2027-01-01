@@ -75,15 +75,41 @@ cancels the pair. The outer, draw and render frame numbers continue to
 advance with each eye. The simulation counter for a right iteration
 includes the left update, then stays unchanged for the next left.
 
-In a 1080p SDR Part I lab run including movement, pause and resume, all
-6,863 captured records matched the expected outer, render and draw frame
+## Lab results
+
+The original camera and scheduler probe only observed the game's own
+updates. Across 12,108 Part I records, it found 3,359 zero-delta game
+frames. Game time stayed still in every one of them, while the second
+clock advanced in 3,358. The prepared camera changed twice. A paused
+game clock alone was insufficient evidence of matching viewpoints.
+
+A second 1080p SDR test enabled the paired clock hook while leaving the
+camera unshifted. It included movement, pause and resume. All 6,863
+captured records matched the expected outer, render and draw frame
 numbers. Every simulation counter change agreed with the previous
 record's delta. A saved-game load replaced the game clock on a right
 iteration and caused that pair to be rejected. Across 3,357 held pairs
 with camera data, the unshifted camera position matched in 3,356.
 A camera cut while entering the bedroom accounted for the exception.
-This measures the scheduler and input pose. It cannot establish that
-every animation, input handler or temporal effect uses those clocks.
+
+Eight subsequent integrated Firefly tests yielded 26,534 accepted pairs
+with both clock samples available. On each right iteration, both copied
+timestamps matched the left, both deltas were zero, and the simulation
+counter had advanced by exactly one if the left delta was nonzero and
+by zero otherwise. Seven tests included a saved-game clock reset. Each
+reset invalidated one pair. In a steady 500-frame gameplay sample the
+engine advanced 4.167 seconds of game time over 4.158 seconds between
+the first and last samples, consistent with the 499 intervals between
+sample timestamps.
+
+Clock checks measure the engine jobs. They do not validate the camera
+actually used by the GPU or the swapchain buffer presented to each eye.
+A zero-separation control during a rapid pan showed up to 7 packed pixels
+of horizontal error at the 95th percentile despite matching game clocks.
+Verify captured pixels, GPU markers, temporal histories and movement
+independently with the [stereo test plan](stereo-test-plan.md).
+
+## Check the paired mod
 
 For a full mod run, enable `QUIVER_PAIR_TRACE=1` in an isolated lab.
 Compare `pair-clock` with the camera, renderer and presenter events
@@ -95,7 +121,7 @@ c++ -std=c++20 -Wall -Wextra -Werror research/scheduler/test_clock.cpp -o /tmp/f
 /tmp/firefly-clock-test
 ```
 
-## Capture the scheduler counters
+## Reproduce the unmodified clock baseline
 
 The [scheduler probe](../research/scheduler/probe.h) extends the standalone
 camera probe in the isolated lab. Follow the [camera setup](native-stereo.md)
@@ -123,6 +149,5 @@ python3 -B research/scheduler/test.py
 The analyzer counts mismatches across adjacent frames and checks whether
 the other clock continued while the game clock stopped. It compares the
 prepared main camera's position, right vector, zoom and aspect on those
-frames. These checks cannot establish that the entire scene stayed still.
-Verify world transforms, animation and temporal histories separately before
-attempting a pair of independent renders.
+frames. This probe runs separately from the mod and never enables paired
+clock updates.
