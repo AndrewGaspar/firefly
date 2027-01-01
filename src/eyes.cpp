@@ -255,6 +255,14 @@ void setCamera(unsigned slot, const Camera *source) {
                previous, shifted.nearZ, shifted.farZ, shifted.axisZ.x, shifted.axisZ.y, shifted.axisZ.z);
     }
 }
+void restoreUnjittered(Camera &camera, float target) {
+    const float delta = target - camera.otherProjection[8];
+    if (delta != 0) {
+        shear(camera.otherProjection, delta, 0);
+        shear(camera.otherWorldToClip, delta, 0);
+        shear(camera.otherRelativeToClip, delta, 0);
+    }
+}
 void prepareFrame(RenderFrame *record) {
     prepare(record);
     if (!installed || !record)
@@ -289,17 +297,21 @@ void prepareFrame(RenderFrame *record) {
     }
     // Preparation updates the reference origin and rebuilds the unjittered
     // projection from an identity lens. Restore its off-axis component too.
-    const float delta = pose.camera.otherProjection[8] - camera->otherProjection[8];
-    if (delta != 0) {
-        shear(camera->otherProjection, delta, 0);
-        shear(camera->otherWorldToClip, delta, 0);
-        shear(camera->otherRelativeToClip, delta, 0);
-    }
+    restoreUnjittered(*camera, pose.camera.otherProjection[8]);
     pose.camera = *camera;
 }
 void setup(void *dst, const RenderFrame *record, void *a, void *b, void *c) {
     if (record) {
         publish(record->number);
+        // A second native lens build can run between preparation and the
+        // first material job. Match the frozen Streamline pose before setup.
+        const auto f = frame(record->number);
+        if (f.stereo && record->camera[0]) {
+            std::lock_guard lock(cameraMutex);
+            const auto &pose = poses[f.number % capacity];
+            if (pose.number == f.number && pose.pair == f.pair)
+                restoreUnjittered(*record->camera[0], pose.camera.otherProjection[8]);
+        }
         if (trace && record->number % 120 < 5 && record->camera[0])
             modLog("pair-setup frame=%llu p20=%.8g other=%.8g ref=%.8g,%.8g,%.8g", record->number,
                    record->camera[0]->projection[8], record->camera[0]->otherProjection[8],
