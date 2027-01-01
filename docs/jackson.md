@@ -25,6 +25,24 @@ quiver set steam:2531310 env.VKD3D_CONFIG=no_descriptor_heap
 quiver set steam:2531310 env.VKD3D_CONFIG=
 ```
 
+### Verification
+
+The unmodded lab game ran at 3840×2160, 165 Hz with the desktop graphics
+settings, including dynamic DLSS, Reflex and VSync. NVAPI reported the
+existing preset M override (`0xd`). That confirms delivery of the override,
+not which model the stock DLSS 310.1.0 runtime actually selected.
+The game played the startup videos, opened chapter selection, loaded
+Patrol, and responded to pause and movement on horseback. No new Xid
+appeared during the run.
+
+Both the failing Steam launch and the successful lab run used
+vkd3d-proton build `f5210c14b390d2d`. Their pipeline cache headers had
+different shader interface keys, consistent with switching descriptor
+paths. The original failure had no vkd3d debug log. This is a tested lab
+workaround for that configuration. The lab also has a fresh prefix,
+gamescope and a separate shader cache, so it doesn't isolate the cause
+or verify the desktop launch.
+
 ## Chapter checks
 
 On a completed original playthrough, **Story → Original → Chapters** offers
