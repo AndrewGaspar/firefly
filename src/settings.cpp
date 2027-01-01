@@ -108,7 +108,7 @@ bool live(string_view id) {
 
 quiver_mod* sdk;
 quiver_metric packing, pairStatus, scaling, frameGeneration, renderSettings, presented;
-quiver_metric baseFps, generatedFps, fgRatio, fgActive;
+quiver_metric baseFps, generatedFps, fgRatio, fgActive, baseViews;
 SRWLOCK valueLock = SRWLOCK_INIT, pollLock = SRWLOCK_INIT;
 Settings active;
 std::atomic<bool> syncOverridden;
@@ -507,6 +507,8 @@ void init() {
         scaling = quiver_metric_declare(sdk, "dlss", QUIVER_TEXT, R"({"label":"DLSS request"})");
         renderSettings = quiver_metric_declare(sdk, "graphics", QUIVER_TEXT, R"({"label":"Graphics hook"})");
         if constexpr (latest) {
+            baseViews = quiver_metric_declare(sdk, "base_views", QUIVER_GAUGE,
+                R"({"label":"Views per base frame","unit":"count","order":100,"roles":["frame.base.views"]})");
             baseFps = quiver_metric_declare(sdk, "base_fps", QUIVER_GAUGE,
                 R"({"label":"Base FPS","unit":"fps","roles":["fps.base"]})");
             generatedFps = quiver_metric_declare(sdk, "generated_fps", QUIVER_GAUGE,
@@ -586,6 +588,9 @@ static void reportFrame(const eyes::Frame* frame, bool packed, const char* pairI
             // elsewhere. Quiver prefers its own fresh Reflex counts.
             static fg::PresentationRates rates;
             const auto counts = fg::presentationCounts();
+            // One completed camera pair can span two application frames.
+            // Clear the hint on the first mono, blocked or native FG frame.
+            quiver_gauge(sdk, baseViews, complete && counts.stereo && !counts.nativeGeneration ? 2 : 1);
             if (auto sample = rates.update(counts, fg::PresentationRates::Clock::now())) {
                 quiver_state(sdk, fgActive, sample->generated > 0 ? "on" : "off");
                 if (sample->base > 0) {

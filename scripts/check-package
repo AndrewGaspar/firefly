@@ -55,6 +55,7 @@ def verify_shaders(image):
 def verify_hud_metrics(metrics, image):
     """Keep the installed HUD catalog and the proxy's lab declarations in sync."""
     for key, role, unit in (
+        ("base_views", "frame.base.views", "count"),
         ("base_fps", "fps.base", "fps"),
         ("generated_fps", "fps.generated", "fps"),
         ("fg_ratio", "fg.ratio", "x"),

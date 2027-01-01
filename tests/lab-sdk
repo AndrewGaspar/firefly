@@ -100,6 +100,11 @@ def main():
         errors.append(f"Expected a completed camera pair, got {output!r} and {pair!r}")
     if args.depth and output != "Half SBS, depth":
         errors.append(f"Expected recent half-SBS depth, got {output!r}")
+    if "base_views" in schema["metric"]:
+        views = metrics.get(f"{surface}.base_views", {}).get("value")
+        expected = 2 if args.cameras else 1 if args.depth or layout == "mono" else None
+        if not number(views) or views not in (1, 2) or (expected and views != expected):
+            errors.append(f"Unexpected base_views {views!r} for {output!r}")
     extra = []
     if args.neural:
         state = metrics.get(f"{surface}.neural", {}).get("value")

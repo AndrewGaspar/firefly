@@ -205,14 +205,16 @@ The generation metrics appear in Jackson and the optional NVIDIA runtime build o
 
 From 0.7.1, the updated-runtime builds of both mods supply Quiver's HUD with measured rates when its own frame counters have no samples. In independent stereo, one new pair counts as one real frame. A held left eye or a repeat of an old pair adds no new gameplay frame. At a steady 4×, for example, 31 new pairs and 93 generated pairs per second produce 124 displayed pairs per second.
 
-In 0.7.0 the mod could report 4× under **Presents per frame/pair** while the performance overlay counted every presentation as a real frame. To diagnose a discrepancy, check the running game with the matching command.
+Updated-runtime builds from 0.8.0 report `base_views` with the Quiver role `frame.base.views`. A complete independent camera pair reports 2. Switching live to mono or depth reprojection returns it to 1. This also happens when native frame generation takes over.
+
+Quiver versions that ignore this role may count a Reflex marker for each eye. The HUD can then show 2× while the mod presents 4×. In a custom HUD layout, select the mod's own `base_fps`, `generated_fps` and `fg_ratio` metrics with the `firefly.` or `jackson.` prefix. To compare them with Quiver's counters during play, run the matching command.
 
 ```sh
-quiver perf watch steam:1888930 --metrics 'fps,fps.base,fps.generated,fg.active,fg.ratio,firefly.generation,firefly.presented' --count 5
-quiver perf watch steam:2531310 --metrics 'fps,fps.base,fps.generated,fg.active,fg.ratio,jackson.generation,jackson.presented' --count 5
+quiver perf watch steam:1888930 --metrics 'fps,fps.base,fps.generated,fg.ratio,firefly.base_views,firefly.base_fps,firefly.generated_fps,firefly.fg_ratio,firefly.presented' --count 5
+quiver perf watch steam:2531310 --metrics 'fps,fps.base,fps.generated,fg.ratio,jackson.base_views,jackson.base_fps,jackson.generated_fps,jackson.fg_ratio,jackson.presented' --count 5
 ```
 
-**Frame generation request** shows what the mod is trying to do. The HUD multiplier follows successful presentations. Give it a moment to settle after a change. Keep the game's own frame generation off for the mod's stereo path. Quiver gives priority to its own live frame counters when available.
+**Frame generation request** shows what the mod is trying to do. The mod's multiplier follows successful presentations. Give it a moment to settle after a change. Keep the game's own frame generation off for the mod's stereo path.
 
 For stereo, select a fixed DLSS quality level in the game and start with frame generation off. See [stereo tuning](stereo.md) and [DLSS controls](dlss.md) for runtime differences between games and builds.
 

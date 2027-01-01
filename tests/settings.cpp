@@ -228,7 +228,7 @@ void checkPrepared() {
     settings::reportPair({4, 2, 1, true}, true);
     expect({"Turn off VSync", "\"2\":0"});
     fg::blocker = nullptr;
-    send(R"({"t":"metrics_ok","ids":{")" MOD_ID R"(.base_fps":4,")" MOD_ID R"(.generated_fps":5,")" MOD_ID R"(.fg_ratio":6,")" MOD_ID R"(.fg_active":7}})");
+    send(R"({"t":"metrics_ok","ids":{")" MOD_ID R"(.base_fps":4,")" MOD_ID R"(.generated_fps":5,")" MOD_ID R"(.fg_ratio":6,")" MOD_ID R"(.fg_active":7,")" MOD_ID R"(.base_views":8}})");
     // The requested multiplier remains 2x. Only successful presentations
     // drive the performance overlay, even when their count differs.
     fg::counts = {0, 0, 0, 1, true, true};
@@ -236,11 +236,13 @@ void checkPrepared() {
     Sleep(350);
     fg::counts = {12, 36, 48, 1, true, true};
     settings::reportPair({32, 16, 1, true}, true);
-    expect({"\"4\":", "\"5\":", "\"6\":4", "\"7\":\"on\""});
+    expect({"\"4\":", "\"5\":", "\"6\":4", "\"7\":\"on\"", "\"8\":2"});
     Sleep(350);
     fg::counts = {24, 36, 72, 1, true, true};
     settings::reportPair({56, 28, 1, true}, true);
-    expect({"\"4\":", "\"5\":0", "\"6\":1", "\"7\":\"off\""});
+    expect({"\"4\":", "\"5\":0", "\"6\":1", "\"7\":\"off\"", "\"8\":2"});
+    settings::report(false);
+    expect({"\"8\":1"});
     std::puts(MOD_ID " prepared stereo generation settings passed");
 }
 }
@@ -305,8 +307,8 @@ int main(int argc, char**) {
     }
     unsigned count = 0;
     for (size_t pos = 0; (pos = metrics.find("\"kind\":", pos)) != std::string::npos; ++pos) ++count;
-    assert(count == (jackson || latest ? 6u : 4u) + neural + (latest ? 4u : 0u));
-    for (const auto role : {"fps.base", "fps.generated", "fg.ratio", "fg.state"}) {
+    assert(count == (jackson || latest ? 6u : 4u) + neural + (latest ? 5u : 0u));
+    for (const auto role : {"fps.base", "fps.generated", "fg.ratio", "fg.state", "frame.base.views"}) {
         const auto claim = std::string("\"roles\":[\"") + role + "\"]";
         auto pos = metrics.find(claim);
         assert((pos != std::string::npos) == latest);

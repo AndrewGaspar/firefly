@@ -9,12 +9,19 @@ import unittest
 
 class LabSdk(unittest.TestCase):
     def check(self, request="4x requested, stereo pairs", rates=(35, 105, 4, "on"),
-              *, flags=("--mfg", "4"), error=None):
+              *, flags=("--mfg", "4"), error=None, views=None):
         values = {"generation": ("text", request), "presented": ("gauge", 0 if request == "Off" else 4)}
         if rates is not None:
             values.update(base_fps=("gauge", rates[0]), generated_fps=("gauge", rates[1]),
                           fg_ratio=("gauge", rates[2]), fg_active=("state", rates[3]))
         version = "0.7.0" if rates is None else "0.7.1"
+        stereo = "mono"
+        if views is not None:
+            version = "0.8.0"
+            if "--cameras" in flags or "--depth" in flags:
+                stereo = "hsbs"
+            output = "Half SBS, cameras" if "--cameras" in flags else "Half SBS, depth" if "--depth" in flags else "Mono"
+            values.update(base_views=("gauge", views), output=("text", output), eyes=("text", "Pair 17 complete"))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / "quiver-mod.toml").write_text(f'id="jackson"\nversion="{version}"\n')
@@ -24,7 +31,7 @@ class LabSdk(unittest.TestCase):
                        for key, (kind, value) in values.items()]
             snapshot = path / "sdk.json"
             snapshot.write_text(json.dumps([dict(surface="jackson", version=version, sdk="fixture",
-                                                 refused=0, options=[], metrics=metrics)]))
+                                                 refused=0, options=[], metrics=metrics, stereo=stereo)]))
             run = subprocess.run([sys.executable, Path(__file__).with_name("lab-sdk"), path, snapshot,
                                   *flags], text=True, capture_output=True)
             if error is None:
@@ -45,6 +52,11 @@ class LabSdk(unittest.TestCase):
         self.check("Off", (60, 0, 1, "off"), flags=("--mfg", "1"))
         self.check("Off", (60, 1, 1.017, "on"), flags=("--mfg", "1"), error="observed")
         self.check("Off", (0, 0, 1, "off"), flags=("--rates",), error="base FPS")
+
+    def test_base_views(self):
+        for flags, expected in [(("--cameras",), 2), (("--depth",), 1), (("--layout", "mono"), 1)]:
+            self.check(flags=flags, views=expected)
+            self.check(flags=flags, views=3 - expected, error="base_views")
 
     def test_unavailable(self):
         self.check("4x requested, in-game", (None,) * 4)

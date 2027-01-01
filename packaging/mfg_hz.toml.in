@@ -39,3 +39,11 @@ values = [
   { value = "off", label = "Off", level = "dim" },
   { value = "on", label = "On" },
 ]
+
+# A held second eye can still produce a second Reflex marker.
+[metric.base_views]
+kind = "gauge"
+label = "Views per base frame"
+unit = "count"
+order = 100
+roles = ["frame.base.views"]
