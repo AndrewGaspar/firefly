@@ -7,10 +7,20 @@ Two experimental [Quiver](https://github.com/AndrewGaspar/quiver) mods for the S
 | Firefly | The Last of Us Part I | 1888930 |
 | Jackson | The Last of Us Part II Remastered | 2531310 |
 
-## Development goals
+## Trying the mods
 
-The first milestone is side-by-side 3D through the Part I prologue. The initial approach uses scene depth from the game's DLSS integration to reconstruct both views. This can leave artifacts at foreground edges and on transparencies. A stereo test needs to show different views of the same scene, consistent eye order, readable menus and stable depth during movement.
+[Build and check the packages](docs/build.md) with `scripts/build` and `scripts/check-package`. The optional `--latest-dlss` build uses pinned NVIDIA runtimes. Use a licensed installation of each game. Keep game binaries, screenshots, private save fixtures and crash logs outside source control.
 
-Both packages should use the same Quiver controls for stereo, DLAA, DLSS Multi Frame Generation and model selection. Native support and the settings that can change during play vary by game. Broader live settings and DLSS 5 integration are longer-term goals.
+For the first stereo test, enable DLSS Quality in the game and leave frame generation off. In Quiver, enable **Half side-by-side 3D** and set the display or viewer to expand each eye to full width. Start with low separation and use **Swap eyes** if depth looks reversed. Set separation to zero for mono.
 
-Use a licensed installation of each game. Keep game binaries, captures, private save fixtures and crash logs outside source control.
+## What works so far
+
+- **Part I** rendered the Hometown prologue in the lab at 1920×1080, with measurable differences in the positions of near and distant objects between the eyes. [Depth stereo](docs/stereo.md) uses a single rendered frame. Details behind foreground objects are missing, some edges stretch, and text can move with the scene. Scenes without depth appear flat.
+- **Part II** reached playable Patrol at 3840×2160 on an RTX 5090 with a [per-game startup workaround](docs/jackson.md). That test used the game without Jackson.
+- **DLSS controls** are experimental. The available presets and frame generation settings depend on the game, build and GPU. A successful build or an accepted option does not demonstrate that a model or multiplier took effect.
+
+The shared code targets consistent live controls across both games. Separate camera rendering, broader native game settings and DLSS 5 integration are still under investigation.
+
+## Tests
+
+`tests/stereo` exercises the projection shader's geometry on the CPU. `tests/dlss` checks the Streamline wrappers against simulated game and driver calls. Both run with a native C++20 compiler. For actual gameplay, use private Quiver lab instances and copies of your own saves. Chapter select can replace an autosave.
