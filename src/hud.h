@@ -46,8 +46,6 @@ inline bool install(List* list, Copy fn) {
     wchar_t value[2]{};
     const auto n = GetEnvironmentVariableW(L"QUIVER_STEREO_HUD", value, 2);
     if (n == 1 && value[0] == L'0') return false;
-    if (!first && !(n == 1 && value[0] == L'1' && GetEnvironmentVariableW(L"QUIVER_LAB", nullptr, 0)))
-        return false;
     auto** table = *reinterpret_cast<void***>(list);
     auto** slot = &table[26]; // ID3D12GraphicsCommandList::ResourceBarrier
     DWORD old;

@@ -38,6 +38,57 @@ def verify_runtime(script, *paths):
     require(result.returncode == 0, f"checksum verification failed in {script}")
 
 
+def verify_options(schema):
+    """Check the capabilities advertised by this specific game and runtime."""
+    opts = schema["option"]
+    jackson = name == "jackson"
+    supports_mfg = jackson or args.latest_dlss
+    prepares_mfg = not jackson and args.latest_dlss
+    for key, expected in {
+        "dlss.dlaa": True,
+        "dlss.model": jackson or args.latest_dlss,
+        "dlss.mfg": supports_mfg,
+        "dlss.prepare_mfg": prepares_mfg,
+        "dlss.mfg_hz": prepares_mfg,
+        "dlss.neural": args.neural,
+    }.items():
+        require((key in opts) == expected, f"incorrect availability for {key}")
+
+    def choices(key, values):
+        option = opts[key]
+        require(option["default"] == "0", f"{key} must follow the game by default")
+        offered = [v["value"] for v in option["values"]]
+        require(offered == list(map(str, values)), f"unexpected {key} choices {offered}")
+
+    if "dlss.model" in opts:
+        choices("dlss.model", [0, 10, 11, 12, 13] if args.latest_dlss else [0, 10, 11])
+    if supports_mfg:
+        choices("dlss.mfg", range(7 if args.streamline else 5))
+    if prepares_mfg:
+        cap = opts["dlss.mfg_hz"]
+        require((cap["min"], cap["max"], cap["default"]) == (60, 480, 0), "incorrect frame cap")
+    for key in ("stereo.enabled", "dlss.dlaa", "dlss.prepare_mfg", "dlss.neural"):
+        if key in opts:
+            require(opts[key]["default"] is False, f"{key} must start disabled")
+    require(opts["stereo.enabled"]["stereo"] == {"off": False, "hsbs": True}, "incorrect stereo hint")
+    require(opts["stereo.protect_hud"]["default"] is True, "HUD protection must start enabled")
+    for key in ("comfort.camera_shake", "comfort.fov_scale", "audio.master", "audio.sfx",
+                "audio.music", "audio.dialog", "audio.movie"):
+        require(opts[key]["default"] == 1, f"{key} must preserve the game value by default")
+
+    restart = {"dlss.prepare_mfg"} if prepares_mfg else set()
+    if jackson and not args.streamline:
+        restart.add("dlss.dlaa")
+    for key, option in opts.items():
+        apply = "restart" if key in restart else "live"
+        require(option["apply"] == apply, f"{key} must declare apply = {apply!r}")
+    metrics = schema["metric"]
+    for key, expected in (("presented", supports_mfg), ("generation", supports_mfg), ("neural", args.neural)):
+        require((key in metrics) == expected, f"incorrect metric availability for {key}")
+    for key, metric in metrics.items():
+        require(0 < len(metric["label"]) <= 24, f"Quiver cannot display the label for {key}")
+
+
 for name in [args.mod] if args.mod else games:
     lab = build / name / "mod"
     package = build / name / "package"
@@ -55,6 +106,7 @@ for name in [args.mod] if args.mod else games:
     listed = [key for page in options["page"] for key in page["options"]]
     require(keys == set(declared), f"INI/schema mismatch: {sorted(keys ^ set(declared))}")
     require(sorted(listed) == sorted(declared), "page list must name each option exactly once")
+    verify_options(options)
     for key, option in declared.items():
         section, field = key.split(".", 1)
         read = {"bool": ini.getboolean, "float": ini.getfloat, "int": ini.getint}.get(option["type"], ini.get)
@@ -89,4 +141,5 @@ for name in [args.mod] if args.mod else games:
     for symbol in ("CreateDXGIFactory", "CreateDXGIFactory1", "CreateDXGIFactory2",
                    "DXGIDeclareAdapterRemovalSupport", "DXGIGetDebugInterface1"):
         require(re.search(rf"\b{symbol}$", exports, re.M), f"missing export {symbol}")
-    print(f"{name} {manifest['version']} OK ({len(payload)} payload files)")
+    live = sum(option["apply"] == "live" for option in declared.values())
+    print(f"{name} {manifest['version']} OK ({len(payload)} payload files, {live}/{len(declared)} options live)")

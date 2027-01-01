@@ -110,7 +110,7 @@ apply = "live"
 [option."stereo.protect_hud"]
 type = "bool"
 label = "Keep HUD at screen depth"
-help = "Keep interface elements flat when a matching scene without the HUD is available."
+help = "Keep interface elements flat when a matching scene without the HUD is available. Some pause menu text can still shift."
 default = true
 experimental = true
 when = { "stereo.enabled" = true }

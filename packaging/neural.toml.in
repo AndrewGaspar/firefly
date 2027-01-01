@@ -1,7 +1,7 @@
 [option."dlss.neural"]
 type = "bool"
 label = "DLSS 5 neural rendering"
-help = "Requires your own compatible runtime and fixed-quality DLSS in mono. Turn off frame generation, frame generation preparation, HDR and VSync."
+help = "Requires Quiver Lab, your own compatible runtime and fixed-quality DLSS in mono. Turn off frame generation, frame generation preparation, HDR and VSync."
 default = false
 experimental = true
 apply = "live"

@@ -55,8 +55,9 @@ The compositor doesn't generate per-eye motion vectors for frame generation.
 
 ## HUD and menu depth
 
-With `stereo.protect_hud=1`, Firefly copies the scene immediately before the
-game draws its interface. The shader compares the original backbuffer with
+With **Keep HUD at screen depth** on (`stereo.protect_hud=1`), the mod
+looks for a copy of the scene before the game draws its interface.
+The shader compares the original backbuffer with
 this copy, estimates overlay opacity from the largest relative change in
 any colour channel, and adds the displaced background underneath. Opaque
 white text and black icons stay at screen depth. Translucency and colours
@@ -70,7 +71,17 @@ The colour copy stays on the GPU in ordinary builds. Set
 `QUIVER_STEREO_HUD=0` before launch to bypass the resource hook entirely.
 See [the lab probe](../research/ui) for how the scene target was identified.
 
+**Jackson's pause menu still moves with the background.** In Part II
+run 11 at 4K, the Story menu was aligned within 0.1 pixel between eyes.
+The pause menu followed a different render path. Its Options label had
+about −34 px of disparity with HUD protection both on and off.
+The Patrol scene retained 415 matched patches at −1.81 / −1.42 / −0.24%
+and zero repeated edge rows. Other interface layers may use different
+render paths too.
+
 ## Validation
+
+For the full sequence of checks, see the [stereo test plan](stereo-test-plan.md).
 
 Run `tests/stereo` on the development host. It compiles the same horizontal
 search used by the pixel shader as native C++ and checks normal and reversed
@@ -167,3 +178,6 @@ of −0.69 / 0.00 / +1.12% and no repeated rows on any of the four eye
 edges. One 600-frame interval had fresh depth and scene flags on all
 600 frames and a mean draw and backbuffer copy time of 0.266 ms.
 GPU times exclude earlier copies of depth and the scene before UI.
+In a second Part I run at 1080p, the title prompt's horizontal offset
+was −0.05 px with protection enabled, +17.60 px with it disabled and
+0.00 px after re-enabling it without leaving the title screen.

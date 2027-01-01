@@ -121,6 +121,10 @@ int main() {
     const bool latest = false;
 #endif
     const bool jackson = std::string(MOD_ID) == "jackson";
+    if (neural) {
+        assert(SetEnvironmentVariableA("QUIVER_LAB", "1"));
+        assert(SetEnvironmentVariableA("QUIVER_LAB_RUN_DIR", "."));
+    }
     testRenderOptions(!jackson);
     const char* pipeName = R"(\\.\pipe\firefly-sdk-test)";
     pipeHandle = CreateNamedPipeA(pipeName, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE, 1, 65536, 65536, 0, nullptr);
@@ -137,7 +141,11 @@ int main() {
     send(R"({"t":"welcome","proto":3,"caps":["options","metrics"],"values":{}})");
     auto ids = receive();
     assert(ids.find("stereo.enabled") != std::string::npos);
+#ifdef STREAMLINE_214
+    assert(ids.find("dlss.dlaa") != std::string::npos);
+#else
     assert((ids.find("dlss.dlaa") != std::string::npos) == !jackson);
+#endif
     assert((ids.find("dlss.model") != std::string::npos) == (jackson || latest));
     assert(ids.find("audio.master") != std::string::npos);
     assert((ids.find("dlss.mfg") != std::string::npos) == (jackson || latest));

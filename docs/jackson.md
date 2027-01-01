@@ -86,6 +86,22 @@ disparity from −1.193% to +1.208%. With the driver override absent,
 changing the INI preset from M to K and back to M changed the corresponding
 NGX creation log entries during the same process.
 
+## Live DLAA and sound checks
+
+During Patrol, the experimental live display hook switched from DLAA to
+the game's fixed DLSS Quality setting and back without leaving the scene.
+NGX recorded the input width changing from 3840 to 2560 to 3840 pixels
+and the performance mode changing from DLAA to MaxQuality and back.
+Output stayed at 3840×2160. Stereo median disparity was −1.411% in
+Quality and −1.412% after returning to DLAA. The test used Streamline
+2.14.16, preset M, SDR, VSync off and native frame generation off.
+
+The audio mixer also accepted independent live changes to master,
+effects, music, dialogue and movies. The game's master level of 0.92257
+became 0.69193 at a multiplier of 0.75. Restoring all five multipliers
+to 1 restored the original levels in the mixer log. This checks the
+values passed to the mixer. Listening quality was outside this test.
+
 ## DLSS frame generation
 
 For mono gameplay, enable **Options → Display → Frame Generation →

@@ -4,7 +4,7 @@ Choose a fixed DLSS quality mode in the game. The overrides modify an existing D
 
 | Quiver control | Firefly | Jackson |
 | --- | --- | --- |
-| Force DLAA | Live on supported game builds | Restart |
+| Force DLAA | Live on supported game builds | Live with Streamline 2.14, otherwise restart |
 | DLSS model | Live with the optional runtime | Live with DLSS active |
 | Frame generation multiplier | Live 2–4× after optional startup preparation | Live 2–4× or up to 6× with newer Streamline |
 | Frame generation cap | Live while prepared | Game and Streamline handle pacing |
@@ -40,6 +40,8 @@ Enable DLSS Frame Generation in the game first. The game controls Reflex, tagged
 ## Live model and DLAA changes
 
 DLAA requests Streamline mode 6 for both optimal render size and evaluation. A change to render size requires buffer reallocation. Check the mod log for matching input and output sizes and confirm the tagged depth extent during gameplay.
+
+For live DLAA in either game, turn off frame generation first. In Jackson we tested [switching between DLAA and fixed DLSS Quality](jackson.md#live-dlaa-and-sound-checks) during gameplay with Streamline 2.14.16.
 
 * **Firefly** intercepts the legacy settings and constants queries. Its Streamline version lacks preset fields, so it supplies six preset hints during NGX Super Sampling creation. For live DLAA or model changes, turn off frame generation and keep DLSS active. Firefly asks the engine to drain its queue, release Streamline resources and recalculate the render size. On an RTX 5090 this took about 38–54 ms during stereo gameplay. A brief hitch is normal.
 * **Jackson** wraps the functions the game obtains through [Streamline](https://github.com/NVIDIA-RTX/Streamline/tree/v2.7.2/include). It retains the original scene options and reapplies a changed preset at DLSS evaluation. Unknown structure versions and chained extensions pass through.

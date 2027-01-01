@@ -97,7 +97,8 @@ bool live(string_view id) {
            id.starts_with("audio.") ||
            (id == "dlss.mfg_hz" && !jackson && latest) ||
            (id == "dlss.model" && (jackson || latest)) ||
-           (id == "dlss.mfg" && (jackson || latest)) || (id == "dlss.dlaa" && !jackson);
+           (id == "dlss.mfg" && (jackson || latest)) ||
+           (id == "dlss.dlaa" && (!jackson || streamline214));
 }
 
 quiver_mod* sdk;
@@ -142,6 +143,18 @@ bool effect(string_view value, float& dest) {
     return true;
 }
 
+bool inLab() {
+    static const bool lab = GetEnvironmentVariableW(L"QUIVER_LAB", nullptr, 0) &&
+                            GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", nullptr, 0);
+    return lab;
+}
+
+int multiplierLimit() {
+    if constexpr (jackson) return streamline214 ? 6 : 4;
+    if constexpr (!latest) return 0;
+    return inLab() ? 6 : 4;
+}
+
 bool set(Settings& s, string_view id, string_view value) {
     if (value.empty()) return false;
     if (id == "stereo.enabled") return toggle(value, s.enabled);
@@ -177,7 +190,7 @@ bool set(Settings& s, string_view id, string_view value) {
         if (value == "0") { s.model = 0; return true; }
         return (latest || jackson) && number(value, 10, latest ? 13 : 11, s.model);
     }
-    return id == "dlss.mfg" && number(value, 0, latest ? 6 : jackson ? 4 : 0, s.mfg);
+    return id == "dlss.mfg" && number(value, 0, multiplierLimit(), s.mfg);
 }
 
 unsigned frameLimit() {
@@ -187,6 +200,7 @@ unsigned frameLimit() {
 const char* unavailable(string_view id, const Settings& s) {
 #ifdef LOCAL_DLSSNR
     if (id == "dlss.neural" && s.neural) {
+        if (!inLab()) return "Neural rendering currently requires Quiver Lab.";
         if (s.prepareMfg || s.mfg > 1 || !graphics::nativeFgDisabled() || dlss::gameFrameGenerationEnabled())
             return "Turn off frame generation and preparation first.";
         if (!fg::neuralAvailable())
@@ -203,16 +217,14 @@ const char* unavailable(string_view id, const Settings& s) {
         return "Audio control is unavailable on this game build.";
     if (id == "dlss.mfg_hz" && s.mfgHz && !fg::prepared())
         return "Enable frame generation preparation and restart before setting a cap.";
-    if (!jackson && (id == "dlss.model" || id == "dlss.dlaa")) {
-        if (!graphics::canRefreshDlss() || !graphics::canRefreshDlaa())
+    if ((!jackson && id == "dlss.model") || id == "dlss.dlaa") {
+        if ((id == "dlss.model" && !graphics::canRefreshDlss()) || !graphics::canRefreshDlaa())
             return "This game build cannot refresh DLSS during play.";
-        if (!graphics::nativeFgDisabled() || s.mfg > 1)
+        if (!graphics::nativeFgDisabled() || s.mfg > 1 || dlss::gameFrameGenerationEnabled())
             return "Turn off frame generation before changing DLSS.";
     }
     if (id == "dlss.mfg" && s.mfg > 1) {
         if (s.neural) return "Turn off neural rendering first.";
-        if (s.mfg > 4 && !streamline214)
-            return "This build supports multipliers up to 4x.";
         if (jackson && !dlss::gameFrameGenerationEnabled())
             return "Enable DLSS Frame Generation in the game first.";
         if (!jackson && !fg::prepared())
@@ -296,6 +308,12 @@ void readIni(bool startup) {
         modLog("Invalid " MOD_ID ".ini, keeping previous settings");
         return;
     }
+#ifdef LOCAL_DLSSNR
+    if (parsed.neural && !inLab()) {
+        parsed.neural = false;
+        modLog("Ignoring dlss.neural outside Quiver Lab");
+    }
+#endif
     Settings next = parsed;
     if (!startup) {
         // The SDK can apply a session-only override without rewriting the INI.
@@ -377,7 +395,9 @@ void poll() {
 
 void report(bool stereoActive) {
     const Settings s = get();
-    quiver_set_stereo_eye_order(sdk, stereoActive && s.swapEyes);
+    // The SDK sends an update on each field change. Keep the configured
+    // order through mono so a layout change cannot briefly swap the eyes.
+    quiver_set_stereo_eye_order(sdk, s.swapEyes);
     quiver_set_stereo_layout(sdk, stereoActive ? "hsbs" : "mono");
 
     // The SDK keeps the last value while connected. Format text at HUD
