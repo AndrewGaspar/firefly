@@ -22,6 +22,18 @@ quiver mods steam:2531310 install build/jackson/package
 
 The package contains both the mod files and instructions for Quiver. It appears in the game's Mods library. Installation leaves the Steam install directory and the selected profile intact.
 
+For an existing install, add the new package as a version. To upgrade only the stereo profile, use the commands below after checking that the profile contains just this mod. Setting `mods=` replaces the profile's mod list. The commands assume a 0.5.0 build with the [updated runtimes](build.md#optional-nvidia-runtime-overrides).
+
+```sh
+quiver mods steam:1888930 version add firefly build-latest/firefly/package --label 0.5.0 --no-update
+quiver profiles steam:1888930 set "Firefly Stereo" mods=firefly@0.5.0
+
+quiver mods steam:2531310 version add jackson build-sl214/jackson/package --label 0.5.0 --no-update
+quiver profiles steam:2531310 set "Jackson Stereo" mods=jackson@0.5.0
+```
+
+Under **Options**, confirm **Independent cameras**, separation `0.006` and convergence `3`. Older profiles can carry a larger separation into the new version. See [rollback instructions](settings.md#return-to-version-030) for the original depth method.
+
 ## Create a profile
 
 In the desktop app, open the game's **Mods** page and choose **New profile**. Start from **Blank**, name it **Firefly Stereo** or **Jackson Stereo**, and tick just the corresponding mod. Leave **Its own game settings** unchecked to keep using the game's existing settings files. Choose **Create profile**. In Options for that profile, enable **Half side-by-side 3D**.
@@ -81,7 +93,7 @@ quiver mods steam:1888930 options set firefly dlss.dlaa= dlss.model= --profile "
 
 ## Try the custom scale preview
 
-The [v0.4.0-preview source tag](https://github.com/AndrewGaspar/firefly/tree/v0.4.0-preview) adds custom DLSS render percentages. To keep the stable Stereo profile intact, first check which versions are installed in Quiver.
+Version 0.5.0 includes [custom DLSS render percentages](settings.md#quiver-tweaks-and-dlss). The instructions here reproduce the older [v0.4.0-preview](https://github.com/AndrewGaspar/firefly/tree/v0.4.0-preview), which uses depth reprojection only. To keep the Stereo profile intact, first check which versions are installed in Quiver.
 
 ```sh
 quiver mods steam:1888930 version list firefly
@@ -116,7 +128,7 @@ On the game's **Mods** page, choose the profile and **Use in Steam**. In the con
 quiver profiles steam:1888930 default "Firefly Stereo"
 ```
 
-For Part II use `quiver profiles steam:2531310 default "Jackson Stereo"`. The selection persists across Steam launches. Press Play normally. In the game, select DLSS with a fixed quality level so the mod receives scene depth. See [stereo controls](stereo.md) for adjustments and limitations.
+For Part II use `quiver profiles steam:2531310 default "Jackson Stereo"`. The selection persists across Steam launches. Press Play normally. In the game, turn frame generation off and select DLSS so each camera can use its own temporal history. In gameplay, check **Stereo output** for **Half SBS, cameras** and **Eye pair** for a completed pair with split DLSS history. See [stereo controls](stereo.md) for adjustments and limitations.
 
 ## Return to Vanilla
 

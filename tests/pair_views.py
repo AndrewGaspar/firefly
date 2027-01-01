@@ -22,8 +22,8 @@ def grid(shape, radius, roi=None, dense=False):
     if x < 0 or y < 0 or rw <= 0 or rh <= 0 or x + rw > w or y + rh > h:
         raise ValueError("region must fit one packed eye")
     # Cover sub-object details but bound the cost on 4K screenshots.
-    dx = max(3, rw // (320 if dense else 56))
-    dy = max(3, rh // (72 if dense else 32))
+    dx = max(1 if dense else 3, rw // (320 if dense else 56))
+    dy = max(1 if dense else 3, rh // (144 if dense else 32))
     xs = np.arange(max(x, radius + 4), min(x + rw, w - radius - 4), dx)
     ys = np.arange(max(y, 9), min(y + rh, h - 9), dy)
     return np.column_stack([a.ravel() for a in np.meshgrid(xs, ys)])
@@ -98,7 +98,7 @@ def disparity(pair, radius, roi=None):
     return info
 
 
-def exposed(pair, wider, radius, roi=None, center=None):
+def exposed(pair, wider, radius, roi=None, center=None, wide_ratio=2.0):
     """Find distinct textures continuing into the wider view on the same side.
 
     An exposed patch must be absent from the opposing view, and from the
@@ -107,26 +107,44 @@ def exposed(pair, wider, radius, roi=None, center=None):
     inspection, never a substitute for a camera and history trace.
     """
     found = []
+    scale = wide_ratio - 1
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError("wide ratio must be greater than one")
     for side, image in enumerate(pair):
         points = grid(image.shape, radius, roi, dense=True)
-        pts = textured(image, points, 9)
-        delta, dy, _, wide, _ = match(image, wider[side], pts, radius)
-        _, _, mismatch, common, _ = match(image, pair[1 - side], pts, radius)
+        pts = textured(image, points, 7)
+        delta, dy, residual, wide, _ = match(image, wider[side], pts, radius)
+        opposite, _, mismatch, common, _ = match(image, pair[1 - side], pts, radius)
         visible = wide.astype(bool) & (abs(delta) >= 1) & (dy == 0)
-        candidate = visible & (mismatch > 0.95)
+        candidate = visible & (mismatch > 0.95) & (residual < 0.46)
+        # A patch straddling a stretched column can be distinctive even
+        # though the entire uncovered area just repeats that one column.
+        gradients = abs(np.diff(patches(image, pts), axis=2)).mean(axis=1)
+        candidate &= gradients.min(axis=1) > 1
+        # If a world point projects to x at center and x + d in this eye,
+        # it moves -2d to the opposite eye and (wide_ratio - 1)d to the wider eye.
+        anchor = wide.astype(bool) & common.astype(bool) & (dy == 0)
+        anchor &= abs(delta / scale + opposite / 2) <= 1
         if center is not None:
-            candidate &= match(image, center, pts, radius)[2] > 0.95
-        # A neighboring piece of the revealed surface should remain visible
-        # across all three eye positions. Compare along the same scanline.
-        common = visible & common.astype(bool)
+            middle, _, missing, same, _ = match(image, center, pts, radius)
+            candidate &= missing > 1.05
+            anchor &= same.astype(bool) & (abs(delta / scale + middle) <= 1)
+        # Require two visible surfaces, ordered along the scanline. The left
+        # eye uncovers the background on the left of the nearer silhouette.
+        direction = 1 if side == 0 else -1
         evidence = []
         for i in np.flatnonzero(candidate):
             x, y = pts[i]
-            near = common & (pts[:, 1] == y) & (abs(pts[:, 0] - x) <= radius) & (abs(delta - delta[i]) <= 1)
-            if near.any():
+            row = slice(*np.searchsorted(pts[:, 1], [y, y + 1]))
+            dx = direction * (pts[row, 0] - x)
+            parallax = direction * (delta[row] - delta[i]) / scale
+            background = anchor[row] & (dx <= -4) & (dx >= -radius) & (abs(parallax) <= 1)
+            foreground = anchor[row] & (dx >= 4) & (dx <= parallax + 8) & (parallax >= 3)
+            if background.any() and foreground.any():
                 evidence.append([int(x), int(y), int(delta[i])])
         found.append({"tested": len(pts), "confirmed_in_wider": int(visible.sum()),
-                      "candidates": len(evidence), "rows": len({p[1] for p in evidence}),
+                      "anchors": int(anchor.sum()), "candidates": len(evidence),
+                      "rows": len({p[1] for p in evidence}),
                       "examples_x_y_dx": evidence[:8]})
     return {"center_exclusion": center is not None, "left": found[0], "right": found[1]}
 
@@ -157,7 +175,7 @@ def motion(pairs, roi=None):
     return stats
 
 
-def analyze(pairs, zero=False, radius=None, roi=None, wide=None, center=None):
+def analyze(pairs, zero=False, radius=None, roi=None, wide=None, center=None, wide_ratio=2.0):
     h, w = pairs[0][0].shape
     radius = radius or max(8, round(w * 0.055))
     if radius < 4 or 2 * radius + 10 >= w:
@@ -188,7 +206,7 @@ def analyze(pairs, zero=False, radius=None, roi=None, wide=None, center=None):
         elif zero and info["motion"]["intra_over_step_p90"] > 0.5:
             errors.append("eye mismatch during zero-baseline motion")
     if wide:
-        info["exposed"] = exposed(pairs[0], wide, radius, roi, center)
+        info["exposed"] = exposed(pairs[0], wide, radius, roi, center, wide_ratio)
         if not any(info["exposed"][key]["rows"] >= 3 for key in ("left", "right")):
             errors.append("no region with enough new texture to inspect")
     info["errors"] = errors
@@ -200,6 +218,7 @@ def main():
     app = argparse.ArgumentParser(description=__doc__)
     app.add_argument("image", nargs="+", help="One packed frame or a time-ordered motion burst")
     app.add_argument("--wide", help="Same locked scene captured with a wider baseline")
+    app.add_argument("--wide-ratio", type=float, default=2.0, help="Wider separation / first separation (default 2)")
     app.add_argument("--center", help="Same locked scene in mono, used with --wide")
     app.add_argument("--zero", action="store_true", help="Paired zero separation control")
     app.add_argument("--radius", type=int, help="Horizontal search limit in packed pixels")
@@ -215,7 +234,8 @@ def main():
             if shot.size not in ((w, h), (2 * w, h)):
                 app.error("mono capture should match a single eye or the combined output")
             center = np.asarray(shot.convert("L").resize((w, h), Image.Resampling.BOX), dtype=np.float32)
-    info = analyze(pairs, args.zero, args.radius, args.roi, load(args.wide) if args.wide else None, center)
+    info = analyze(pairs, args.zero, args.radius, args.roi, load(args.wide) if args.wide else None,
+                   center, args.wide_ratio)
     print(json.dumps(info, indent=2))
     return 0 if info["ok"] else 1
 

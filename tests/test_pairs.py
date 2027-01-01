@@ -85,6 +85,18 @@ class Views(unittest.TestCase):
             self.assertGreater(report["exposed"][side]["rows"], 10)
         self.assertFalse(pair_views.analyze([eyes], radius=32, wide=eyes)["ok"])
 
+    def test_occlusion_repeated_edge(self):
+        # Fill each hidden half with the last visible column of the center
+        # image. The foreground still moves in front of this false background.
+        self.back[:, 90:150] = self.back[:, 89:90]
+        self.back[:, 150:210] = self.back[:, 210:211]
+        eyes = (self.view(1), self.view(-1))
+        wide = (self.view(2), self.view(-2))
+        report = pair_views.analyze([eyes], radius=32, wide=wide, center=self.view(0))
+        self.assertFalse(report["ok"], report)
+        self.assertEqual(report["exposed"]["left"]["candidates"], 0)
+        self.assertEqual(report["exposed"]["right"]["candidates"], 0)
+
     def test_duplicate_and_flat_shift(self):
         for dx in (0, 5):
             pair = (self.back, np.roll(self.back, dx, axis=1))

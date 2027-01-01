@@ -91,6 +91,13 @@ bedroom the nearby lamp reached 17 pixels at the 95th percentile,
 compared with 51 at separation `0.020`. These samples describe the
 tested views. Objects very close to the lens can exceed these values.
 
+One cut in the same sequence changed the horizontal projection scale
+from −1.94444 to −2.77778 while keeping the near and far planes at
+0.24 and 200. Both eye cameras discarded their prior poses. Streamline
+and the two DLSS features each requested a reset on that pair. The
+next left camera used the first left pose after the cut. No settings
+changed across the cut.
+
 ## Verifying a lab build
 
 Enable `QUIVER_PAIR_TRACE=1` in Quiver Lab. Check camera, clock, render,
@@ -108,7 +115,10 @@ and choose only one of these optional controls.
 Use [pulse.py](../research/pairs/pulse.py) with a stationary raw burst.
 A camera pulse must appear in the intended physical image. Matching
 evaluation tags alone missed a launch where the logical game buffer
-was one image ahead of the swapchain index.
+was one image ahead of the swapchain index. After tracing the actual
+render target, the strongest pulse appeared on the requested phase in
+both the Part I title and bedroom controls, with mean absolute errors
+6.98 and 3.88 times the next-highest phase, respectively.
 
 ## Historical Part I menu experiment
 

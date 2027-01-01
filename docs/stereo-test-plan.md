@@ -36,12 +36,33 @@ python3 tests/pair_views.py stereo.png --wide wider.png --center mono.png
 python3 tests/disparity.py stereo.png --swapped swapped.png --edges --gaps
 ```
 
-Use a locked, textured scene without animated foregrounds or UI. Take `stereo.png` at 0.020, `wider.png` at 0.040 with unchanged convergence, and `mono.png` with stereo off at the same viewpoint. If the scene moves between captures, repeat it. For a specific edge, add `--roi X Y WIDTH HEIGHT` in pixels of one packed eye.
+Use a locked, textured scene without animated foregrounds or UI in the test region. Take `stereo.png` at the default 0.006, `wider.png` at 0.012 with unchanged convergence, and `mono.png` with stereo off at the same viewpoint. Repeat at 0.020 and 0.040 to reveal wider strips at foreground edges. If the scene moves between captures, repeat it. For a specific edge, add `--roi X Y WIDTH HEIGHT` in pixels of one packed eye. For any other baseline ratio, specify the wider separation divided by the original with `--wide-ratio`.
 
 * A textured pair needs at least 20 reliable, mutually consistent matches and 12% of sampled textured patches. The central 90% of horizontal offsets must span at least two packed pixels and 0.2% of the eye width. Inspect depth order and check that swapping eyes reverses the disparities.
 * Long vertical edges can match at multiple heights. The report keeps the raw vertical error and separately counts patches where the best vertical match has less than half the mean squared error of any offset more than one row away. At least 20 patches and one third of the horizontal matches must meet that condition. Their 95th percentile absolute vertical mismatch must be at most one pixel. The fixtures check both directions of an injected two-pixel error and reject a scene made of vertical stripes.
-* The wider capture check looks for texture absent from the opposite eye and, when supplied, from the center image. It must match in the wider same-side eye and move like a nearby background patch. Inspect the reported coordinates on at least three distinct rows in one eye. Look for a continuous surface uncovered behind a foreground edge. Reject moving shadows, reflection changes, stretched columns and HUD transitions. A match is a candidate for review, never proof of an independent render.
+* The wider capture check looks for texture absent from the opposite eye and, when supplied, from the center image. It must match in the wider same-side eye and move like a nearby background patch. The checker requires foreground and background matches on the same scanline with different disparities. Each position should vary linearly with the signed distance from the center. Repeated columns invalidate a patch.
+* Inspect the reported coordinates on at least three distinct rows in one eye. Look for a continuous surface uncovered behind a foreground edge. Reject moving shadows, reflection changes, stretched columns and HUD transitions. A match is a candidate for review, never proof of an independent render.
 * A single warped image can pass the disparity check. Run the comparison on a known depth-reprojection control too. The legacy 0.3.0 package remains testable with `tests/disparity.py` and the image checks. It has no independent camera trace.
+
+## HUD and occlusion controls
+
+Choose a sharp UI glyph on a dark panel. Select the same packed-eye crop in both views. Use `tests/disparity.py --hud-crop` to compare the centroid of pixels brighter than 160/255. Reject clipped or empty masks and inspect any displacement over one pixel. Test subtitles and moving interface elements separately.
+
+In a 3840×2160 Part II Patrol photo-mode run, we locked the viewpoint and changed only separation and method. For the Q key at the upper left of the camera panel the example crop was `1220 1165 65 88`. The corresponding commands for the character's silhouette and the key are
+
+```sh
+python3 tests/pair_views.py stereo.png --wide wider.png --center mono.png --radius 48 --roi 730 650 190 225
+python3 tests/disparity.py stereo.png --hud-crop 1220 1165 65 88
+```
+
+| Method | Separation | Bright pixels left / right | Horizontal offset (px) | Vertical offset (px) |
+| --- | ---: | ---: | ---: | ---: |
+| Independent cameras | 0.006 | 976 / 976 | 0.000 | 0.000 |
+| Independent cameras | 0.012 | 976 / 976 | 0.000 | 0.000 |
+| Legacy depth | 0.006 | 985 / 976 | −8.073 | −0.109 |
+| Legacy depth | 0.012 | 1,000 / 993 | −16.420 | −0.044 |
+
+The independent camera masks matched pixel for pixel. In the silhouette crop the default and wider captures produced candidate patches on three left-eye rows and four right-eye rows. The legacy control also produced candidates on one left-eye row and four right-eye rows. The gap is too narrow here to establish independent scene rendering from these patches alone. Use a wider baseline, the per-eye trace and the [single-camera pulse test](../research/pairs/README.md) for additional evidence.
 
 ## Moving zero-baseline control
 
