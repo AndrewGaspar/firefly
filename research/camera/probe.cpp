@@ -6,8 +6,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include "../replay/replay.h"
 
 namespace {
+bool gpu;
 using Byte = unsigned char;
 using Counter = unsigned long long;
 Byte *image;
@@ -137,6 +139,10 @@ void onPrepare(Frame *f) {
 void onConstants(void *out, const Frame *f, void *a, void *b, void *c) {
     const auto caller = uintptr_t(__builtin_return_address(0)) - uintptr_t(image);
     sample("constants", f->number, f->camera[0], 0, caller);
+    if (gpu && f->camera[0]) {
+        const auto &cam = *f->camera[0];
+        replay::frame(f->number, &cam, cam.position.x, cam.position.y, cam.position.z);
+    }
     constants(out, f, a, b, c);
 }
 
@@ -144,7 +150,8 @@ void install() {
     char mode[32]{};
     auto n = GetEnvironmentVariableA("FIREFLY_CAMERA_PROBE", mode, sizeof(mode));
     if (!GetEnvironmentVariableA("QUIVER_LAB", nullptr, 0) || !n || n >= sizeof(mode) ||
-        !(std::strcmp(mode, "1") == 0 || std::strcmp(mode, "bias") == 0))
+        !(std::strcmp(mode, "1") == 0 || std::strcmp(mode, "bias") == 0 ||
+          std::strcmp(mode, "gpu") == 0))
         return;
     allowBias = std::strcmp(mode, "bias") == 0;
     output = std::fopen("firefly-camera.csv", "w");
@@ -161,6 +168,7 @@ void install() {
         return;
     }
     rebuild = reinterpret_cast<Rebuild>(image + rebuildSite.rva);
+    gpu = std::strcmp(mode, "gpu") == 0;
     std::fputs("ms,thread,event,frame,slot,caller,mm,x,y,z,rx,ry,rz,aspect,zoom,near,far,"
                "p00,p11,p20,p21,p22,p23,p32,v30,v31\n",
                output);
@@ -184,5 +192,8 @@ void initialize() {
     static const bool done = (install(), true);
     (void)done;
 }
-void factory(IUnknown *) {}
+void factory(IUnknown *f) {
+    if (gpu)
+        replay::observe(f);
+}
 } // namespace hooks

@@ -54,8 +54,42 @@ The first test on a 5090 at 1280×720, capped at 30 Hz, covered startup, the mai
 * In two separate menu captures at ±32 the median horizontal motion of the window was 44.35 pixels (168 patch matches, region 640,60–865,485). The menu region moved 0.001 pixels (88 matches, 70,215–420,485). Measured using Threshold's `stereo_disparity.py` with 32-pixel patches and 24-pixel stride. The curtains move over time, so this comparison cannot test simultaneous rendering.
 * The near plane was 0.24 throughout. Far changed from 5,000 to 200. In the opening couch shot the projection diagonal started at −1.94444 and 3.45679 with normal depth, then the horizontal magnitude rose to 2.77778 on a cut.
 
-## What to try next
+## Checking the second view path
 
 The debug split-screen control lives among half-resolution upscale comparisons. The second camera slot alone does not request a second world view. Another mode at `38da770` selects a camera by frame parity in `1f0bf78`, which would alternate eyes. Prefer a second render of the same simulation snapshot. A second call to the entire frame preparation path would run into frame numbering, ring ownership and camera-history advancement.
+
+The retail render path has several independent limits.
+
+* The draw script at `11c41e4` checks for a unit increase in frame number. Its render job at `11c8024` reaches `11c7c88`, which passes the camera at `13758` into the render setup at `11c7d20`.
+* At `11c7edd` the setup enters RenderMgr at `1eed328`. It sets the scene window count at `6438990` to one and initializes the first window at `6438930`. The window stride is `30`. Raising the count alone would leave the second record uninitialized.
+* RenderMgr's main draw at `1eeeb2c` iterates the windows in setup, but builds a single main scene graph through `1eef3b4` or a loading path through `1eef78c`. The render graph builder at `213f1f8` checks that a pass keeps the same view ID. A second view needs independent passes and resources.
+* The frame replay menu registers controls at `5b925d` and `5b92b9`. A search for direct RIP-relative references to their storage at `64330d0` and `64330d8` has found no consumers elsewhere. Indirect references remain possible.
+
+## Tracing GPU camera bindings
+
+For a GPU census, use `env.FIREFLY_CAMERA_PROBE=gpu` with the same standalone build. The [replay research code](../research/replay) observes D3D12 commands and writes `firefly-replay.log` in the cloned install. It leaves camera poses and recorded commands untouched. Once every 180 frames it counts work between two global camera constant setups. Workers can overlap these boundaries, so treat the totals as samples. It compares camera vectors and matrices with CPU-visible constant buffers and logs matching byte offsets. A match identifies a candidate buffer, without proving that any particular shader reads it.
+
+* `matrix` gives the size of the view and the matched byte offset in decimal. `camera` is the hexadecimal byte offset in the CPU camera. `transpose=1` means the row and column indices are swapped. A matrix match compares all 16 elements.
+* `table` correlates descriptor copies with root table binds. `span` is the observed descriptor copy length at the table base. Without a recorded copy the probe only considers the base descriptor. A copy can span several tables. Verify the root signature before treating `slot` as a shader binding.
+* The game can create views before it writes to the referenced upload memory. The probe defers comparisons until the next global setup and drops mappings released or replaced in the interim. Root CBVs have no explicit size, so the comparison there stops at 256 bytes. GPU-only constants and work outside the sampling interval remain invisible.
+
+In a Hometown cutscene sample at frame 3690 the probe saw 630 indexed draws, 402 indirect executions, 404 compute dispatches and 3,289 graphics descriptor table bindings. There were **no graphics root CBV calls**. It resolved 522 of 523 distinct sampled addresses to mapped buffers. Intercepting only direct CBV binds would miss the scene. GPU counters use the D3D12 SDK COM method index, including slots 13 for indexed draws, 14 for dispatch, 31 and 32 for compute and graphics descriptor tables, 37 and 38 for direct CBVs and 59 for indirect execution.
+
+The projection recurs at byte offsets 384 and 11,024 of a 12,032-byte buffer. This belongs to volumetric rendering. The generator at `2051e78` reads the current camera through the frame and previous projection at `6660fe0`. It checks history against the frame number. A shifted camera for fog alone would leave the main geometry unchanged.
+
+In a separate menu run, five consecutive samples matched the following CPU matrices in 2,816-byte views. Each row is a match by size and offset across the interval. The matches may come from different allocations of that size.
+
+| View offset (bytes) | Camera offset (hex) | Transposed |
+| ---: | --- | --- |
+| 0 | `40` | yes |
+| 64 | `c0` | yes |
+| 1,488 | `80` | yes |
+| 1,552 | `40` | yes |
+| 1,616 | `1c0` | yes |
+| 1,808 | `c0` | no |
+
+Allocation stacks for that size include `1ef05a5 → 219184f → 1f01532 → 1ee9d28` and `11c298d → 11c2f42 → 1efdd76 → 1ee9d28` (return addresses). The observed shader-visible resource heaps had 2,048 and 786,432 slots with stride 32. The probe did not establish a binding between these 2,816-byte views and a particular geometry draw.
+
+## What to try next
 
 A candidate must keep pose and prior pose per eye and share one jitter sequence. It must also separate DLSS viewports, TAA, motion, fog, ambient occlusion and reflection histories. Keep world updates, culling queues, streaming and UI advancement to one per simulation. Correlate jobs by frame number, since a single thread-local eye state cannot cover the observed workers. Before accepting a pair, test zero separation, camera cuts, lateral motion, and visibility around foreground edges.
