@@ -149,6 +149,24 @@ reports the mean over the image and over horizontal edges with a mean
 luma step above eight levels on a 0–255 scale. Moving fabric, water,
 particles and film grain can affect both measurements.
 
+### Animated object motion
+
+The camera and jitter correction does not restore all of the engine's
+previous object poses. In a stationary Hometown bedroom test at 4K with
+DLAA K and 2× generation, a moving patch of Sarah's shirt had almost zero
+right-eye motion in the game's guide. Both real images showed movement.
+Across seven consecutive real-frame intervals the patch moved an average
+of 0.72 pixels horizontally in the left image and 0.73 in the right. The
+corresponding motion vectors averaged 0.56 and 0.00 pixels. A stationary
+background patch stayed within 0.01 pixels of zero in both guides.
+
+This check used a 64×8 region of each full-resolution guide and its
+32×8 counterpart in each half-SBS image. All distances are in input
+pixels. The mod passes the game's motion vectors through to DLSS.
+Animated surfaces can therefore have less accurate reconstruction or
+interpolation in the right eye. The test does not establish how often
+this is visible or how many materials are affected.
+
 ## Verifying a lab build
 
 Enable `QUIVER_PAIR_TRACE=1` in Quiver Lab. Check camera, clock, render,
