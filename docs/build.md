@@ -7,7 +7,7 @@ scripts/build
 scripts/check-package
 ```
 
-Use `scripts/build firefly` or `scripts/build jackson` to build one mod. Pass the same name to `scripts/check-package`. The checker verifies the mod and game identifiers, settings path, native DXGI override, file lists, agreement between the two package formats, DLL architecture, exports and runtime dependencies.
+Use `scripts/build firefly` or `scripts/build jackson` to build one mod. Pass the same name to `scripts/check-package`. The checker verifies mod and game identifiers, the native DXGI override, DLL architecture, exports and runtime dependencies. It checks that both package formats agree and that the Quiver pages, schema and INI defaults match.
 
 | Output | Purpose |
 | --- | --- |
