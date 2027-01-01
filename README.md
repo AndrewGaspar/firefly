@@ -9,27 +9,28 @@ Two experimental [Quiver](https://github.com/AndrewGaspar/quiver) mods for the S
 
 ## Trying the mods
 
-**Development builds on main** use [independent cameras](docs/settings.md#stereo-method) when you enable stereo. Each pair takes two game renders. Camera timing during movement is still being tested. The tagged 0.3 and 0.4 builds use depth reprojection only.
+**Stereo uses two independently rendered cameras.** The game draws a left and a right view of the same simulation step. The mod packs those views into one half side-by-side frame. Select **Independent cameras** under [Stereo method](docs/settings.md#stereo-method). The older 0.3 and 0.4 releases use depth reprojection only.
 
 [Build and check the packages](docs/build.md) with `scripts/build` and `scripts/check-package`. The optional `--latest-dlss` build uses pinned NVIDIA runtimes. [Create a Quiver stereo profile](docs/install.md) to switch between the mod and vanilla. Use a licensed installation of each game. Keep game binaries, screenshots, private save fixtures and crash logs outside source control.
 
-To reproduce the **4K gameplay checks**, use [v0.3.0](https://github.com/AndrewGaspar/firefly/tree/v0.3.0) and build Firefly with `scripts/build --latest-dlss firefly` or Jackson with `scripts/build --latest-dlss --streamline jackson`. Select DLAA and preset M through Quiver Tweaks.
+For the tested runtime combinations, build Firefly with `scripts/build --latest-dlss firefly` or Jackson with `scripts/build --latest-dlss --streamline jackson`. The [custom DLSS resolution](docs/settings.md#quiver-tweaks-and-dlss) control supports one third or 50–100% of each output dimension. Turn off dynamic resolution and frame generation to use a custom percentage.
 
-The [0.4.0 preview](https://github.com/AndrewGaspar/firefly/tree/v0.4.0-preview) adds [custom DLSS render resolutions](docs/settings.md#quiver-tweaks-and-dlss) at one third or 50–100% of each output dimension. Turn off dynamic resolution and frame generation to use a custom percentage. The preview also hides the DLAA control on Part I's original DLSS runtime.
+For the first stereo test, select DLSS Quality in the game and turn off frame generation. In Quiver, enable **Half side-by-side 3D**, start with separation `0.006` and convergence `3`, and check **Eye pair** for split DLSS history. Set the display or viewer to expand each eye to full width. Use **Swap eyes** if the viewer expects the right eye first. Set separation to zero for mono.
 
 If Part II exits with `DXGI_ERROR_DEVICE_REMOVED` on an RTX 5090 under Proton, see the [startup workaround and test configuration](docs/jackson.md#part-ii-startup-on-rtx-5090).
 
-For the first stereo test, enable DLSS Quality in the game and leave frame generation off. In Quiver, enable **Half side-by-side 3D** and set the display or viewer to expand each eye to full width. Start with low separation and use **Swap eyes** if depth looks reversed. Set separation to zero for mono.
+In Part I, try **Film grain** and **Motion blur quality** at zero for better agreement between moving views. Choose the game setting in Quiver to undo each override.
 
 In Part I, change models at the title screen or in ordinary gameplay. The first model switch can take several seconds. During a paused cinematic, rebuilding the render buffers can leave text at scene depth until the next scene begins.
 
-## Lab results for 0.3.0
+## Features and lab checks
 
 Both games ran with 3840×2160 half side-by-side output on an RTX 5090 under Proton. Each eye receives 1920×2160 pixels. We tested [Hometown in Part I](docs/firefly.md) and [Patrol in Part II](docs/jackson.md), including a live eye swap. The Part II notes also cover a per-game workaround for an NVIDIA device removal error at startup.
 
 | Feature | Firefly | Jackson |
 | --- | --- | --- |
-| [Depth stereo](docs/stereo.md) | Live | Live |
+| [Independent cameras](docs/stereo.md#independent-cameras) | Live | Live |
+| [Legacy depth reprojection](docs/stereo.md) | Live | Live |
 | DLAA and DLSS render resolution | Live with frame generation off. DLAA needs the updated runtime | Live with frame generation off |
 | [DLSS model selection](docs/dlss.md) | Live with updated runtime and frame generation off | Live |
 | [Multi Frame Generation](docs/dlss.md#setting-up-frame-generation) | Live 2–6× after enabling preparation and restarting | Live 2–4× with native DLSS Frame Generation, up to 6× with optional Streamline 2.14 |
@@ -39,9 +40,9 @@ Use a **mono profile for frame generation**. Both mods suspend NVIDIA frame gene
 
 Quiver Tweaks can supply the DLSS model, quality mode and frame multiplier on supported builds. To change the quality mode, turn off **Force DLAA** first. The 5× and 6× multipliers are experimental. At a 165 Hz output cap, 6× leaves the game about 27.5 real frames per second for input and simulation.
 
-Version 0.3.0 reconstructs both views from a single rendered frame. Details behind foreground objects are missing, some edges stretch, and text can move with the scene. Scenes without depth appear flat. See the [stereo test plan](docs/stereo-test-plan.md) for how to check these effects. Viewing comfort on physical stereo hardware still needs testing.
+Each [camera pair](docs/native-stereo.md) requires two game renders. The previous completed pair stays on screen while the next left view is drawn, so a counter showing 100 presentations per second normally means 50 new pairs per second. Use DLSS or DLAA for separate temporal histories. The game's built-in TAA can mix the eyes. Viewing comfort on physical stereo hardware still needs testing.
 
-[Independent camera rendering](docs/native-stereo.md) and additional native settings for [Part I](docs/options-part1.md) and [Part II](docs/options-part2.md) are under investigation. The [DLSS 5 lab experiment](docs/dlss.md#dlss-5-lab-experiment) requires a separate, privately supplied library.
+The [stereo test plan](docs/stereo-test-plan.md) covers timing, disparity, eye order and HUD placement. See the game-specific notes for additional native settings in [Part I](docs/options-part1.md) and [Part II](docs/options-part2.md). The [DLSS 5 lab experiment](docs/dlss.md#dlss-5-lab-experiment) requires a separate, privately supplied library.
 
 ## Tests
 

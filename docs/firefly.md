@@ -298,3 +298,122 @@ launch at 100% evaluated 3840×2160 in Quality mode, with 600 depth
 frames and 600 HUD copies over a 600-frame interval. The SDK registered
 25 live controls and three metrics, including **DLSS 100%, game preset**.
 Use the latest runtime for explicit DLAA and model selection.
+
+## Independent camera development checks
+
+The earlier 0.2–0.4 measurements used depth reprojection. For the
+independent camera path select `stereo.method=cameras`, leave frame
+generation off and follow [Verifying camera pairs](stereo-test-plan.md).
+Keep the two private Hometown checkpoints separate. A fixture install
+overwrites matching files but can leave a newer lab autosave in
+`gamedata`. To replay the opening, use a fresh copy of the earlier
+checkpoint or preserve the extra files outside the stopped lab prefix
+before reinstalling that fixture.
+
+One 1920×1080 SDR development run with DLAA, preset K and convergence
+3.0 gave the following measurements in the stationary bedroom. Each
+percentage uses the width of one packed eye. The shoulder region also
+includes the character's hair and upper back. Positive disparity is
+in front of the screen.
+
+| Separation | Whole scene 5th / 50th / 95th percentile | Shoulder median |
+| --- | --- | --- |
+| 0.006 | −0.25% / +0.08% / +1.14% | +0.73% |
+| 0.008 | −0.35% / +0.03% / +1.68% | +0.94% |
+
+During the walk to the dresser at 0.008, 261 consecutive pairs had
+matching simulation clocks, 522 matching GPU eye markers and separate
+DLSS histories. A burst of ten presents contained five moving pairs.
+Each had a 95th-percentile vertical offset of one pixel on unambiguous
+patches, versus three pixels across all horizontal matches.
+
+These measurements cover one launch. Separate diagnostic launches
+found that the buffer the engine wrote could differ from the current
+swap-chain index. Check the displayed eye order with foreground
+geometry on each launch, including after a live reset.
+
+The opening cinematic passed the clock, camera, history and presentation
+trace checks across 3,351 consecutive pairs. All 6,702 GPU markers
+matched. Five resets started fresh histories in both eyes, with no
+extra history resets inside continuous shots.
+
+At 0.006 and 3.0 the cinematic placed a face close-up 7–8
+pixels in front of the screen, about 0.8% of the 960-pixel packed
+eye. A hand resting on the couch was eight pixels in front. A passing
+arm was nearer, at a median of 16 pixels and a 95th percentile of
+19 pixels. The vertical 95th percentile was one pixel on the face,
+the resting hand and the full frame containing the arm. The moving,
+blurred arm alone yielded 2.45 pixels on just 32 of 150 patches.
+This region lacked enough unambiguous vertical texture to pass.
+
+To isolate animation timing, another run forced both camera origins
+to coincide while still rendering twice. The game and GPU trace
+matched for 401 consecutive pairs. In five moving views of the walk
+to the dresser, the 95th percentile absolute horizontal offset and
+the reliable vertical offset were both zero pixels. The brightness
+difference between eyes relative to the change between frames was
+0.525 at the 90th percentile, above the 0.5 test threshold. A repeat
+walk with `graphics.film_grain=0` and `graphics.motion_blur=0` gave
+0.175 and passed all three checks. A separate pan with those effects
+disabled gave 0.034. These runs sampled different moments in the
+animation. They do not separate the effect of each setting.
+
+## 4K gameplay on 0.5.0
+
+The build from [commit a65dcef](https://github.com/AndrewGaspar/firefly/commit/a65dcef)
+with the updated runtime used `dxgi.dll` SHA-256
+`3ad96f12541852152f0e1562ea1ee06703ca40661de8c954c5e4ae1769df478f`.
+No DRS or diagnostic environment overrides were present. On an RTX 5090,
+the stationary Hometown bedroom ran at 3840×2160 SDR, 120 Hz, with VSync
+on, fixed DLSS Quality in game and frame generation off. The profile used
+independent cameras at 0.006 and 3.0, eye swap off, film grain and
+motion blur zero. No other game was running.
+
+**Start with Quality M for detail or Quality K for motion.** DLAA M retained the finest individual
+hair strands. Quality M kept more detail in hair and lettering during
+a pan than Quality K. Performance M reached the 120 Hz display limit
+but made distant detail softer. The sampled pans showed no obvious
+duplicate silhouettes. These are observations from one room.
+
+Quiver Lab measured two rounds of 12 seconds per setting with four
+seconds to settle. The second round below excludes the first use of
+each setting. The frame time is the interval between Vulkan presents.
+For every 600 presents in steady gameplay, Firefly reported 300 new
+pairs and 300 repeats. Pair rates therefore equal half the present
+rates. No generated frames are included.
+
+| DLSS mode and preset | Presents/s | New pairs/s | 99th percentile present interval |
+| --- | ---: | ---: | ---: |
+| Quality M | 107.12 | 53.56 | 11.32 ms |
+| Quality K | 115.41 | 57.70 | 10.77 ms |
+| Performance M | 120.00 | 60.00 | 8.43 ms |
+| DLAA M | 70.32 | 35.16 | 16.28 ms |
+
+The first live switch to Quality K took 9.44 seconds from the engine
+reconfiguration request to creation of both eye features. The same
+transition took 53 ms the second time. Choose the preset before playing
+and let initialization finish at the title.
+
+To repeat, start in DLAA M and let the view settle in the bedroom. Each
+variant changes at least one value so Quiver can observe the reload.
+
+```bash
+lab bench firefly --frames --rounds 2 --samples 0 --settle 4 --window 12 \
+  --variant 'QualityM=mod:[dlss]scale=3;mod:[dlss]model=13' \
+  --variant 'QualityK=mod:[dlss]scale=3;mod:[dlss]model=11' \
+  --variant 'PerformanceM=mod:[dlss]scale=1;mod:[dlss]model=13' \
+  --variant 'DLAAM=mod:[dlss]scale=6;mod:[dlss]model=13'
+```
+
+The SDK reported 30 live controls, six metrics and separate DLSS histories.
+The initial DLAA M bedroom view had 282 matched patches. The 5th,
+50th and 95th percentiles were −5, 0 and +15 packed pixels. On 243
+patches with a reliable vertical match, the 95th percentile vertical
+error was one pixel. Switching through mono, depth and independent
+cameras succeeded. A fresh capture after restoring cameras measured
+−4.94 / +0.09 / +15.34 pixels with `tests/disparity.py`. Swapping eyes
+live reversed this to −18.22 / −0.36 / +4.92 pixels. The character's
+idle animation continued between captures. After restoring normal eye
+order and walking with Quality K, the interaction marker's offset was
+−0.97 pixels horizontally and +0.15 vertically. The pause menu's
+**Options** label aligned exactly.

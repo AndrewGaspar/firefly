@@ -86,6 +86,16 @@ The first command found a candidate at packed right-eye coordinates (875, 693) w
 
 Hair covered this location in the center view. Both independent right-eye views exposed matching rock detail. The two legacy views showed horizontal streaks with less variation between columns. This spot check supports disocclusion at this edge. It gives no assurance about other objects or screen-space effects. Repeat the controls in new scenes and pair them with the camera and GPU traces.
 
+### Part I bedroom
+
+In Hometown we faced the bookshelf beside the mirror at 3840×2160. The character's sleeve obscured a stack of books in the center view. The automated patch search found no candidates on this dark edge. Inspecting the right eye by hand showed parts of the books beside the sleeve. The exposed strip and the adjacent visible books both shifted two packed pixels to the right when separation increased from 0.020 to 0.040.
+
+```sh
+python3 tests/occlusion_patch.py cameras-020.png cameras-040.png cameras-mono.png --eye right --box 757 1240 16 82 --shift 2 --depth depth-020.png --depth-wide depth-040.png
+```
+
+The right-eye strip matched the wider reference with 0.889 mean absolute error out of 255. The center and opposite views showed the sleeve, with errors of 95.095 and 90.282. The two legacy views scored 13.957 and 2.323. The character continued to idle between captures, so the extent of the occlusion changed slightly. Treat this manual check as supporting evidence and use a paused scene for a controlled method comparison.
+
 ## Moving zero-baseline control
 
 Launch another Lab run with `env.QUIVER_PAIR_ZERO=1` **and** `env.QUIVER_PAIR_TRACE=1`. Keep stereo enabled with positive separation. This lab override forces two renders at the same viewpoint. A normal zero on the separation slider can select mono and invalidate the control.
