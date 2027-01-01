@@ -82,6 +82,15 @@ about +19 to zero. The expected change was −19.2 pixels. In the
 3840×2160 Part II Patrol test, distant trees moved from about +5 to
 −34 pixels and Ellie from +30 to −8, close to the expected −38.4.
 
+Part I draws the clock on Joel’s phone in a separate `after-aa` pass.
+The game clears the entire lens offset when it removes jitter. Firefly
+[restores the matching eye’s horizontal offset](../src/world_lens.h)
+on a temporary camera for that pass. The game rebuilds the projection.
+At 3840×2160 with separation `0.006` and convergence `3.0`, the clock’s
+horizontal disparity differed from nearby phone text by 11.73 packed
+pixels in the control and 0.03 in the isolated correction test. The
+screen-space Read and Put Back prompts stayed at zero disparity.
+
 The Part I close-up control used separation `0.006`, convergence `3.0`
 and a packed width of 960 pixels per eye. In one couch shot, the face
 region had 637 reciprocal patch matches. Median horizontal disparity

@@ -3,6 +3,7 @@
 // frame tags because their callbacks may move between workers.
 #include "eyes.h"
 #include "eye_camera.h"
+#include "world_lens.h"
 #include "ambient_clock.h"
 #include "settings.h"
 #include "graphics.h"
@@ -260,6 +261,36 @@ void setCamera(unsigned slot, const Camera *source) {
                previous, shifted.nearZ, shifted.farZ, shifted.axisZ.x, shifted.axisZ.y, shifted.axisZ.z);
     }
 }
+// The registration routine copies the camera synchronously. Intercept only
+// the verified after-aa call, after the title has removed jitter.
+using RegisterView = Camera *(*)(void *, const Camera *);
+RegisterView registerView;
+constexpr Site registerSite{0x11e6de8, 0x42, 0x7eb50b93};
+constexpr Site passSetup{0x11e0d5d, 0x119, 0x651f0ce3};
+constexpr Site passSource{0x11e0b28, 0x36, 0x9828b11b};
+constexpr Site passCopy{0x11d9410, 0x198, 0x7aa8dd9c};
+constexpr DWORD worldReturn = 0x11e0dba;
+
+Camera *registerWorldView(void *dst, const Camera *source) {
+    if (!installed || !dst || !source || __builtin_return_address(0) != image + worldReturn)
+        return registerView(dst, source);
+    const auto n = *reinterpret_cast<const uint64_t *>(image + 0x3650bb0);
+    const auto f = frame(n);
+    if (!f.stereo)
+        return registerView(dst, source);
+    Camera copy = *source;
+    bool applied;
+    {
+        std::lock_guard lock(cameraMutex);
+        const auto &p = poses[n % capacity];
+        applied = p.number == n && p.pair == f.pair && restoreWorldLens(copy, p.camera, f);
+    }
+    if (trace)
+        modLog("pair-lens frame=%llu pair=%llu eye=%u applied=%u lens=%.7g",
+               n, f.pair, f.eye, unsigned(applied), copy.lensTransform.z);
+    return registerView(dst, applied ? &copy : source);
+}
+
 void restoreUnjittered(Camera &camera, float target) {
     const float delta = target - camera.otherProjection[8];
     if (delta != 0) {
@@ -502,6 +533,10 @@ bool installCameras() {
             modLog("Ambient smoothing hook unavailable, disabling independent views");
             return false;
         }
+        if (!registerSite.matches() || !passSetup.matches() || !passSource.matches() ||
+            !passCopy.matches() || !calls(worldReturn, registerSite) ||
+            !hook(registerSite, registerWorldView, registerView))
+            modLog("World text lens unavailable, retaining native overlay registration");
     } else {
         if (!jacksonUpdate.matches() || !jacksonRemap.matches() ||
             !calls(jacksonReturn, jacksonRemap) || !installJacksonAmbient()) {

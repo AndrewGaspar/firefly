@@ -1,6 +1,8 @@
 // Portable checks for the engines' row-vector lens transform.
 #include "../src/eye_camera.h"
+#include "../src/world_lens.h"
 #include <cassert>
+#include <cstring>
 #include <initializer_list>
 
 namespace {
@@ -37,6 +39,69 @@ Camera fixture(float zoom = 1.3333334f) {
 }
 
 bool close(float a, float b) { return std::abs(a - b) < .000001f; }
+void worldLensTest() {
+    for (float separation : {.003f, .006f, .02f, .08f})
+        for (float zoom : {.75f, 1.14028f, 4.166667f})
+            for (unsigned index : {0u, 1u}) {
+                Frame f{12 + index, 6, index, true};
+                f.separation = separation;
+                f.convergence = 3.f;
+                auto eye = fixture(zoom);
+                eye.jitter.x = eye.projection[8];
+                const auto m = lens(f, eye.projection[0]);
+                assert(offset(eye, f, rebuild, m));
+                auto stripped = eye;
+                stripped.lensTransform = {1.f, 1.f, 0.f, 0.f};
+                stripped.jitter = {};
+                auto copy = stripped;
+                assert(restoreWorldLens(copy, eye, f));
+                assert(!restoreWorldLens(copy, eye, f));
+                assert(copy.lensTransform.z == -m.shift);
+                copy.lensTransform.z = 0;
+                assert(!std::memcmp(&stripped, &copy, sizeof copy));
+                copy.lensTransform.z = -m.shift;
+                rebuild(&copy, &copy.position);
+                for (float u : {-.95f, -.2f, 0.f, .3f, .95f})
+                    for (float z : {.5f, 1.f, 3.f, 20.f}) {
+                        float ray = u / eye.projection[0], x = ray * z + eye.position.x;
+                        float projected = (x * copy.worldToClip[0] + copy.worldToClip[12]) / z
+                                        + copy.worldToClip[8];
+                        assert(close(projected, u + m.shift));
+                    }
+                auto bad = stripped;
+                bad.position.y += 1;
+                assert(!restoreWorldLens(bad, eye, f));
+                bad = stripped;
+                bad.jitter.x = .0001f;
+                assert(!restoreWorldLens(bad, eye, f));
+                bad = stripped;
+                bad.lensTransform.z = .001f;
+                assert(!restoreWorldLens(bad, eye, f));
+                bad = stripped;
+                bad.rest[0x10] |= 0x40;
+                assert(!restoreWorldLens(bad, eye, f));
+                bad = stripped;
+                bad.up.z += .01f;
+                assert(!restoreWorldLens(bad, eye, f));
+                bad = stripped;
+                auto stale = f;
+                stale.separation = 0;
+                assert(!restoreWorldLens(bad, eye, stale));
+                stale = f;
+                stale.pair = 0;
+                assert(!restoreWorldLens(bad, eye, stale));
+                stale = f;
+                stale.eye ^= 1;
+                assert(!restoreWorldLens(bad, eye, stale));
+                stale = f;
+                stale.stereo = false;
+                assert(!restoreWorldLens(bad, eye, stale));
+                stale = f;
+                stale.retired = true;
+                assert(!restoreWorldLens(bad, eye, stale));
+                assert(!std::memcmp(&bad, &stripped, sizeof bad));
+            }
+}
 void inputExtentTest() {
     InputExtents sizes{};
     auto resize = [&](uint64_t pair, unsigned lw, unsigned rw) {
@@ -147,6 +212,7 @@ void lensTest(float separation, float convergence, float zoom) {
 int main() {
     inputExtentTest();
     jitterTest();
+    worldLensTest();
     lensTest(.02f, 3, 1.3333334f);
     lensTest(.008f, 1.25f, 1.14028f);
     lensTest(0, 1.5f, 2.777778f);
