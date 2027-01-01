@@ -264,40 +264,41 @@ bool enforce(BYTE* app) {
     return changed;
 }
 
-// The engine also reads a dynamic target independently of the DLSS bounds.
-// Only its renderer synchronizer consumes our copy. It reads these fields
-// immediately and never retains the pointer. In particular, the menu and
-// the display-change callback still see the original native target.
-const BYTE* (*getDisplay)(BYTE*);
-const BYTE* syncReturn;
+// The renderer independently applies its dynamic resolution on every
+// update. Leave the native controller running, but ignore its result
+// in the two branches that choose the render frame size for DLSS.
+bool (*dynamicEnabled)(BYTE*);
+const BYTE* dynamicReturn;
 
-const BYTE* rendererDisplay(BYTE* app) {
-    const auto* config = getDisplay(app);
-    if (__builtin_return_address(0) != syncReturn || config != app + 0x7a8) return config;
-    thread_local RenderScaleConfig local;
+bool frameDynamic(BYTE* controller) {
+    const void* site = __builtin_return_address(0);
+    bool active = dynamicEnabled(controller);
+    if (!active || (site != dynamicReturn && site != dynamicReturn + 0x31)) return active;
     const int mode = dlss::configuredMode();
-    const auto* selected = local.select(config, mode);
+    const auto method = readWord(global, 0x104);
+    const bool fixed = overrideDynamicScale(mode, method);
     static std::atomic<int> last{-1};
-    const int effective = selected == config ? 0 : mode;
+    const int effective = fixed ? mode : 0;
     if (last.exchange(effective) != effective)
-        modLog("Graphics renderer DLSS override=%d target=%u->%u", effective,
-               readWord(config, 0x50), readWord(selected, 0x50));
-    return selected;
+        modLog("Graphics renderer DLSS override=%d DRS target=%u method=%u", effective,
+               readWord(global, 0xfb0), method);
+    return !fixed;
 }
 
 void installRendererDisplay(BYTE* base) {
-    const bool regular = build == &builds[2];
-    auto* getter = base + (regular ? 0x19ba680 : 0x19da5a0);
-    auto* site = base + (regular ? 0x1c6fdfe : 0x1c9306e);
-    auto* target = site + 0x272;
-    if (std::memcmp(getter, "\x48\x8d\x81\xa8\x07\x00\x00\xc3", 8) ||
-        std::memcmp(site - 6, "\xff\x92\x10\x01\x00\x00\x48\x8b\xd8", 9) ||
-        std::memcmp(target, "\x8b\x43\x50", 3) || target[11] != 0x89 || target[12] != 0x05 ||
-        target + 17 + displacement(target + 13) != global + 0xfb0) return;
-    syncReturn = site;
-    auto status = MH_CreateHook(getter, reinterpret_cast<void*>(&rendererDisplay),
-                                reinterpret_cast<void**>(&getDisplay));
-    if (status == MH_OK) status = MH_EnableHook(getter);
+    auto* call = base + (build == &builds[2] ? 0x2a7658 : 0x2a76e8);
+    auto* other = call + 0x31;
+    const int64_t target = call - base + 5 + displacement(call + 1);
+    if (*call != 0xe8 || *other != 0xe8 || target < 0 || target + 11 > build->imageSize ||
+        other - base + 5 + displacement(other + 1) != target ||
+        std::memcmp(call + 5, "\x84\xc0\x88\x86\x62\x5e\x01\x00", 8) ||
+        std::memcmp(other - 11, "\x83\x3d", 2) ||
+        other - 4 + displacement(other - 9) != global + 0x104 ||
+        std::memcmp(base + target, "\x83\xb9\x68\x02\x0b\x00\x00\x0f\x95\xc0\xc3", 11)) return;
+    dynamicReturn = call + 5;
+    auto status = MH_CreateHook(base + target, reinterpret_cast<void*>(&frameDynamic),
+                                reinterpret_cast<void**>(&dynamicEnabled));
+    if (status == MH_OK) status = MH_EnableHook(base + target);
     modLog("Graphics renderer scale hook: %s", MH_StatusToString(status));
 }
 

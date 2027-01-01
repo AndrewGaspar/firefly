@@ -179,31 +179,13 @@ void eyeFeatures() {
 }
 
 int main(int argc, char**) {
-    {
-        std::array<unsigned char, 0x164> game{};
-        game.fill(0xa5);
-        auto put = [&](unsigned offset, U value) {
-            std::memcpy(game.data() + offset, &value, sizeof value);
-        };
-        put(0x114, 1);
-        put(0x118, 3);
-        put(0x50, 60);
-        auto original = game;
-        auto fixed = game;
-        std::memset(fixed.data() + 0x50, 0, sizeof(U));
-        graphics::RenderScaleConfig local;
-        for (int mode : {1, 2, 3, 4}) {
-            const auto* block = local.select(game.data(), mode);
-            assert(block != game.data() && !std::memcmp(block, fixed.data(), fixed.size()));
-            assert(game == original);
+    // The per-frame policy must follow every live selection, including
+    // Game → Quality from a cold launch and restoration in the other direction.
+    for (int mode : {0, 3, 6, 3, 0, 1, 2, 4, 5, 33, 50, 100}) {
+        for (unsigned method : {0u, 1u, 2u, 3u, 99u}) {
+            bool named = mode == 1 || mode == 2 || mode == 3 || mode == 4;
+            assert(graphics::overrideDynamicScale(mode, method) == (method == 2 && named));
         }
-        for (int mode : {0, 5, 6, 33, 50, 100}) assert(local.select(game.data(), mode) == game.data());
-        for (auto [offset, value] : {std::pair{0x50, 0}, {0x50, 999}, {0x114, 2}, {0x118, 5}}) {
-            game = original;
-            put(offset, value);
-            assert(local.select(game.data(), 3) == game.data());
-        }
-        assert(!local.select(nullptr, 3));
     }
 #ifdef _WIN32
     eyeFeatures();
