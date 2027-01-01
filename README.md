@@ -11,7 +11,7 @@ Two experimental [Quiver](https://github.com/AndrewGaspar/quiver) mods for the S
 
 [Build and check the packages](docs/build.md) with `scripts/build` and `scripts/check-package`. The optional `--latest-dlss` build uses pinned NVIDIA runtimes. [Create a Quiver stereo profile](docs/install.md) to switch between the mod and vanilla. Use a licensed installation of each game. Keep game binaries, screenshots, private save fixtures and crash logs outside source control.
 
-The [4K lab checkpoint](https://github.com/AndrewGaspar/firefly/tree/5c67e2e) used the optional runtime build, DLAA and preset M. Main includes newer experimental features.
+The [original 4K lab checkpoint](https://github.com/AndrewGaspar/firefly/tree/5c67e2e) used the optional runtime build, DLAA and preset M. The table below covers the newer controls on main.
 
 For the first stereo test, enable DLSS Quality in the game and leave frame generation off. In Quiver, enable **Half side-by-side 3D** and set the display or viewer to expand each eye to full width. Start with low separation and use **Swap eyes** if depth looks reversed. Set separation to zero for mono.
 
@@ -22,14 +22,16 @@ Both games ran with 3840×2160 half side-by-side output on an RTX 5090 under Pro
 | Feature | Firefly | Jackson |
 | --- | --- | --- |
 | [Depth stereo](docs/stereo.md) | Live | Live |
-| DLAA | Verified at 4K, restart to change | Verified at 4K, restart to change |
-| [DLSS model selection](docs/dlss.md) | At launch with updated runtime | Live M to K switch verified |
-| [11 graphics settings](docs/settings.md) | Live renderer overrides | Live renderer overrides |
-| Multi Frame Generation | Lab experiment | Requires native DLSS Frame Generation, multiplier testing in progress |
+| DLAA | Live with frame generation off | Verified at 4K, restart to change |
+| [DLSS model selection](docs/dlss.md) | Live with updated runtime and frame generation off | Live |
+| [Multi Frame Generation](docs/dlss.md#setting-up-frame-generation) | Live 2–4× after enabling preparation and restarting | Live 2–4× with native DLSS Frame Generation, up to 6× with optional Streamline 2.14 |
+| [11 graphics settings, camera shake, field of view and five audio controls](docs/settings.md) | Live | Live |
 
-Stereo currently reconstructs both views from a single rendered frame. Details behind foreground objects are missing, some edges stretch, and text can move with the scene. Scenes without depth appear flat. We have checked screenshots and frame logs. Viewing comfort on physical stereo hardware still needs testing.
+Use a **mono profile for frame generation**. Both mods suspend NVIDIA frame generation in stereo. In Part I, turn off VSync and the game's own frame generation before using the mod's multiplier.
 
-[Independent camera rendering](docs/native-stereo.md), broader native game settings and DLSS 5 integration remain under investigation.
+Stereo currently reconstructs both views from a single rendered frame. Details behind foreground objects are missing, some edges stretch, and text can move with the scene. Scenes without depth appear flat. See the [stereo test plan](docs/stereo-test-plan.md) for how to check these effects. Viewing comfort on physical stereo hardware still needs testing.
+
+[Independent camera rendering](docs/native-stereo.md) and additional native settings for [Part I](docs/options-part1.md) and [Part II](docs/options-part2.md) are under investigation. The [DLSS 5 lab experiment](docs/dlss.md#dlss-5-lab-experiment) requires a separate, privately supplied library.
 
 ## Tests
 
