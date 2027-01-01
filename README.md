@@ -13,7 +13,7 @@ Two experimental [Quiver](https://github.com/AndrewGaspar/quiver) mods for the S
 
 **For DLSS 5**, use a [separate private profile](docs/install.md#add-a-private-dlss-5-profile) with 0.7.0 and your own compatible neural rendering library. The ordinary packages omit the library and its controls. Use SDR and turn off the game’s frame generation. Both mods apply neural rendering to each camera before generating intermediate frames.
 
-For the [closest match to the original character shading](docs/dlss.md#choosing-a-look-for-faces), start with **Subtle**, neural model **B** and the default blend. In Quiver, switch on **DLSS 5 → Show original** for a live comparison. The profile uses DLSS Quality preset K for upscaling. This is independent of the neural model.
+For the [closest match to the original character shading](docs/dlss.md#choosing-a-look-for-faces), start with **Subtle**, neural model **B** and the default blend. In Quiver, switch on **DLSS 5 → Show original** for a live comparison. The [4K stereo profiles](docs/dlss.md#4k-stereo-gameplay-with-dlss-5) use 4× generation and DLSS Quality preset K for upscaling. This preset is independent of the neural model.
 
 **For 4K half-SBS with DLAA and Multi Frame Generation**, follow the [Stereo MFG profile instructions](docs/install.md#add-a-separate-stereo-mfg-profile) for [0.6.1](https://github.com/AndrewGaspar/firefly/tree/v0.6.1). Use the updated NVIDIA libraries, select DLSS in the game and turn off the game's own frame generation. In Quiver, enable independent cameras and frame generation preparation, then relaunch. Check **Eye pair** for split DLSS history and **Presents per frame/pair** for the measured multiplier.
 

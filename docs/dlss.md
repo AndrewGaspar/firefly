@@ -35,7 +35,7 @@ For Jackson with a compatible GPU, `scripts/build --latest-dlss --streamline jac
 
 ### Independent cameras in both games
 
-1. Install the `--latest-dlss` build. Disable in-game frame generation and HDR. Use a fixed DLSS quality level or select explicit DLAA in Jackson. Turn VSync off in the game or [set Vertical sync to Off in Quiver Tweaks](settings.md#turn-off-vsync-in-just-one-profile).
+1. Install the `--latest-dlss` build. Disable in-game frame generation and HDR. Use a fixed DLSS quality level. In Jackson you can also keep the game's dynamic target and choose a [named mode](#live-model-and-resolution-changes) in Quiver. Turn VSync off in the game or [set Vertical sync to Off in Quiver Tweaks](settings.md#turn-off-vsync-in-just-one-profile).
 2. Turn on **Prepare DLSS frame generation** in Quiver and restart. The corresponding INI key is `prepare_mfg=1` under `[dlss]`. Preparation reserves extra buffers.
 3. Enable **Half side-by-side 3D** and **Independent cameras**. For native-resolution anti-aliasing, select **Force DLAA** or choose **DLAA** under **DLSS render resolution**.
 4. Start at **2×** and check **Presents per frame/pair** during gameplay. Four presentations per pair at 4× consist of three interpolated stereo images and one fully rendered pair. **Off** and **Game setting** both stop direct generation. Clear the preparation option and restart to release the buffers.
@@ -59,7 +59,11 @@ If Streamline rejects a request to disable DLSS frame generation or reports unfa
 
 Choose **DLSS render resolution** to request Quality, Balanced, Performance, Ultra Performance or DLAA. **Game setting** passes through the game's mode. **Force DLAA** takes priority over this selection for compatibility with existing profiles. Turn it off to use a different resolution or let Quiver Tweaks supply the scaling mode.
 
-In Jackson, an explicit named mode takes priority over the game's dynamic resolution target. For example, with Dynamic 60 enabled, switching from DLAA to Quality could leave both eyes rendering at 3840×2160 even after Streamline recommended 2560×1440. Jackson now fixes both limits to the recommended size after checking it falls inside the runtime's range on each axis. Choose **Game setting** to restore dynamic scaling.
+Jackson honours **Quality**, **Balanced**, **Performance** and **Ultra Performance** even with a dynamic target in the game. Streamline supplies the recommended size. Jackson checks both dimensions against the supported range and fixes the minimum and maximum to that size. **DLAA** separately requests the full output resolution.
+
+Part II also chooses a render size every frame. With Dynamic 60 and **Game setting** at launch, a startup-only override left both eyes rendering at 3840×2160 even after switching to Quality. Jackson now applies the fixed size during frame setup whenever one of the four upscaling modes is active. The game's dynamic controller keeps running, and the menu and saved target stay unchanged. Select **Game setting** to follow the game's choices again.
+
+We checked both launch modes at 4K with Dynamic 60. Starting on **Game setting** and switching live through Quality, DLAA and Quality gave 2560×1440, 3840×2160 and 2560×1440 inputs. Starting on **Quality**, switching to Game and returning to Quality produced the same sequence of sizes. The game's own choice can vary with load.
 
 For **DLAA**, Streamline must confirm native size as both the ideal and maximum. In a 4K Patrol run with a 60 fps dynamic target, the reported minimum rose from 3802×2138 to 3840×2160. Both eye features kept 3840×2160 guides with stereo generation active.
 
@@ -128,3 +132,25 @@ We compared the looks in daylight photo mode on the RTX 5090. These were station
 | Jackson, snowy Patrol stream, 500×620 at (1730, 735) | 2.21 | 4.33 | 8.25 |
 
 Subtle retained the warmth in both portraits. In Firefly, Full brought out beard detail but made the light noticeably cooler. In Jackson, Full muted colour in the hair and shadows around freckles. Mean luma rose by 0.41 and 0.71 levels with Subtle, compared with 4.53 and 4.50 with Full. We used the SDR channel weights 0.2126, 0.7152 and 0.0722. The Firefly portrait build (DLL SHA-256 prefix `4960979e28b6`) used the final game image as input. The Jackson portrait build (`4137536a279f`) already selected the pre-HUD scene when available.
+
+### 4K stereo gameplay with DLSS 5
+
+The [private profiles](install.md#add-a-private-dlss-5-profile) use **DLSS Quality K**, **4×** generation and **Subtle B** at 100% blend. Quality renders each eye at 2560×1440 and upscales it to 3840×2160, leaving more time for the two neural passes than DLAA. The display receives 3840×2160 SDR half-SBS. Each completed pair can produce three interpolated presentations. Only the real pairs advance gameplay.
+
+These 0.7.0 private release checks used an RTX 5090, a 165 Hz cap and the profile's VSync override. The Vulkan layer measured output. The 99th percentile measures time between presentations. A higher output rate does not shorten the interval between input samples.
+
+| Scene and DLL SHA-256 prefix | Output/s | Real pairs/s | 99th percentile | Longest interval |
+| --- | ---: | ---: | ---: | ---: |
+| Firefly, Bill's Town woodland walk and pan, `c847ec3c38ba` | 121.57 | 30.39 | 10.24 ms | 19.12 ms |
+| Jackson, Patrol stream pan, `4f148ff0dc6c` | 135.00 | 33.75 | 9.60 ms | 18.96 ms |
+| Jackson, Patrol stream stationary, `4f148ff0dc6c` | 126.35 | 31.59 | 10.08 ms | 10.94 ms |
+
+In the 30-second Firefly walk, one of 3,646 intervals exceeded twice the mean. We estimated real pair rate by dividing the output rate by the observed 4× multiplier. We switched live through **Show original**, Balanced, neural rendering off and back to Subtle. After returning to Subtle, the neural pass and blend averaged 8.61 ms for both eyes over 240 pairs.
+
+In Jackson we enabled per-eye tracing and diagnostic copies. The 12-second pan recorded 405 complete camera pairs, 810 neural evaluations and 1,215 interpolated presentations, with no missed pairs. Of 1,619 intervals, four exceeded twice the mean and one fell below half the mean. The 14-second stationary check recorded 442 complete pairs and 884 evaluations. Over a longer sample of 2,040 pairs, the neural pass and blend averaged 8.49 ms for both eyes.
+
+Separate 16-image pans in both games passed the [release stereo and repeat checks](stereo-test-plan.md#private-neural-builds). These captures check the two views for visible disparity and repeated frames. Identifying individual interpolations requires the trace.
+
+The mod waits for matching inputs before using an eye's depth, motion or colour. In one earlier Firefly diagnostic run, the right capture overlapped the left presentation and missed a guide. The game displayed the original pair, warmed both histories on the following pair and resumed interpolation on the next. The release briefly retries that handoff. A missing or stale guide can still interrupt processing.
+
+The [HUD checks](stereo.md#neural-rendering-and-the-interface) compare the original and composited renders before interpolation. Firefly preserved 104,338 fully protected gameplay pixels in one 4K diagnostic frame. Text already drawn into the scene, an unavailable pre-HUD image and interpolation can each affect the final appearance.
