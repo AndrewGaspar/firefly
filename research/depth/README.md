@@ -101,19 +101,43 @@ cmake --build build-native-check --target firefly jackson
 Start an isolated run with `env.QUIVER_NATIVE_DEPTH=1` and SDR at
 1920×1080 for Part I or 3840×2160 for Part II. Set `stereo.enabled=1`
 and leave `dlaa`, `scale`, `model`, `mfg` and `prepare_mfg` at zero.
-Start the game with its default
-AA, 100% render scale, upscaling off and frame generation off. Keep those
-choices fixed. Check for `Native depth candidate` followed by
+Start the game with its default AA, 100% render scale, upscaling off
+and frame generation off. Keep those choices fixed. Check for
+`Native depth candidate` followed by
 `format=20 state=0x800` and compare the frame counts with stereo activity.
 
-This earlier copy point is a trace-based candidate. It still needs in-game
-image validation. Compare actor silhouettes and foreground geometry against
-the original capture, since the game can write more depth after this copy.
-Check for one recording and one depth frame per gameplay present. The
-guard checks for a recognized executable, disabled frame generation and
-recent DLSS activity. A full-size texture may contain a smaller viewport.
-It cannot predict which AA path the next worker list will take. Changing AA
-mid-run could mix depth sources. The prototype assumes standard depth,
-near 0.24 and far 5000, even in shots with a shorter far plane.
+### Visual checks
+
+Both games ran with the latest-DLSS package, stock Streamline and DLSS
+inactive. Disparities are packed pixels measured by `tests/disparity.py`.
+
+| Scene | Matches | p05 / median / p95 | Vertical p95 |
+| --- | ---: | ---: | ---: |
+| Part I run 32, Hometown | 244 | −5.201 / +0.151 / +10.779 | 0 |
+| Part I run 32, moving | 255 | −0.132 / +0.171 / +10.110 | 1 |
+| Part II run 20, Patrol | 415 | −34.346 / −26.720 / −5.919 | 0 |
+| Part II run 20, moving | 347 | −32.012 / −25.784 / −4.989 | 0 |
+
+Part I showed 600 depth recordings and 600 fresh depth frames in 600
+steady gameplay presents, halving the copy count from run 27. The hair
+and shirt moved by about +10.4 px in both runs. The bedroom wall moved
+by about −2 px. A narrow bright rim was more visible on the lampshade.
+Loading sections stayed flat. Two consecutive 600-present intervals in
+Patrol each had 600 recordings, 600 fresh depth frames and 600 HUD frames.
+Part II separated the rider's back at about −8 px from the trees at
+about −33 px. The title prompts in both games
+aligned to within 0.04 px horizontally. Use `--hud-crop 20 420 200 90`
+on Part I and `--hud-crop 80 360 155 96` on Part II.
+
+### Limits
+
+The game can write additional depth after this copy. Check foreground
+edges against the Streamline version. The guard checks for a recognized
+executable, disabled frame generation and recent DLSS activity. A full-size
+texture may contain a smaller viewport. The detector cannot predict which
+AA path the next worker list will take. Changing AA mid-run could mix
+depth sources. The prototype assumes standard depth, near 0.24 and far
+5000. The far plane can vary. For example, the Patrol camera reported
+15000 on restoring DLSS after the test.
 
 This path is excluded from normal builds.
