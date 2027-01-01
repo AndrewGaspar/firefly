@@ -14,6 +14,8 @@ bool nativeFgDisabled() { return disabled; }
 }
 namespace dlss {
 bool inGame;
+int scale;
+int appliedScale() { return scale; }
 bool gameFrameGenerationEnabled() { return inGame; }
 }
 
@@ -55,6 +57,13 @@ void check(const std::string_view scenario) {
         limit = 4;
         step(0, DXGI_PRESENT_ALLOW_TEARING);
         assert(prepared() && enabled() && maxMultiplier() == 4);
+        s.scale = 75;
+        assert(!enabled());
+        s.scale = 0;
+        dlss::scale = 75;
+        assert(!enabled());
+        dlss::scale = 0;
+        assert(enabled());
         s.mfg = 6;
         assert(!enabled());
         limit = 6;

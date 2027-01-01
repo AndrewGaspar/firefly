@@ -33,7 +33,7 @@ options = ["comfort.camera_shake", "comfort.fov_scale"]
 [[page]]
 id = "dlss"
 title = "NVIDIA DLSS"
-options = ["dlss.dlaa"@DLSS_IDS@]
+options = [@DLSS_IDS@]
 
 [[page]]
 id = "graphics"
@@ -139,14 +139,6 @@ step = 0.01
 precision = 2
 special = [{ value = 1, label = "Game setting" }]
 default = 1
-experimental = true
-apply = "live"
-
-[option."dlss.dlaa"]
-type = "bool"
-label = "Force DLAA"
-help = "Lock DLSS to native resolution. Turn this off to use the render resolution selector or Quiver Tweaks."
-default = false
 experimental = true
 apply = "live"
 

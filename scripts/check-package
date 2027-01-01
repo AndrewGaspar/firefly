@@ -46,7 +46,7 @@ def verify_options(schema):
     supports_mfg = jackson or args.latest_dlss
     prepares_mfg = not jackson and args.latest_dlss
     for key, expected in {
-        "dlss.dlaa": True,
+        "dlss.dlaa": jackson or args.latest_dlss,
         "dlss.scale": True,
         "dlss.model": jackson or args.latest_dlss,
         "dlss.mfg": supports_mfg,
@@ -71,10 +71,18 @@ def verify_options(schema):
         require(rule.get("when") == opts[key].get("when") == when, f"incorrect {tweak} condition")
 
     scale = {"dlaa": "6", "quality": "3", "balanced": "2", "performance": "1", "ultra_performance": "4"}
-    choices("dlss.scale", ["0", *scale.values()])
-    provider("dlss.sr.scale", "dlss.scale", scale, {"dlss.dlaa": False})
+    dlaa = jackson or args.latest_dlss
+    if not dlaa:
+        del scale["dlaa"]
+    setting = opts["dlss.scale"]
+    require((setting["type"], setting["min"], setting["max"], setting["step"]) ==
+            ("int", 50, 100, 1), "incorrect DLSS scale range")
+    require(setting["default"] == "0", "DLSS render resolution must follow the game by default")
+    require([v["value"] for v in setting["special"]] == ["0", *scale.values(), 33],
+            "expected the original named modes and a numeric 33% Ultra Performance shortcut")
+    provider("dlss.sr.scale", "dlss.scale", {**scale, "custom": "{percent}"}, {"dlss.dlaa": False} if dlaa else None)
     require(any(rule.get("tweak") == "dlss.sr.scale" and rule.get("when") == {"dlss.dlaa": True}
-                for rule in schema.get("conflicts", [])), "missing Force DLAA conflict")
+                for rule in schema.get("conflicts", [])) == dlaa, "incorrect Force DLAA conflict")
     require(("dlss.sr.model" in providers) == ("dlss.model" in opts), "incorrect model provider availability")
     require(("dlss.fg.frames" in providers) == supports_mfg, "incorrect MFG provider availability")
     if "dlss.model" in opts:
@@ -134,7 +142,10 @@ for name in [args.mod] if args.mod else games:
     verify_options(options)
     for key, option in declared.items():
         section, field = key.split(".", 1)
+        # Quiver allows text-valued presets outside a numeric slider's range.
         read = {"bool": ini.getboolean, "float": ini.getfloat, "int": ini.getint}.get(option["type"], ini.get)
+        if "special" in option and isinstance(option["default"], str):
+            read = ini.get
         require(read(section, field) == option["default"], f"default mismatch for {key}")
     metadata = {"quiver-mod.toml", "quiver-options.toml", "MinHook-LICENSE.txt"}
     payload = {"dxgi.dll", f"{name}.ini"}

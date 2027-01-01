@@ -114,11 +114,27 @@ def test(root, package):
         if models:
             assert selected["dlss.sr.model"]["value"] == ("13" if "M" in models else "10"), selected
         assert selected["dlss.sr.scale"]["value"] == "3", selected
-        edit("dlss.dlaa=true")
-        assert plan()["dlss.sr.scale"]["kind"] == "blocked"
-        edit("dlss.dlaa=", "dlss.scale=2")
+        if "dlss.dlaa" in schema["option"]:
+            edit("dlss.dlaa=true")
+            assert plan()["dlss.sr.scale"]["kind"] == "blocked"
+            edit("dlss.dlaa=")
+        else:
+            quiver("tweaks", "set", GAME, "dlss.sr.scale=dlaa", "--profile", PROFILE, "--all-displays")
+            assert plan()["dlss.sr.scale"]["kind"] == "blocked"
+            quiver("tweaks", "set", GAME, "dlss.sr.scale=quality", "--profile", PROFILE, "--all-displays")
+        edit("dlss.scale=2")
         assert plan()["dlss.sr.scale"]["value"] == "2"
         edit("dlss.scale=")
+        if schema["option"]["dlss.scale"].get("min") == 50:
+            for percent in (34, 49):
+                quiver("tweaks", "set", GAME, "dlss.sr.scale=custom", f"dlss.sr.ratio={percent}",
+                       "--profile", PROFILE, "--all-displays")
+                blocked = plan()
+                assert blocked["dlss.sr.scale"]["kind"] == "blocked", blocked
+                if models:
+                    assert blocked["dlss.sr.model"] == selected["dlss.sr.model"]
+            quiver("tweaks", "set", GAME, "dlss.sr.scale=quality", "dlss.sr.ratio=67",
+                   "--profile", PROFILE, "--all-displays")
 
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -140,9 +156,18 @@ def test(root, package):
                 ("dlss.sr.scale=balanced", "dlss.scale", "2"),
                 ("dlss.sr.scale=performance", "dlss.scale", "1"),
                 ("dlss.sr.scale=ultra_performance", "dlss.scale", "4"),
-                ("dlss.sr.scale=dlaa", "dlss.scale", "6"),
-                ("dlss.sr.scale=app", "dlss.scale", "0"),
             ]
+            if "dlss.dlaa" in schema["option"]:
+                changes.append(("dlss.sr.scale=dlaa", "dlss.scale", "6"))
+            if schema["option"]["dlss.scale"]["type"] == "int":
+                changes.extend([
+                    ("dlss.sr.scale=custom", "dlss.scale", "67"),
+                    ("dlss.sr.ratio=33", "dlss.scale", "33"),
+                    ("dlss.sr.ratio=50", "dlss.scale", "50"),
+                    ("dlss.sr.ratio=75", "dlss.scale", "75"),
+                    ("dlss.sr.ratio=100", "dlss.scale", "100"),
+                ])
+            changes.append(("dlss.sr.scale=app", "dlss.scale", "0"))
             if "M" in models:
                 changes.append(("dlss.sr.model=latest", "dlss.model", "1"))
             if models:

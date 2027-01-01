@@ -32,9 +32,24 @@ macro(dlss_option key)
   string(CONFIGURE "${template}" option_text @ONLY)
   string(APPEND DLSS_OPTIONS "${option_text}\n")
   string(APPEND DLSS_INI "${key}=0\n")
-  string(APPEND DLSS_IDS ", \"dlss.${key}\"")
+  list(APPEND DLSS_IDS "\"dlss.${key}\"")
 endmacro()
 
+set(DLAA_ENTRY "")
+set(DLAA_WHEN "")
+set(DLAA_MAP "")
+set(DLAA_CONFLICT "")
+if(LATEST_DLSS OR MOD_ID STREQUAL "jackson")
+  dlss_option(dlaa)
+  set(DLAA_ENTRY [=[  { value = "6", label = "DLAA (native)" },
+]=])
+  set(DLAA_WHEN [=[when = { "dlss.dlaa" = false }]=])
+  set(DLAA_MAP [=[dlaa = "6", ]=])
+  set(DLAA_CONFLICT "[[conflicts]]
+tweak = \"dlss.sr.scale\"
+when = { \"dlss.dlaa\" = true }
+reason = \"Turn off Force DLAA in ${MOD_NAME} to change the render resolution.\"")
+endif()
 dlss_option(scale)
 if(LATEST_DLSS OR MOD_ID STREQUAL "jackson")
   dlss_option(model)
@@ -53,6 +68,7 @@ if(LOCAL_DLSSNR AND LATEST_DLSS)
   dlss_option(neural)
 endif()
 
+list(JOIN DLSS_IDS ", " DLSS_IDS)
 set(AUDIO_IDS "")
 set(AUDIO_OPTIONS "")
 set(AUDIO_INI "")

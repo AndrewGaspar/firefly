@@ -17,11 +17,15 @@ Quiver can route its standard Tweaks controls to the active mod. In a compatible
 
 | Quiver Tweak | Mod option | Available values |
 | --- | --- | --- |
-| `dlss.sr.scale` | `dlss.scale` | Game, DLAA, Quality, Balanced, Performance, Ultra Performance |
+| `dlss.sr.scale` and `dlss.sr.ratio` | `dlss.scale` | Game, DLAA, Quality, Balanced, Performance, Ultra Performance, Custom |
 | `dlss.sr.model` | `dlss.model` | J and K in stock Jackson, Recommended and J through M with updated runtimes |
 | `dlss.fg.frames` | `dlss.mfg` | 2× through 4× in Jackson, up to 6× with updated Streamline or in prepared Firefly |
 
-Turn off **Force DLAA** to change the render resolution. This switch preserves the native-resolution lock in older profiles. Disable frame generation before changing render resolution. Both games rebuild rendering resources during play. Custom ratios and dynamic generation remain unsupported.
+Turn off **Force DLAA** where available to change the render resolution. This switch preserves the native-resolution lock in older profiles. Firefly requires the [updated DLSS runtime](build.md) for DLAA. With Part I's original library, 100% requests DLSS Quality at native resolution. Disable frame generation before changing render resolution. Both games rebuild rendering resources during play. Dynamic frame generation remains unsupported.
+
+For a custom size, choose a fixed DLSS quality in the game, turn off dynamic resolution and enter **50–100** under **DLSS render resolution**. In Tweaks, choose **Custom** and set the percentage. It applies to width and height. At 4K, 75% requests about 2880×1620, with small adjustments for buffer alignment. Wait a moment after moving the slider for the renderer to resize.
+
+**33%** uses Ultra Performance at one third of each dimension. DLSS reports no supported size from 34% to 49%. Choosing a percentage in that gap blocks just the resolution override and leaves your other Tweaks in effect. Return to a named mode before enabling frame generation.
 
 With updated runtimes, **Recommended (latest)** follows [NVIDIA’s DLSS 4.5 recommendations](https://www.nvidia.com/en-us/geforce/news/nvidia-app-dlss-4-5-dynamic-multi-frame-generation-available-now/). It selects M for Performance, L for Ultra Performance and K for the other modes, including DLAA. Choose a letter to use that preset at every resolution, or **Game setting** to keep the game's own choice.
 

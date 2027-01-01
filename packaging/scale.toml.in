@@ -1,26 +1,26 @@
 [option."dlss.scale"]
-type = "enum"
+type = "int"
+min = 50
+max = 100
+step = 1
 label = "DLSS render resolution"
-help = "Select a fixed DLSS quality in the game first. Quiver Tweaks can supply this setting unless you override it here."
-values = [
+help = "Select a preset or enter 50 to 100 percent. Custom sizes require fixed-quality DLSS with frame generation off."
+special = [
   { value = "0", label = "Game setting" },
-  { value = "6", label = "DLAA (native)" },
-  { value = "3", label = "Quality" },
+@DLAA_ENTRY@  { value = "3", label = "Quality" },
   { value = "2", label = "Balanced" },
   { value = "1", label = "Performance" },
   { value = "4", label = "Ultra Performance" },
+  { value = 33, label = "33% (Ultra Performance)" },
 ]
 default = "0"
-when = { "dlss.dlaa" = false }
+@DLAA_WHEN@
 experimental = true
 apply = "live"
 
 [provides."dlss.sr.scale"]
 option = "dlss.scale"
-when = { "dlss.dlaa" = false }
-map = { app = "@keep", dlaa = "6", quality = "3", balanced = "2", performance = "1", ultra_performance = "4" }
+@DLAA_WHEN@
+map = { app = "@keep", @DLAA_MAP@quality = "3", balanced = "2", performance = "1", ultra_performance = "4", custom = "{percent}" }
 
-[[conflicts]]
-tweak = "dlss.sr.scale"
-when = { "dlss.dlaa" = true }
-reason = "Turn off Force DLAA in @MOD_NAME@ to change the render resolution."
+@DLAA_CONFLICT@

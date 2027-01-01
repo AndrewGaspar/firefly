@@ -162,6 +162,13 @@ void capture(ID3D12GraphicsCommandList* list, UINT viewport, const Depth* local 
             firstList.store(list);
         }
     }
+    if (labRun() && d.texture && d.viewport == viewport && d.extent.width && d.extent.height) {
+        static std::atomic<UINT64> lastDepth;
+        const UINT64 size = UINT64(d.extent.width) << 32 | d.extent.height;
+        if (lastDepth.exchange(size, std::memory_order_relaxed) != size)
+            modLog("DLSS evaluated depth=%ux%u mode=%d scale=%d", d.extent.width, d.extent.height,
+                   dlss::appliedMode(), dlss::appliedScale());
+    }
     if (!list || !d.texture || d.viewport != viewport || p.viewport != viewport ||
         !wantsStereo(settings::get())) return;
     stereo::capture(list, d.texture, D3D12_RESOURCE_STATES(d.state),

@@ -8,6 +8,8 @@ void beforePresent();
 // Call only as the engine enters its native reallocation path.
 void reconfigureMode(int mode, int preset);
 int configuredMode();
+bool supportsCustomScale(int percent);
+int appliedScale(); // 0 for the game's size and named modes
 void reconfigure(bool dlaa, int preset);
 // Part I only, after the engine has drained its rendering queues.
 bool freeLegacyResources();

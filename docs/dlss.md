@@ -4,7 +4,8 @@ Choose a fixed DLSS quality mode in the game. The overrides modify an existing D
 
 | Quiver control | Firefly | Jackson |
 | --- | --- | --- |
-| DLSS render resolution and Force DLAA | Live on supported game builds | Live on supported game builds |
+| DLSS render resolution | Live on supported game builds | Live on supported game builds |
+| Force DLAA | Requires the updated DLSS runtime | Live with DLSS active |
 | DLSS model | Live with the optional runtime | Live with DLSS active |
 | Frame generation multiplier | Live 2–6× after optional startup preparation | Live 2–4× or up to 6× with newer Streamline |
 | Frame generation cap | Live while prepared | Game and Streamline handle pacing |
@@ -45,6 +46,12 @@ If Streamline rejects a request to disable DLSS frame generation or reports unfa
 
 Choose **DLSS render resolution** to request Quality, Balanced, Performance, Ultra Performance or DLAA. **Game setting** passes through the game's mode. **Force DLAA** takes priority over this selection for compatibility with existing profiles. Turn it off to use a different resolution or let Quiver Tweaks supply the scaling mode.
 
+For a custom percentage, turn off frame generation and dynamic resolution and choose a fixed DLSS quality. The mod waits for live DLSS input and checks both dimensions against the runtime's minimum and maximum. A saved percentage may take a moment to apply after launch. Return to a named mode before enabling frame generation.
+
+* **50–99%** scales width and height, rounded to eight pixels. The mod uses the nearest supported Performance, Balanced or Quality mode. **Recommended** follows that mode, so a 50% request typically selects M and 75% selects K.
+* **33%** uses Ultra Performance's exact one-third size. The tested runtimes report no supported mode in the gap from 34% through 49%.
+* **100%** requests native DLAA where available. Part I's original DLSS 3.1.2 library returned no valid size for DLAA. Stock Firefly can instead request Quality at 100% if the runtime allows native dimensions. Choose the updated runtime for an explicit DLAA request.
+
 DLAA requests Streamline mode 6 for both optimal render size and evaluation. A change to render size requires buffer reallocation. Check the mod log for matching input and output sizes and confirm the tagged depth extent during gameplay.
 
 For live resolution changes in either game, turn off frame generation first. Jackson switched from 4K DLAA to Balanced and back with the original Streamline 2.7.2. We also tested [switching between DLAA and fixed DLSS Quality](jackson.md#live-dlaa-and-sound-checks) during gameplay with Streamline 2.14.16.
@@ -53,6 +60,8 @@ For live resolution changes in either game, turn off frame generation first. Jac
 * **Jackson** wraps the functions the game obtains through [Streamline](https://github.com/NVIDIA-RTX/Streamline/tree/v2.7.2/include). It retains the original scene options and reapplies a changed preset at DLSS evaluation. Unknown structure versions and chained extensions pass through.
 
 ## Lab evidence
+
+At 3840×2160, Firefly's DLSS evaluation received depth buffers measuring 2880×1624 at 75%, 2112×1192 at 55%, 1280×720 at 33% and 3840×2160 at 100%. Returning to the game's Quality setting restored 2560×1440. In Quiver Lab, compare `DLSS custom scale` in the mod log with `DLSS evaluated depth` after each change. The size recorded at NGX creation can differ from the size used each frame.
 
 Both games confirmed DLAA at 3840×2160 with the optional runtimes. Firefly created Super Sampling with hint K. Jackson's NGX log confirmed changes between M and K. Quiver recorded these ratios during 4K Patrol gameplay on an RTX 5090 with DLAA and stereo off.
 

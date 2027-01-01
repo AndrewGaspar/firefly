@@ -1,0 +1,7 @@
+[option."dlss.dlaa"]
+type = "bool"
+label = "Force DLAA"
+help = "Lock DLSS to native resolution. Turn this off to use the render resolution selector or Quiver Tweaks."
+default = false
+experimental = true
+apply = "live"

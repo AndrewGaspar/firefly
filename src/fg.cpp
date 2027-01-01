@@ -584,6 +584,9 @@ bool enabled() {
     if ((options.enabled && options.separation > 0) || !graphics::nativeFgDisabled()) return false;
     if (neuralMode()) return (testMode() || options.neural) && neuralSupported &&
                               options.mfg <= 1 && !dlss::gameFrameGenerationEnabled();
+    // INI changes can bypass the live option validator. Never start
+    // generation while a custom render size is pending or still applied.
+    if (options.requestedMode() >= 33 || dlss::appliedScale()) return false;
     return firefly && proxyReady && options.mfg >= 2 && UINT(options.mfg) <= maxMultiplier();
 }
 } // namespace

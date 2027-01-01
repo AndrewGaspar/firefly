@@ -98,7 +98,7 @@ bool live(string_view id) {
            (id == "dlss.mfg_hz" && !jackson && latest) ||
            (id == "dlss.model" && (jackson || latest)) ||
            (id == "dlss.mfg" && (jackson || latest)) ||
-           id == "dlss.dlaa" || id == "dlss.scale";
+           (id == "dlss.dlaa" && (latest || jackson)) || id == "dlss.scale";
 }
 
 quiver_mod* sdk;
@@ -111,7 +111,11 @@ void publish(const Settings& s, const char* source) {
     bool changed = active.render != s.render || active.filmGrain != s.filmGrain ||
                    active.lensDirt != s.lensDirt || active.chromaticAberration != s.chromaticAberration;
     unsigned revision = active.graphicsRevision + changed;
+    // Wait for a short pause in slider input before draining GPU work.
+    auto ready = active.requestedMode() == s.requestedMode() ? active.scaleReadyAt :
+                 s.requestedMode() >= 33 ? GetTickCount64() + 300 : 0;
     active = s;
+    active.scaleReadyAt = ready;
     active.graphicsRevision = revision;
     ReleaseSRWLockExclusive(&valueLock);
     audio::setGains(s.audioMaster, s.audioSfx, s.audioMusic, s.audioDialog, s.audioMovie);
@@ -170,7 +174,7 @@ bool set(Settings& s, string_view id, string_view value) {
     if (id == "dlss.dlaa") return toggle(value, s.dlaa);
     if (id == "dlss.scale") {
         if (value == "6") { s.scale = 6; return true; }
-        return number(value, 0, 4, s.scale);
+        return number(value, 0, 4, s.scale) || number(value, 33, 100, s.scale);
     }
 #ifdef LOCAL_DLSSNR
     if (id == "dlss.neural") return toggle(value, s.neural);
@@ -216,15 +220,26 @@ const char* unavailable(string_view id, const Settings& s) {
         if (auto issue = fg::presentationIssue()) return issue;
         if (!fg::prepared()) return "Waiting for virtual back buffers.";
     }
+    if (id == "dlss.scale" && !jackson && !latest && s.scale == 6)
+        return "Firefly requires the updated runtime for DLAA.";
     if (id == "dlss.scale" && s.dlaa)
         return "Turn off Force DLAA before changing the render resolution.";
+    if (id == "dlss.scale" && s.scale > 33 && s.scale < 50)
+        return "Choose Ultra Performance (33%) or enter 50 to 100 percent.";
     if ((!jackson && id == "dlss.model") || id == "dlss.dlaa" || id == "dlss.scale") {
         if (!graphics::canRefreshDlss())
             return "This game build cannot refresh DLSS during play.";
         if (!graphics::nativeFgDisabled() || s.mfg > 1 || dlss::gameFrameGenerationEnabled())
             return "Turn off frame generation before changing DLSS.";
+        if (s.requestedMode() >= 33) {
+            if (!graphics::fixedDlss()) return "Select a fixed DLSS quality in the game first.";
+            if (!dlss::supportsCustomScale(s.requestedMode()))
+                return "This DLSS session cannot use that render percentage.";
+        }
     }
     if (id == "dlss.mfg" && s.mfg > 1) {
+        if (s.requestedMode() >= 33 || dlss::appliedScale())
+            return "Choose a named DLSS mode before enabling frame generation.";
         if (s.neural) return "Turn off neural rendering first.";
         if (jackson && !dlss::gameFrameGenerationEnabled())
             return "Enable DLSS Frame Generation in the game first.";
@@ -351,7 +366,18 @@ void readIni(bool startup) {
         if (parsed.mfgHz != previous.mfgHz) next.mfgHz = parsed.mfgHz;
         if (parsed.neural != previous.neural) next.neural = parsed.neural;
     }
+    // Remember the raw value so an unsupported edit resets just the scale,
+    // once. Later edits to other keys preserve session-only overrides.
     previous = parsed;
+    if (!jackson && !latest && (next.dlaa || next.scale == 6)) {
+        modLog("Stock DLSS has no DLAA support, returning to the game setting");
+        next.dlaa = false;
+        next.scale = 0;
+    }
+    if (next.scale > 33 && next.scale < 50) {
+        modLog("Unsupported DLSS scale %d%%, returning to the game setting", next.scale);
+        next.scale = 0;
+    }
     publish(next, startup ? "settings loaded" : "settings reloaded");
 }
 }
@@ -437,7 +463,21 @@ void report(bool stereoActive) {
                                          "Ultra Performance", "Ultra Quality", "DLAA"};
         const auto index = static_cast<unsigned>(dlss::appliedMode());
         const char* mode = index < std::size(modes) ? modes[index] : "DLSS";
-        if (s.requestedMode() && static_cast<unsigned>(s.requestedMode()) != index)
+        char custom[24];
+        const bool percentage = s.requestedMode() >= 33;
+        if (percentage) {
+            std::snprintf(custom, sizeof custom, "DLSS %d%%", s.requestedMode());
+            mode = !jackson && !latest && s.requestedMode() == 100 && index == 3 ?
+                   "Quality at 100%" : custom;
+        }
+        if (percentage && dlss::appliedScale() != s.requestedMode()) {
+            if (!graphics::fixedDlss()) std::snprintf(text, sizeof text, "Select fixed DLSS quality");
+            else if (s.mfg > 1 || !graphics::nativeFgDisabled() || dlss::gameFrameGenerationEnabled())
+                std::snprintf(text, sizeof text, "Disable frame generation");
+            else if (dlss::supportsCustomScale(s.requestedMode()))
+                std::snprintf(text, sizeof text, "Waiting for %s", mode);
+            else std::snprintf(text, sizeof text, "Custom scale unavailable");
+        } else if (!percentage && s.requestedMode() && static_cast<unsigned>(s.requestedMode()) != index)
             std::snprintf(text, sizeof text, "Waiting for %s", modes[s.requestedMode()]);
         else if (s.model != preset)
             std::snprintf(text, sizeof text, "%s, waiting for preset change", mode);
@@ -454,6 +494,8 @@ void report(bool stereoActive) {
         const char* blocker = jackson ? nullptr : fg::presentationIssue();
         if (fgBlocksStereo) quiver_text(sdk, frameGeneration, pending);
         else if (wantsStereo) quiver_text(sdk, frameGeneration, "Off during stereo");
+        else if (dlss::appliedScale() || (!jackson && s.requestedMode() >= 33))
+            quiver_text(sdk, frameGeneration, "Off during custom scaling");
         else if (s.mfg == 1) quiver_text(sdk, frameGeneration, "Off");
         else if (!jackson && !s.mfg) quiver_text(sdk, frameGeneration, "Game setting");
         else if (!jackson && !fg::requested())

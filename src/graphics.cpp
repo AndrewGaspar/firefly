@@ -37,6 +37,7 @@ Copy original;
 const BYTE* global;
 const BYTE* returnSite;
 std::atomic<bool> observed;
+std::atomic<bool> fixedScale;
 std::atomic<uint32_t> nativeFg{UINT32_MAX};
 const Layout* build;
 std::atomic<bool> refreshHook;
@@ -45,12 +46,19 @@ bool (*needsRefresh)(void*);
 const BYTE* releaseReturn;
 void (*releaseResources)();
 thread_local bool refreshRequested;
+thread_local int scaleBeforeDrain;
 
 struct Effects {
     float chromatic, grain, dirt;
 };
 
 bool valid(float x) { return x >= 0 && x <= 1; }
+
+uint32_t readWord(const BYTE* src, size_t offset) {
+    uint32_t word;
+    std::memcpy(&word, src + offset, sizeof word);
+    return word;
+}
 
 BYTE* snapshot(BYTE* dst, const BYTE* src) {
     const void* caller = __builtin_return_address(0);
@@ -66,6 +74,12 @@ BYTE* snapshot(BYTE* dst, const BYTE* src) {
     std::memcpy(&mode, src + (first ? 0xec : 0xf4), sizeof mode);
     if (nativeFg.exchange(mode, std::memory_order_relaxed) != mode)
         modLog("Graphics frame generation mode=%u", mode);
+    if constexpr (first) {
+        auto method = readWord(src, 0x118), quality = readWord(src, 0x108);
+        bool fixed = method == 2 && quality <= 3;
+        if (fixedScale.exchange(fixed) != fixed || !observed.load())
+            modLog("Graphics scaling method=%u quality=%u fixed=%d", method, quality, fixed);
+    }
     observed.store(true, std::memory_order_relaxed);
     auto s = settings::get();
     Effects next{
@@ -102,6 +116,12 @@ int32_t displacement(const BYTE* ptr) {
     return value;
 }
 
+bool waitingForScale(const settings::Settings& s) {
+    const int percent = s.requestedMode();
+    return percent >= 33 && (GetTickCount64() < s.scaleReadyAt || !fixedDlss() ||
+                             !dlss::supportsCustomScale(percent));
+}
+
 // Part I asks this once per frame. A positive result sends it through
 // its own wait, queue drain, Streamline release and reallocation sequence.
 // Never initiate resource teardown on the presentation or SDK thread.
@@ -112,8 +132,9 @@ bool dirty(void* frame) {
     if (!frame || !dlss::superResolutionActive())
         return changed;
     const auto s = settings::get();
-    if (s.mfg > 1 || !nativeFgDisabled()) return changed;
     if (dlss::configuredModel() == s.model && dlss::configuredMode() == s.requestedMode()) return changed;
+    if (s.mfg > 1 || !nativeFgDisabled() || waitingForScale(s)) return changed;
+    scaleBeforeDrain = s.requestedMode();
     refreshRequested = true;
     return true;
 }
@@ -125,7 +146,10 @@ void released() {
     if (__builtin_return_address(0) != releaseReturn || !refreshRequested) return;
     refreshRequested = false;
     auto s = settings::get();
-    if (s.mfg > 1 || !nativeFgDisabled()) return;
+    // Releasing the old DLSS session clears the activity marker. Reuse
+    // the request checked before the drain if it is still current.
+    if (s.mfg > 1 || !nativeFgDisabled() || s.requestedMode() != scaleBeforeDrain ||
+        (scaleBeforeDrain >= 33 && !fixedDlss())) return;
     if (s.model != dlss::configuredModel() && !dlss::freeLegacyResources())
         modLog("Graphics DLSS preset will wait for the next NGX creation");
     dlss::reconfigureMode(s.requestedMode(), s.model);
@@ -173,12 +197,28 @@ DisplayCall applyDisplay, calculate;
 const BYTE* calculateReturn;
 std::atomic<int> requestedScale{-1};
 
+void observeDisplay(const BYTE* display) {
+    // Sample the settings the renderer receives, never a menu draft.
+    const auto method = readWord(display, 0x114), quality = readWord(display, 0x118);
+    const auto target = readWord(display, 0x50);
+    const bool fixed = method == 1 && quality <= 4 && !target;
+    static std::atomic<bool> checked;
+    const bool initial = !checked.exchange(true, std::memory_order_relaxed);
+    if (fixedScale.exchange(fixed) != fixed || initial)
+        modLog("Graphics scaling method=%u quality=%u target=%u fixed=%d", method, quality, target, fixed);
+}
+
 bool calculateSize(BYTE* context, const BYTE* config) {
-    if (__builtin_return_address(0) != calculateReturn)
+    if (__builtin_return_address(0) != calculateReturn || !config)
         return calculate(context, config);
+    // Native changes to dynamic resolution can reach the size calculation
+    // before the next render poll. Withdraw our custom size immediately.
+    observeDisplay(config);
     int value = requestedScale.exchange(-1);
-    if (value < 0) return calculate(context, config);
-    dlss::reconfigureMode(value, settings::get().model);
+    const auto s = settings::get();
+    if (value < 0 || value != s.requestedMode() || s.mfg > 1 ||
+        (value >= 33 && !fixedDlss())) return calculate(context, config);
+    dlss::reconfigureMode(value, s.model);
     calculate(context, config);
     return true;
 }
@@ -197,6 +237,7 @@ void renderPoll(BYTE* app, bool wait) {
 
 bool enforce(BYTE* app) {
     bool changed = enforceDisplay(app);
+    observeDisplay(app + 0x7a8);
     if (!canRefreshDlss() || changed || app[0xad2] || app[0xad3] ||
         !dlss::superResolutionActive() || refreshApp) return changed;
     Drain installed;
@@ -205,7 +246,8 @@ bool enforce(BYTE* app) {
     static std::once_flag seen;
     std::call_once(seen, [] { modLog("Graphics render thread polling display settings"); });
     auto s = settings::get();
-    if (s.requestedMode() == dlss::configuredMode() || s.mfg > 1 || !nativeFgDisabled() || dlss::gameFrameGenerationEnabled())
+    if (s.requestedMode() == dlss::configuredMode() || s.mfg > 1 || !nativeFgDisabled() ||
+        dlss::gameFrameGenerationEnabled() || waitingForScale(s))
         return changed;
     // The native callback waits for the preceding frame before calling
     // pollDisplay synchronously. Keep menu event handles and persistence
@@ -290,6 +332,7 @@ BYTE* resolve() {
 }
 
 bool available() { return observed.load(std::memory_order_relaxed); }
+bool fixedDlss() { return fixedScale.load(); }
 bool canRefreshDlss() { return refreshHook.load(); }
 bool nativeFgDisabled() { return nativeFg.load(std::memory_order_relaxed) == 0; }
 bool fsrFrameGeneration() {

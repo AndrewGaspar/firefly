@@ -1,4 +1,5 @@
 #include "dlss.h"
+#include "graphics.h"
 #include "log.h"
 #include "settings.h"
 
@@ -7,6 +8,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #ifdef _WIN32
@@ -21,14 +23,23 @@ using U = uint32_t;
 constexpr U dlaaMode = 6;
 constexpr U superResolution = 0;
 constexpr U generation = 1000;
+#ifdef LATEST_DLSS
+constexpr bool legacyDlaa = true;
+#else
+// The original Part I library (3.1.2) has no native DLAA mode.
+constexpr bool legacyDlaa = false;
+#endif
 
 // Only the fields used by these two Streamline versions. Keep all other
 // settings (HDR, exposure, callbacks, etc.) exactly as the game submitted.
-struct Size { U width, height; };
+struct Size { U width, height; bool operator==(const Size&) const = default; };
+struct LegacyLimits { Size min, max; uint64_t bytes; void* next; };
+struct LegacyOptimal { Size render; float sharpness; LegacyLimits* limits; };
 struct LegacyOptions {
     U mode;
     Size output;
-    std::byte rest[28];
+    std::byte rest[20];
+    void* next{};
 };
 struct Header {
     void* next;
@@ -47,7 +58,14 @@ struct Options {
 struct Optimal { Header header; Size render; float sharpness; Size min, max; };
 struct FgOptions { Header header; U mode, count; std::byte rest[72]; };
 struct FgState { Header header; uint64_t bytes; U status, minSize, presented, maxGenerated; };
-static_assert(sizeof(LegacyOptions) == 40 && sizeof(Viewport) == 40);
+static_assert(sizeof(Size) == 8 && sizeof(Header) == 32 && sizeof(Viewport) == 40);
+static_assert(sizeof(LegacyOptions) == 40 && offsetof(LegacyOptions, next) == 32);
+static_assert(sizeof(LegacyLimits) == 32 && offsetof(LegacyLimits, min) == 0 &&
+              offsetof(LegacyLimits, max) == 8 && offsetof(LegacyLimits, next) == 24);
+static_assert(sizeof(LegacyOptimal) == 24 && offsetof(LegacyOptimal, render) == 0 &&
+              offsetof(LegacyOptimal, limits) == 16);
+static_assert(sizeof(Optimal) == 64 && offsetof(Optimal, render) == 32 &&
+              offsetof(Optimal, min) == 44 && offsetof(Optimal, max) == 52);
 static_assert(offsetof(Options, presets) == 60 && sizeof(Options) == 88);
 static_assert(sizeof(FgOptions) == 112 && offsetof(FgState, maxGenerated) == 52);
 
@@ -84,10 +102,14 @@ constexpr bool selectable(int value) {
     // (5) is reserved and has no generally supported scaling ratio.
     return (value >= 0 && value <= 4) || value == int(dlaaMode);
 }
+
+constexpr bool percentage(int value) { return value == 33 || (value >= 50 && value <= 100); }
 std::atomic<U>& selection() {
     static std::atomic<U> value{[] {
         settings::init();
         const auto s = settings::get();
+        // A saved percentage waits for the first live, fixed DLSS
+        // session. During startup no per-mode size limits exist yet.
         int choice = s.requestedMode();
         return (selectable(choice) ? U(choice) << 8 : 0u) | U(s.model);
     }()};
@@ -97,6 +119,130 @@ std::atomic<U>& selection() {
 bool active(U mode, Size size) {
     return mode >= 1 && mode <= dlaaMode && size.width && size.width <= 16384 &&
            size.height && size.height <= 16384;
+}
+
+// Query each supported mode once per output size, on the game's own
+// settings thread. The game's final query restores the selected mode.
+struct Range { Size ideal, min, max; };
+struct Sizing {
+    Size output{};
+    bool legacy{};
+    std::array<Range, 7> modes{};
+};
+std::mutex sizingMutex;
+Sizing sizing;
+// Part I can submit constants before asking for the new render size.
+// Supply the validated mode at that point, but only report the scale
+// once the game has actually queried it at this output resolution.
+struct Custom {
+    uint16_t width, height;
+    uint8_t percent, mode;
+    uint16_t confirmed;
+};
+static_assert(sizeof(Custom) == 8);
+std::atomic<Custom> custom;
+
+// Forget a suspended percentage, keeping both the user's settings and
+// the model. The renderer can then request it once eligibility returns.
+// A malformed final query also invalidates the probe results. Without
+// this, conflicting answers could trigger another queue drain each frame.
+void suspendCustom(bool invalidateRanges) {
+    if (!custom.exchange(Custom{}).mode) return;
+    if (invalidateRanges) {
+        std::lock_guard lock(sizingMutex);
+        sizing = {};
+    }
+    selection().fetch_and(255u);
+}
+
+template<class F> void inspect(Size output, bool legacy, F probe) {
+    if (!graphics::canRefreshDlss()) return;
+    {
+        std::lock_guard lock(sizingMutex);
+        if (sizing.output == output && sizing.legacy == legacy) return;
+    }
+    Sizing next{output, legacy};
+    for (U m : {1u, 2u, 3u, 4u, dlaaMode}) {
+        if (legacy && !legacyDlaa && m == dlaaMode) continue;
+        const auto r = next.modes[m] = probe(m);
+        modLog("DLSS range mode=%u output=%ux%u ideal=%ux%u min=%ux%u max=%ux%u", m,
+               output.width, output.height, r.ideal.width, r.ideal.height,
+               r.min.width, r.min.height, r.max.width, r.max.height);
+    }
+    std::lock_guard lock(sizingMutex);
+    sizing = next;
+}
+
+bool allowed() {
+    return graphics::canRefreshDlss() && graphics::fixedDlss() && graphics::nativeFgDisabled() &&
+           !gameFrameGenerationEnabled() && stereoCompatible();
+}
+
+// The first game rounds its DLSS render targets to eight pixels, then
+// clamps each dimension. Pick aligned values within both runtime bounds.
+bool fits(Range r, Size output, int percent, Size& render, bool nativeQuality = false) {
+    auto dimension = [percent, nativeQuality](U full, U ideal, U low, U high) -> U {
+        if (!low || low > ideal || ideal > high || high > full) return 0;
+        // Keep the exact native recommendations for the two endpoints.
+        // For example, Ultra Performance can have min = max = 853.
+        if (percent == 33) return std::abs(int(ideal * 3) - int(full)) <= 2 ? ideal : 0;
+        if (percent == 100) return (nativeQuality ? high : ideal) == full ? full : 0;
+        const U requested = (full * percent + 50) / 100;
+        const U value = (requested + 4) & ~7u;
+        if (value < low || value > high) return 0;
+        return value;
+    };
+    render = {dimension(output.width, r.ideal.width, r.min.width, r.max.width),
+              dimension(output.height, r.ideal.height, r.min.height, r.max.height)};
+    return render.width && render.height;
+}
+
+Custom nearest(int percent, Size output = {}) {
+    if (!percentage(percent) || !allowed()) return {};
+    std::lock_guard lock(sizingMutex);
+    if (sizing.output != output && output.width) return {};
+    U chosen = 0;
+    int distance = INT32_MAX;
+    // An explicit 100% can use stock Part I's Quality mode only if
+    // its reported maximum includes the full output on both axes.
+    const bool nativeQuality = percent == 100 && sizing.legacy && !legacyDlaa;
+    for (U m : {3u, 2u, 1u, 4u, dlaaMode}) {
+        if (nativeQuality ? m != 3 : (percent == 100) != (m == dlaaMode)) continue;
+        if ((percent == 33) != (m == 4)) continue;
+        Size target{};
+        const auto& r = sizing.modes[m];
+        if (!fits(r, sizing.output, percent, target, nativeQuality)) continue;
+        const int diff = std::abs(int(r.ideal.width) - int(target.width));
+        if (diff < distance) { distance = diff; chosen = m; }
+    }
+    if (!chosen) return {};
+    return {uint16_t(sizing.output.width), uint16_t(sizing.output.height), uint8_t(percent), uint8_t(chosen), 0};
+}
+
+U runtimeMode(Size output) {
+    const int choice = configuredMode();
+    if (!percentage(choice)) return U(choice);
+    if (!allowed()) {
+        suspendCustom(false);
+        return 0;
+    }
+    const auto value = custom.load();
+    if (value.percent != choice || output != Size{value.width, value.height}) return 0;
+    return value.mode;
+}
+
+bool adjust(Custom selected, Range range, Size& render) {
+    const Size output{selected.width, selected.height};
+    Size target{};
+    const auto s = settings::get();
+    if (!fits(range, output, selected.percent, target, selected.mode == 3) ||
+        !allowed() || s.dlaa || s.mfg > 1) return false;
+    render = target;
+    selected.confirmed = 1;
+    custom = selected;
+    modLog("DLSS custom scale=%d mode=%u render=%ux%u output=%ux%u", selected.percent, selected.mode,
+           target.width, target.height, output.width, output.height);
+    return true;
 }
 
 constexpr bool selectableModel(int value) {
@@ -173,10 +319,36 @@ void hookLegacyPreset() {}
 bool legacySettings(U feature, const void* data, void* out) {
     if (feature != superResolution || !data || !out) return queryLegacy(feature, data, out);
     auto options = *static_cast<const LegacyOptions*>(data);
-    if (!active(options.mode, options.output)) return queryLegacy(feature, data, out);
-    if (int requested = configuredMode()) options.mode = U(requested);
+    if (!active(options.mode, options.output) || options.next) {
+        suspendCustom(true);
+        return queryLegacy(feature, data, out);
+    }
+    inspect(options.output, true, [&](U m) -> Range {
+        auto copy = options;
+        copy.mode = m;
+        LegacyLimits limits{};
+        LegacyOptimal result{{}, 0, &limits};
+        if (!queryLegacy(feature, &copy, &result)) return {};
+        return {result.render, limits.min, limits.max};
+    });
+    const int choice = configuredMode();
+    const auto selected = nearest(choice, options.output);
+    if (selected.mode) options.mode = selected.mode;
+    else {
+        suspendCustom(false);
+        if (choice && selectable(choice) && (legacyDlaa || choice != int(dlaaMode))) options.mode = U(choice);
+    }
     hookLegacyPreset();
     bool ok = queryLegacy(feature, &options, out);
+    if (selected.mode) {
+        auto* result = static_cast<LegacyOptimal*>(out);
+        auto* bounds = result->limits;
+        if (!ok || !bounds || bounds->next || !adjust(selected,
+                {result->render, bounds->min, bounds->max}, result->render)) {
+            suspendCustom(true);
+            return queryLegacy(feature, data, out);
+        }
+    }
     Size size{};
     if (ok) std::memcpy(&size, out, sizeof(size));
     static std::atomic<unsigned> calls;
@@ -189,11 +361,12 @@ bool legacySettings(U feature, const void* data, void* out) {
 bool legacySet(U feature, const void* data, U frame, U viewport) {
     if (feature != superResolution || !data) return submitLegacy(feature, data, frame, viewport);
     auto options = *static_cast<const LegacyOptions*>(data);
-    if (!active(options.mode, options.output)) {
+    if (!active(options.mode, options.output) || options.next) {
         mode = 0;
         return submitLegacy(feature, data, frame, viewport);
     }
-    if (int requested = configuredMode()) options.mode = U(requested);
+    if (U requested = runtimeMode(options.output); requested && (legacyDlaa || requested != dlaaMode))
+        options.mode = requested;
     hookLegacyPreset();
     static std::atomic<U> lastMode;
     if (lastMode.exchange(options.mode) != options.mode)
@@ -223,7 +396,7 @@ bool known(const Options* o) {
 
 void apply(Options& options, int preset) {
     if (!active(options.mode, options.output)) return;
-    if (int requested = configuredMode()) options.mode = U(requested);
+    if (U requested = runtimeMode(options.output)) options.mode = requested;
     if (preset) {
         const auto values = hints(preset);
         std::copy(values.begin(), values.end(), options.presets);
@@ -231,11 +404,37 @@ void apply(Options& options, int preset) {
 }
 
 int optimal(const Options* data, Optimal* out) {
-    if (!known(data) || !out) return query(data, out);
+    if (!known(data) || !out) {
+        suspendCustom(true);
+        return query(data, out);
+    }
     settings::init();
     Options options = *data;
     apply(options, model(false));
+    const bool valid = active(options.mode, options.output) && out->header.type == 0xef1d0957 &&
+                       out->header.version == 1 && !out->header.next;
+    if (valid) inspect(options.output, false, [&](U m) -> Range {
+        Options copy = options;
+        copy.mode = m;
+        Optimal result{};
+        result.header = out->header;
+        if (query(&copy, &result)) return {};
+        return {result.render, result.min, result.max};
+    });
+    const int choice = configuredMode();
+    const auto selected = valid ? nearest(choice, options.output) : Custom{};
+    if (selected.mode) options.mode = selected.mode;
+    else if (percentage(choice)) {
+        suspendCustom(!valid);
+        options.mode = data->mode;
+    }
     int result = query(&options, out);
+    if (selected.mode && (result || !adjust(selected,
+            {out->render, out->min, out->max}, out->render))) {
+        suspendCustom(true);
+        options.mode = data->mode;
+        return query(&options, out);
+    }
     static std::atomic<unsigned> calls;
     if (!result && calls.fetch_add(1) < 12)
         modLog("DLSS optimal mode=%u input=%ux%u output=%ux%u", options.mode, out->render.width,
@@ -270,7 +469,7 @@ int permitted() {
     // Jackson applies packing after the scene tags. A generated frame
     // made from those mono guides can alternate with a correctly packed
     // real frame. Resume the requested multiplier on returning to mono.
-    if (s.enabled && s.separation > 0) return 1;
+    if ((s.enabled && s.separation > 0) || custom.load().mode) return 1;
     if (s.mfg >= 2 && U(s.mfg - 1) > maxGenerated) return 0;
     return s.mfg;
 }
@@ -365,6 +564,9 @@ void forget(U feature) {
         sr.valid = false;
         mode = 0;
         requestedModel = 0;
+        suspendCustom(false);
+        std::lock_guard sizeLock(sizingMutex);
+        sizing = {};
     } else if (feature == generation) {
         std::lock_guard lock(fg.mutex);
         fg.valid = false;
@@ -420,7 +622,13 @@ void* wrap(const char* name, void* fn, bool legacy) {
 }
 
 void reconfigureMode(int choice, int preset) {
-    if (!selectable(choice) || !selectableModel(preset)) return;
+    const auto selected = nearest(choice);
+    if ((!selectable(choice) && !selected.mode) || !selectableModel(preset)) return;
+    if (selected.mode) {
+        const auto s = settings::get();
+        if (s.dlaa || s.mfg > 1) return;
+    }
+    custom = selected;
     selection() = (U(choice) << 8) | U(preset);
     modLog("DLSS engine reconfiguration mode=%d preset=%d", choice, preset);
 }
@@ -445,6 +653,11 @@ bool freeLegacyResources() {
     return ok;
 }
 int configuredMode() { return int(selection().load() >> 8); }
+bool supportsCustomScale(int percent) { return superResolutionActive() && nearest(percent).mode; }
+int appliedScale() {
+    const auto value = custom.load();
+    return value.confirmed && appliedMode() == value.mode ? value.percent : 0;
+}
 bool configuredDlaa() { return configuredMode() == int(dlaaMode); }
 int configuredModel() { return int(selection().load() & 255); }
 

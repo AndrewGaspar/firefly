@@ -19,6 +19,9 @@ unsigned limit;
 unsigned maxFrameMultiplier() { return limit; }
 bool gameFrameGenerationEnabled() { return fgEnabled; }
 bool stereoCompatible() { return true; }
+bool supportsCustomScale(int percent) { return percent != 98; }
+int scale;
+int appliedScale() { return scale; }
 bool superResolutionActive() { return false; }
 bool appliedDlaa() { return false; }
 int appliedMode() { return 0; }
@@ -66,6 +69,8 @@ bool available() { return supported; }
 bool canRefresh;
 bool canRefreshDlss() { return canRefresh; }
 bool nativeFgDisabled() { return !dlss::fgEnabled; }
+bool fixed;
+bool fixedDlss() { return fixed; }
 bool fsrFrameGeneration() { return false; }
 }
 
@@ -126,7 +131,7 @@ int main() {
     send(R"({"t":"welcome","proto":3,"caps":["options","metrics"],"values":{}})");
     auto ids = receive();
     assert(ids.find("stereo.enabled") != std::string::npos);
-    assert(ids.find("dlss.dlaa") != std::string::npos);
+    assert((ids.find("dlss.dlaa") != std::string::npos) == (jackson || latest));
     assert(ids.find("dlss.scale") != std::string::npos);
     assert((ids.find("dlss.model") != std::string::npos) == (jackson || latest));
     assert(ids.find("audio.master") != std::string::npos);
@@ -185,14 +190,47 @@ int main() {
     assert(receive().find("rejected") != std::string::npos && !settings::get().dlaa && audio::master == 1.f);
     audio::supported = graphics::canRefresh = true;
     send(R"({"t":"set","seq":11,"values":{"dlss.dlaa":{"text":"1"},"audio.master":{"text":"0.4"},"audio.music":{"text":"0.75"},"audio.sfx":{"text":"0.25"},"audio.dialog":{"text":"0.8"},"audio.movie":{"text":"0"}}})");
-    assert(receive().find("rejected") == std::string::npos && settings::get().dlaa);
+    assert((receive().find("rejected") == std::string::npos) == (jackson || latest));
+    assert(settings::get().dlaa == (jackson || latest));
     assert(audio::master == 0.4f && audio::music == 0.75f && audio::sfx == 0.25f && audio::dialog == 0.8f && audio::movie == 0.f);
-    send(R"({"t":"set","seq":23,"values":{"dlss.scale":{"text":"2"}}})");
-    assert(receive().find("Force DLAA") != std::string::npos && settings::get().requestedMode() == 6);
-    send(R"({"t":"set","seq":12,"values":{"dlss.scale":{"text":"2"},"dlss.dlaa":{"text":"0"}}})");
+    if (jackson || latest) {
+        send(R"({"t":"set","seq":23,"values":{"dlss.scale":{"text":"2"}}})");
+        assert(receive().find("Force DLAA") != std::string::npos && settings::get().requestedMode() == 6);
+        send(R"({"t":"set","seq":12,"values":{"dlss.scale":{"text":"2"},"dlss.dlaa":{"text":"0"}}})");
+    } else {
+        send(R"({"t":"set","seq":34,"values":{"dlss.scale":{"text":"6"}}})");
+        assert(receive().find("rejected") != std::string::npos && !settings::get().requestedMode());
+        send(R"({"t":"set","seq":35,"values":{"dlss.scale":{"text":"2"}}})");
+    }
     assert(receive().find("rejected") == std::string::npos && settings::get().requestedMode() == 2);
     send(R"({"t":"set","seq":24,"values":{"dlss.scale":{"text":"5"}}})");
     assert(receive().find("rejected") != std::string::npos && settings::get().requestedMode() == 2);
+    send(R"({"t":"set","seq":28,"values":{"dlss.scale":{"text":"73"}}})");
+    assert(receive().find("fixed DLSS") != std::string::npos && settings::get().requestedMode() == 2);
+    graphics::fixed = true;
+    for (int value : {32, 34, 49, 98, 101}) {
+        send("{\"t\":\"set\",\"seq\":29,\"values\":{\"dlss.scale\":{\"text\":\"" + std::to_string(value) + "\"}}}");
+        assert(receive().find("rejected") != std::string::npos && settings::get().requestedMode() == 2);
+    }
+    const auto now = GetTickCount64();
+    for (int value : {33, 50, 73, 100}) {
+        send("{\"t\":\"set\",\"seq\":30,\"values\":{\"dlss.scale\":{\"text\":\"" + std::to_string(value) + "\"}}}");
+        assert(receive().find("rejected") == std::string::npos && settings::get().requestedMode() == value);
+        assert(settings::get().scaleReadyAt >= now + 300);
+    }
+    send(R"({"t":"set","seq":31,"values":{"dlss.scale":{"text":"2"}}})");
+    assert(receive().find("rejected") == std::string::npos && settings::get().requestedMode() == 2);
+    assert(!settings::get().scaleReadyAt);
+    rewrite("[dlss]\nscale=75\n");
+    assert(settings::get().scale == 75);
+    rewrite("[dlss]\nscale=43\n[graphics]\nfilm_grain=0.75\n");
+    assert(!settings::get().scale && settings::get().filmGrain == 0.75f);
+    send(R"({"t":"set","seq":33,"values":{"dlss.scale":{"text":"75"}}})");
+    assert(receive().find("rejected") == std::string::npos);
+    rewrite("[dlss]\nscale=43\n[graphics]\nfilm_grain=0.5\n");
+    assert(settings::get().scale == 75 && settings::get().filmGrain == 0.5f);
+    rewrite("[dlss]\nscale=45\n");
+    assert(!settings::get().scale);
     if (jackson || latest) {
         send(R"({"t":"set","seq":26,"values":{"dlss.model":{"text":"1"}}})");
         assert((receive().find("rejected") == std::string::npos) == latest);
@@ -235,6 +273,10 @@ int main() {
         assert(receive().find("rejected") != std::string::npos && !settings::get().mfg);
 #endif
         dlss::limit = 3;
+        dlss::scale = 73;
+        send(R"({"t":"set","seq":32,"values":{"dlss.mfg":{"text":"3"}}})");
+        assert(receive().find("named DLSS") != std::string::npos && settings::get().mfg == 0);
+        dlss::scale = 0;
         send(R"({"t":"set","seq":3,"values":{"dlss.mfg":{"text":"4"}}})");
         assert(receive().find("rejected") != std::string::npos && settings::get().mfg == 0);
         send(R"({"t":"set","seq":4,"values":{"dlss.mfg":{"text":"3"}}})");

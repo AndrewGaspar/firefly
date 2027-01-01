@@ -1,5 +1,6 @@
 #pragma once
 #include "render_options.h"
+#include <cstdint>
 
 namespace settings {
 struct Settings {
@@ -10,7 +11,8 @@ struct Settings {
     bool swapEyes = false;
     bool protectHud = true;
     bool dlaa = false;
-    int scale = 0;
+    int scale = 0; // 0 game, 1–4 or 6 fixed modes, 33–100 percent
+    uint64_t scaleReadyAt = 0;
     int requestedMode() const { return dlaa ? 6 : scale; }
     int model = 0; // 0 game, 1 recommended per mode, 10–13 force J–M
     int mfg = 0;

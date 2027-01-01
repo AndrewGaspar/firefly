@@ -270,3 +270,31 @@ The stationary capture had 281 matched patches with horizontal offsets
 of −14.35 / −0.01 / +21.15 pixels at the 5th, 50th and 95th percentiles,
 a 95th-percentile absolute vertical offset of one pixel and no repeated
 rows at the four eye boundaries.
+
+## 0.4.0 development checks for custom render sizes
+
+For 3840×2160 output, set the game to fixed DLSS Quality with frame
+generation off. The following measurements come from the depth texture
+submitted to DLSS on the latest runtime. Each change took effect live
+and the SDK reported depth stereo. The game aligns some dimensions
+to a multiple of eight pixels.
+
+| Render resolution | DLSS mode | Measured input |
+| --- | --- | --- |
+| 75% | Quality | 2880×1624 |
+| 55% | Balanced | 2112×1192 |
+| 33% | Ultra Performance | 1280×720 |
+| 100% | DLAA | 3840×2160 |
+| Game setting | Quality | 2560×1440 |
+
+The runtime reported a 50–100% range for Performance, Balanced and
+Quality. Ultra Performance accepted only 1280×720. A request for 45%
+left the active configuration unchanged.
+
+**The stock Part I runtime reported 0×0 for DLAA.** The updated stock
+build omits the named DLAA control. It uses Quality at 100% for
+full-resolution rendering, within the reported range. A separate stock
+launch at 100% evaluated 3840×2160 in Quality mode, with 600 depth
+frames and 600 HUD copies over a 600-frame interval. The SDK registered
+25 live controls and three metrics, including **DLSS 100%, game preset**.
+Use the latest runtime for explicit DLAA and model selection.

@@ -7,6 +7,12 @@ Settings config;
 void init() {}
 Settings get() { return config; }
 }
+namespace graphics {
+bool fixed = true, nativeOff = true, refresh = true;
+bool canRefreshDlss() { return refresh; }
+bool fixedDlss() { return fixed; }
+bool nativeFgDisabled() { return nativeOff; }
+}
 void modLog(const char*, ...) {}
 
 using namespace dlss;
@@ -14,7 +20,7 @@ namespace {
 Options observed{};
 FgOptions generated{};
 unsigned calls, fgCalls, oldMode, optimalMode;
-bool reject, rejectOff;
+bool reject, rejectOff, brokenLimits;
 int send(const Viewport*, const Options* o) {
     observed = *o;
     ++calls;
@@ -29,13 +35,29 @@ int loadTest(U, bool) { return 0; }
 int endTest() { return 0; }
 int sizeQuery(const Options* o, Optimal* answer) {
     optimalMode = o->mode;
-    answer->render = o->output;
+    const U ratios[] = {0, 50, 58, 67, 33, 0, 100};
+    assert(o->mode < 7);
+    answer->render = {o->output.width * ratios[o->mode] / 100, o->output.height * ratios[o->mode] / 100};
+    answer->min = {o->output.width / 2, o->output.height / 2};
+    answer->max = o->output;
+    if (o->mode == 4)
+        answer->min = answer->max = answer->render = {o->output.width / 3, o->output.height / 3};
+    if (brokenLimits) answer->max = {};
     return 0;
 }
 bool legacySize(U, const void* o, void* answer) {
     const auto& options = *static_cast<const LegacyOptions*>(o);
-    optimalMode = options.mode;
-    *static_cast<Size*>(answer) = options.output;
+    auto* out = static_cast<LegacyOptimal*>(answer);
+    Options copy{};
+    copy.output = options.output;
+    copy.mode = options.mode;
+    Optimal test{};
+    sizeQuery(&copy, &test);
+    out->render = test.render;
+    if (out->limits) {
+        out->limits->min = test.min;
+        out->limits->max = test.max;
+    }
     return true;
 }
 int get(const Viewport*, FgState* state, const FgOptions*) {
@@ -63,11 +85,16 @@ bool oldFree(U feature, U viewport) {
 
 int main(int argc, char**) {
     settings::config.dlaa = argc > 1;
+    settings::config.scale = 75;
+    assert(configuredMode() == (settings::config.dlaa ? 6 : 0));
+    assert(!appliedScale() && !supportsCustomScale(75));
+    settings::config.scale = 0;
     const U expected = settings::config.dlaa ? 6 : 3;
     auto old = reinterpret_cast<LegacySet>(wrap("slSetFeatureConstants",
                                                reinterpret_cast<void*>(oldSubmit), true));
     LegacyOptions legacy{3, {1920,1080}, {}};
-    assert(old(0, &legacy, 5, 0) && oldMode == expected && legacy.mode == 3);
+    auto legacyExpected = [](U wanted) { return !legacyDlaa && wanted == 6 ? 3u : wanted; };
+    assert(old(0, &legacy, 5, 0) && oldMode == legacyExpected(expected) && legacy.mode == 3);
     assert(old(1, &legacy, 5, 0) && oldMode == 3);
     legacy.mode = 0;
     assert(old(0, &legacy, 5, 0) && !oldMode);
@@ -203,7 +230,7 @@ int main(int argc, char**) {
     reconfigure(settings::config.dlaa, 99);
     assert(configuredDlaa() != settings::config.dlaa && configuredModel() == 13);
     legacy.mode = 3;
-    assert(old(0, &legacy, 5, 0) && oldMode == (expected == 6 ? 3u : 6u));
+    assert(old(0, &legacy, 5, 0) && oldMode == legacyExpected(expected == 6 ? 3u : 6u));
     wrap("slFreeResources", reinterpret_cast<void*>(oldFree), true);
     assert(freeLegacyResources() && releases == 1);
     assert(freeLegacyResources() && releases == 1);
@@ -213,14 +240,16 @@ int main(int argc, char**) {
                                                 reinterpret_cast<void*>(legacySize), true));
     assert(resolve(0, "slDLSSGetOptimalSettings", &fn) == 0);
     auto sizing = reinterpret_cast<GetOptimal>(fn);
-    Size oldAnswer{};
+    LegacyLimits limits{};
+    LegacyOptimal oldAnswer{{}, 0, &limits};
     Optimal answer{};
+    answer.header = {nullptr, 0xef1d0957, {}, 1};
     for (int selection : {1, 2, 3, 4, 6, 0}) {
         reconfigureMode(selection, 0);
         U wanted = selection ? U(selection) : 3;
         assert(configuredMode() == selection);
-        assert(oldSizing(0, &legacy, &oldAnswer) && optimalMode == wanted);
-        assert(old(0, &legacy, 5, 0) && oldMode == wanted && legacy.mode == 3);
+        assert(oldSizing(0, &legacy, &oldAnswer) && optimalMode == legacyExpected(wanted));
+        assert(old(0, &legacy, 5, 0) && oldMode == legacyExpected(wanted) && legacy.mode == 3);
         assert(sizing(&o, &answer) == 0 && optimalMode == wanted);
         assert(setSR(&v, &o) == 0 && observed.mode == wanted && o.mode == 3);
         assert(appliedMode() == int(wanted));
@@ -229,6 +258,99 @@ int main(int argc, char**) {
         reconfigureMode(invalid, 11);
         assert(!configuredMode() && !configuredModel());
     }
+    settings::config.dlaa = false;
+    settings::config.mfg = 0;
+    reject = false;
+    beforeEvaluate();
+    assert(!supportsCustomScale(32) && !supportsCustomScale(101));
+    assert(!supportsCustomScale(34) && !supportsCustomScale(49));
+    assert(supportsCustomScale(50));
+    assert(supportsCustomScale(75));
+    Size endpoint{};
+    assert(fits({{853, 480}, {853, 480}, {853, 480}}, {2560, 1440}, 33, endpoint));
+    assert((endpoint == Size{853, 480}));
+    graphics::fixed = false;
+    assert(!supportsCustomScale(75));
+    graphics::fixed = true;
+    graphics::nativeOff = false;
+    assert(!supportsCustomScale(75));
+    graphics::nativeOff = true;
+    graphics::refresh = false;
+    assert(!supportsCustomScale(75));
+    graphics::refresh = true;
+    settings::config.mfg = 2;
+    reconfigureMode(75, 0);
+    assert(configuredMode() == 0);
+    settings::config.mfg = 0;
+    settings::config.dlaa = true;
+    reconfigureMode(75, 0);
+    assert(configuredMode() == 0);
+    settings::config.dlaa = false;
+    struct Check { int percent; U expected; Size render; };
+    for (auto test : {Check{33, 4, {640, 360}}, Check{50, 1, {960, 544}}, Check{58, 2, {1112, 624}},
+                      Check{75, 3, {1440, 808}}, Check{100, 6, {1920, 1080}}}) {
+        reconfigureMode(0, 0);
+        assert(oldSizing(0, &legacy, &oldAnswer));
+        reconfigureMode(test.percent, 0);
+        assert(configuredMode() == test.percent);
+        // A legacy constants submission can precede sizing on another thread.
+        assert(old(0, &legacy, 5, 0) && oldMode == legacyExpected(test.expected) && !appliedScale());
+        assert(oldSizing(0, &legacy, &oldAnswer) && optimalMode == legacyExpected(test.expected));
+        assert(oldAnswer.render == test.render);
+        assert(limits.max == (test.percent == 33 ? test.render : legacy.output));
+        assert(old(0, &legacy, 5, 0) && oldMode == legacyExpected(test.expected) && appliedScale() == test.percent);
+        if (!legacyDlaa && test.percent == 100) assert(!appliedDlaa() && oldMode == 3);
+        assert(sizing(&o, &answer) == 0 && optimalMode == test.expected && answer.render == test.render);
+        assert(setSR(&v, &o) == 0 && observed.mode == test.expected && appliedScale() == test.percent);
+    }
+    reconfigureMode(0, 0);
+    assert(oldSizing(0, &legacy, &oldAnswer));
+    reconfigureMode(50, 0);
+    assert(setG(&v, &g) == 0 && generated.mode == 0 && !supportsCustomScale(50));
+    g.mode = 0;
+    assert(setG(&v, &g) == 0 && generated.mode == 0 && supportsCustomScale(50));
+    brokenLimits = true;
+    assert(oldSizing(0, &legacy, &oldAnswer) && optimalMode == legacy.mode);
+    assert(old(0, &legacy, 5, 0) && oldMode == legacy.mode && !appliedScale());
+    assert(!configuredMode() && !supportsCustomScale(50));
+    brokenLimits = false;
+    assert(sizing(&o, &answer) == 0 && supportsCustomScale(50));
+    reconfigureMode(50, 0);
+    brokenLimits = true;
+    assert(sizing(&o, &answer) == 0 && optimalMode == o.mode);
+    assert(setSR(&v, &o) == 0 && observed.mode == o.mode && !appliedScale());
+    assert(!configuredMode() && !supportsCustomScale(50));
+    brokenLimits = false;
+    assert(sizing(&o, &answer) == 0 && supportsCustomScale(50));
+    // A native change to dynamic resolution withdraws the override.
+    // Returning to fixed must be able to request a single fresh resize.
+    reconfigureMode(50, 11);
+    assert(sizing(&o, &answer) == 0 && optimalMode == 1);
+    graphics::fixed = false;
+    assert(sizing(&o, &answer) == 0 && optimalMode == o.mode);
+    assert(!configuredMode() && configuredModel() == 11 && !supportsCustomScale(50));
+    graphics::fixed = true;
+    assert(supportsCustomScale(50));
+    reconfigureMode(50, 11);
+    assert(sizing(&o, &answer) == 0 && optimalMode == 1);
+    assert(setSR(&v, &o) == 0 && appliedScale() == 50 && configuredMode() == 50);
+    graphics::nativeOff = false;
+    assert(sizing(&o, &answer) == 0 && optimalMode == o.mode);
+    assert(setSR(&v, &o) == 0 && observed.mode == o.mode && !appliedScale());
+    assert(!configuredMode());
+    graphics::nativeOff = true;
+    assert(supportsCustomScale(50));
+    reconfigureMode(50, 0);
+    answer.header.next = &answer;
+    assert(sizing(&o, &answer) == 0 && optimalMode == o.mode && !configuredMode());
+    assert(!supportsCustomScale(50));
+    answer.header.next = nullptr;
+    assert(oldSizing(0, &legacy, &oldAnswer) && supportsCustomScale(50));
+    reconfigureMode(50, 0);
+    limits.next = &limits;
+    assert(oldSizing(0, &legacy, &oldAnswer) && optimalMode == legacy.mode && !configuredMode());
+    assert(!supportsCustomScale(50));
+    limits.next = nullptr;
     reconfigureMode(4, 0);
     legacy.mode = o.mode = 0;
     assert(oldSizing(0, &legacy, &oldAnswer) && optimalMode == 0);
