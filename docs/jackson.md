@@ -107,8 +107,11 @@ all 600 frames in each of the two intervals containing a live change.
 
 All four eye edges had zero repeated rows in these three captures.
 The title menu text aligned at zero horizontal offset against the
-stereo boat scene. The [HUD notes](stereo.md#hud-and-menu-depth)
-describe the separate pause menu limitation.
+stereo boat scene. The pause menu uses a different render path.
+With the [alternate HUD capture](stereo.md#hud-and-menu-depth) in
+the 0.3.0 development build, its Options text aligned within 0.1 px
+in a 4K Patrol test using Streamline 2.7.2. Earlier captures had
+about 34 px of horizontal offset.
 
 During Patrol, the experimental live display hook switched from DLAA to
 the game's fixed DLSS Quality setting and back without leaving the scene.

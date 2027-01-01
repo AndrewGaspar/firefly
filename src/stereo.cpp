@@ -210,7 +210,7 @@ struct Frame {
     }
 };
 
-void captureScene(hud::List*, ID3D12Resource*, hud::Barriers);
+void captureScene(hud::List*, ID3D12Resource*, hud::Barriers, D3D12_RESOURCE_STATES);
 
 struct Renderer {
     static constexpr unsigned count = 4;
@@ -451,7 +451,8 @@ Renderer& renderer() {
     return *r;
 }
 
-void captureScene(hud::List* list, ID3D12Resource* scene, hud::Barriers original) {
+void captureScene(hud::List* list, ID3D12Resource* scene, hud::Barriers original,
+                  D3D12_RESOURCE_STATES before) {
     Guard guard;
     auto& r = renderer();
     if (!r.active || !r.scene || r.failed) return;
@@ -460,7 +461,7 @@ void captureScene(hud::List* list, ID3D12Resource* scene, hud::Barriers original
     if (d.Width != s.Width || d.Height != s.Height || d.Format != s.Format) return;
     D3D12_RESOURCE_BARRIER b{};
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b.Transition = {scene, 0, hud::before, source};
+    b.Transition = {scene, 0, before, source};
     original(list, 1, &b);
     copy(list, r.scene.Get(), scene);
     r.marker.write(list, true, 4);

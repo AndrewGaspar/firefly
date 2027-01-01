@@ -12,6 +12,12 @@ too strong. A separation of zero restores the original mono image.
 than that appear in front of the display. Moving the plane farther away
 brings more of the scene forward.
 
+If narrow objects show coloured fringes, compare the same view with
+**Chromatic aberration** at zero and **Motion blur quality** off. In Part II the
+weapon next to the rider's pack against bright snow is a useful check.
+These effects can move colour outside a silhouette even when the geometry
+and its depth are sharp.
+
 ## How the two views are made
 
 The proxy observes the game's Streamline depth tags and camera constants. At
@@ -74,15 +80,12 @@ The colour copy stays on the GPU in ordinary builds. Set
 `QUIVER_STEREO_HUD=0` before launch to bypass the resource hook entirely.
 See [the lab probe](../research/ui) for how the scene target was identified.
 
-**Pause menus can still move with the background.** Part I's cinematic
-pause menu in run 21 had about −22 px of horizontal offset at 4K. Its
-skip confirmation was aligned. In Part II
-run 11 at 4K, the Story menu was aligned within 0.1 pixel between eyes.
-The pause menu followed a different render path. Its Options label had
-about −34 px of disparity with HUD protection both on and off.
-The Patrol scene retained 415 matched patches at −1.81 / −1.42 / −0.24%
-and zero repeated edge rows. Other interface layers may use different
-render paths too.
+Pause menus use a different rendering sequence. Starting in 0.3.0 the
+mod marks a scene texture when it sees the normal sequence, then recognizes
+the same object in the alternate sequence. A new texture, or switching on
+stereo for the first time while paused, can leave the menu unprotected
+until the normal sequence runs. Other interface layers may also use
+different paths.
 
 ## Validation
 
@@ -200,3 +203,23 @@ edges still had zero repeated rows. The newer frame had 250 matches at
 −0.72 / 0.00 / +1.13%. A second capture during movement had two and
 three rows flagged respectively. These counts measure one symptom of
 missing scene detail and do not establish reconstruction accuracy.
+
+## 0.3.0 pause and subtitle checks
+
+These 4K SDR measurements used the alternate scene capture in the lab.
+The figures are offsets between the centres of bright pixels in the
+Options label, in packed pixels. Run `tests/disparity.py image.png`
+with the indicated crop.
+
+| Game and view | Run | Crop | Horizontal | Vertical |
+| --- | --- | --- | ---: | ---: |
+| Part I, Hometown pause | 25 | `--hud-crop 80 560 200 124` | −0.055 | +0.001 |
+| Part II, Patrol pause | 14 | `--hud-crop 70 510 200 90` | +0.045 | +0.006 |
+
+Without alternate capture, the Part II label measured −33.81 px in
+run 11. Part I's earlier cinematic pause in run 21 had about −22 px
+of offset. The Part I views were different. The bedroom subtitle in
+run 25 matched best at 0 px, while the nearby shirt matched at +21 px.
+The outdoor Patrol scene in run 14 retained 422 matches at −1.83 /
+−1.19 / −0.32% and zero repeated edge rows. Menu blur can still produce
+halos where a translucent panel crosses moving objects.

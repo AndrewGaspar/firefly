@@ -32,6 +32,11 @@ settled. This replaces the timer with a one-shot request. Keep the scene
 visible until the `UI readback` lines appear. These lines identify the
 source resource for each file.
 
+With NumPy installed, run `research/ui/compare.py path/to/firefly.log`
+or supply `jackson.log`. Keep the raw files beside the log. The tool uses
+the recorded format and stride, ignores alpha, and reports the number
+and bounds of differing RGB pixels. It skips images in other formats.
+
 Only lab runs with a run directory can write the raw files. They may include
 the entire game window. Keep them private and outside the repository.
 Files with `ui-8-4`, `ui-8-c0`, `ui-c0-4` and `ui-4-c0` in the name
@@ -61,3 +66,28 @@ y 458–477. At the following `4 → c0` transition the same resource
 matched every RGB pixel of the backbuffer. Comparing against the next
 frame instead gave a difference greater than 1% in at least one channel
 at 38% of the pixels. Matching command order matters even in an idle menu.
+
+During Hometown pause in run 25 there were two full-screen RGB10A2
+textures with an `8 → 4` transition. Only one had previously been identified
+as the scene texture via `c0 → 4`. That marked resource held the view
+before the full-screen dimming pass and pause text. The Options label
+then measured −0.055 px horizontally and +0.001 px vertically.
+
+## Part II results
+
+Part II uses an RGBA8 swapchain in SDR. Its RGB10A2 intermediates were
+poor matches for the final image. The RGBA8 target with flags `5` and
+transition `8 → c0` produced aligned title text in run 11, but the
+pause menu used a different sequence. In the 4K Patrol pause menu,
+`tests/disparity.py screenshot.png --hud-crop 70 510 200 90` measured
+an Options label centroid difference of −33.81 px.
+
+In run 14 the probe marked the two rotating scene resources using private
+data on the D3D12 object. Each later followed an alternate `8 → 4`
+sequence. This transition can also occur on unrelated textures. A match
+requires the same marked object, which avoids relying on reused addresses.
+The manual pause readback found a bright outdoor scene before this
+transition. A later pass dimmed and blurred it, then added the menu.
+With the alternate scene capture, the same Options label measured +0.045 px
+horizontally and +0.006 px vertically. The overlay opacity is approximate
+because the background also changes during this pass.
