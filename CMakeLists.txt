@@ -22,7 +22,7 @@ foreach(stage vs ps)
   set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/stereo.hlsl")
   add_custom_command(OUTPUT ${header}
     COMMAND ${dxc} -T ${stage}_6_0 -E ${stage} -Vn stereo_${stage} -Fh ${header} ${source}
-    DEPENDS ${source} ${dxc} VERBATIM)
+    DEPENDS ${source} shaders/reproject.hlsli ${dxc} VERBATIM)
   list(APPEND shader_headers ${header})
 endforeach()
 add_custom_target(shaders DEPENDS ${shader_headers})
@@ -62,10 +62,7 @@ function(add_mod MOD_ID MOD_NAME STEAM_ID GAME_NAME)
   if(LATEST_DLSS)
     target_compile_definitions(${proxy} PRIVATE LATEST_DLSS=1)
     set(dlss "${CMAKE_CURRENT_SOURCE_DIR}/third_party/DLSS-310.9.16")
-    list(APPEND payload ${dlss}/nvngx_dlss.dll)
-    if(MOD_ID STREQUAL "jackson")
-      list(APPEND payload ${dlss}/nvngx_dlssg.dll)
-    endif()
+    list(APPEND payload ${dlss}/nvngx_dlss.dll ${dlss}/nvngx_dlssg.dll)
   endif()
 
   # Quiver Lab overlays one flat folder. Installed mods overlay only package/files.
@@ -74,7 +71,7 @@ function(add_mod MOD_ID MOD_NAME STEAM_ID GAME_NAME)
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${metadata} ${payload} ${out}/mod/
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${metadata} ${out}/package/
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${payload} ${out}/package/files/
-    DEPENDS ${proxy} VERBATIM)
+    DEPENDS ${proxy} VERBATIM COMMENT "Packaging ${MOD_NAME} for Quiver and the lab")
 endfunction()
 
 add_mod(firefly Firefly 1888930 "The Last of Us Part I")

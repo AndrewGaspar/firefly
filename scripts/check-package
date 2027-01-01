@@ -34,9 +34,7 @@ for name in [args.mod] if args.mod else games:
     metadata = {"quiver-mod.toml", "quiver-options.toml", "MinHook-LICENSE.txt"}
     payload = {"dxgi.dll", f"{name}.ini"}
     if args.latest_dlss:
-        payload.add("nvngx_dlss.dll")
-        if name == "jackson":
-            payload.add("nvngx_dlssg.dll")
+        payload.update(("nvngx_dlss.dll", "nvngx_dlssg.dll"))
     for folder, expected in ((package, metadata | {"files"}), (files, payload), (lab, metadata | payload)):
         diff = expected ^ {p.name for p in folder.iterdir()}
         require(not diff, f"unexpected or missing entries under {folder}: {sorted(diff)}")

@@ -1,0 +1,66 @@
+// Compile natively, without D3D or a game, to exercise the actual shader's
+// epipolar search against synthetic depth profiles.
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+using std::abs;
+using std::ceil;
+using std::floor;
+using std::max;
+using std::min;
+
+int renderWidth;
+float depthScale, depthBias, convergence = 3.0f, halfSeparation = 0.01f;
+std::vector<float> row;
+
+float saturate(float v) { return std::clamp(v, 0.f, 1.f); }
+float sampleDepth(int x, int) { return row[std::clamp(x, 0, renderWidth - 1)]; }
+#include "../shaders/reproject.hlsli"
+
+float raw(float inverseZ) { return (inverseZ - depthBias) / depthScale; }
+float sourcePixel(int target, int eye) {
+    return reproject((target + 0.5f) / renderWidth, 0, eye) * renderWidth - 0.5f;
+}
+
+void plane(float inverseZ, float displacement) {
+    row.assign(renderWidth, raw(inverseZ));
+    for (int eye : {-1, 1}) {
+        for (int x = 0; x < renderWidth; ++x) {
+            auto delta = sourcePixel(x, eye) - x;
+            assert(abs(delta + eye * displacement * renderWidth) < 0.003f);
+        }
+    }
+}
+
+int main() {
+    for (bool reverse : {false, true}) {
+        depthScale = reverse ? 10.f : -10.f;
+        depthBias = reverse ? 0.f : 10.f;
+        for (int width : {853, 1280, 1920, 3840}) {
+            renderWidth = width;
+            plane(0, -halfSeparation);
+            plane(1.f / convergence, 0.f);
+            plane(2.f / convergence, 0.006f);
+            plane(10, 0.015f * 0.29f / (0.015f + 0.29f));
+        }
+
+        // A foreground strip spans [400,600). Its left-eye projection
+        // moves right 6 pixels. The revealed background on its left and
+        // the occluded region on its right require different treatment.
+        renderWidth = 1000;
+        row.assign(renderWidth, raw(0));
+        std::fill(row.begin() + 400, row.begin() + 600, raw(2.f / convergence));
+        for (int x = 0; x < renderWidth; ++x) {
+            float l = sourcePixel(x, 1);
+            float r = sourcePixel(999 - x, -1);
+            assert(abs(l + r - 999) < 0.01f);
+            if (x < 406) assert(l < 400);
+            else if (x < 606) assert(abs(l - (x - 6)) < 0.01f);
+            else assert(abs(l - (x + 10)) < 0.01f);
+        }
+    }
+    std::puts("Stereo projection tests passed");
+}

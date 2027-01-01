@@ -1,0 +1,50 @@
+// Shared by the pixel shader and the native geometry regression tests.
+// Limit crossed disparity to 3% of the image width. Compress close-ups
+// smoothly so the actor's face keeps some shape even very near the camera.
+float offset(int x, int y, float farOffset) {
+    float raw = sampleDepth(x, y);
+    float parallax = max(0.0f, (raw * depthScale + depthBias) * convergence) - 1;
+    float shift = parallax * farOffset;
+    float limit = renderWidth * 0.015f;
+    return shift <= 0 ? shift : limit * shift / (limit + shift);
+}
+
+// In each eye scan along the epipolar line, nearest surface first. All
+// coordinates here are in render pixels. The extra distance projected by a
+// near texel can leave a hole on its far side. Continue looking for real
+// coverage before using a strip of the adjoining background for this hole.
+float reproject(float u, int y, int eye) {
+    float target = u * renderWidth - 0.5f;
+    float farOffset = abs(halfSeparation) * renderWidth;
+    // Include a guard texel for rounding at exact integer disparities.
+    int start = int(floor(target * eye - 0.015f * renderWidth)) - 1;
+    int end = int(ceil(target * eye + farOffset)) + 1;
+    float prev = offset(start * eye, y, farOffset);
+    float fallback = target;
+    bool inHole = false;
+
+    for (int i = start + 1; i <= end; ++i) {
+        float current = offset(i * eye, y, farOffset);
+        float right = i - target * eye + current;
+        float left = i - 1 - target * eye + prev;
+        if (left <= 0 && right >= 0) {
+            if (current - prev < 1.5f) {
+                float w = saturate(-left / max(right - left, 0.0001f));
+                return ((i - 1 + w) * eye + 0.5f) / renderWidth;
+            }
+            // A jump in inverse depth. Keep pixels covered by the edges
+            // themselves; interpolating depth across the jump smears faces.
+            if (right <= 0.5f || left >= -0.5f)
+                return (target - eye * (right <= 0.5f ? current : prev) + 0.5f) / renderWidth;
+            if (!inHole) {
+                inHole = true;
+                int edge = (i - 1) * eye;
+                int mirror = edge - eye * min(8, int(-left));
+                float candidate = offset(mirror, y, farOffset);
+                fallback = abs(candidate - prev) < 1.0f ? mirror : edge;
+            }
+        }
+        prev = current;
+    }
+    return (fallback + 0.5f) / renderWidth;
+}
