@@ -2,7 +2,7 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 
-// Shared guide collection for the lab-only NGX paths. Depth is 0 and motion is 1.
+// Shared guide collection for optional NGX paths. Depth is 0 and motion is 1.
 namespace fg {
 using Present = HRESULT (STDMETHODCALLTYPE *)(IDXGISwapChain*, UINT, UINT);
 // Firefly startup choice and readouts from its first successful proxy blit.

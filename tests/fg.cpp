@@ -1,0 +1,143 @@
+// Exercise the actual presentation gates and ring bookkeeping in Wine.
+// No game, NVIDIA runtime, DLL loading or D3D12 device is required.
+#include "../src/fg.cpp"
+#include <cassert>
+
+void modLog(const char*, ...) {}
+namespace settings {
+Settings config;
+Settings get() { return config; }
+}
+namespace graphics {
+bool disabled = true;
+bool nativeFgDisabled() { return disabled; }
+}
+namespace dlss {
+bool inGame;
+bool gameFrameGenerationEnabled() { return inGame; }
+}
+
+namespace fg {
+void check(const std::string_view scenario) {
+    const bool laboratory = scenario == "lab" || scenario == "probe";
+    for (auto name : {L"QUIVER_LAB", L"QUIVER_LAB_RUN_DIR", L"FIREFLY_FG_PROXY",
+                      L"FIREFLY_FG_VSYNC", L"FIREFLY_DLSSNR", L"JACKSON_DLSSNR"})
+        SetEnvironmentVariableW(name, nullptr);
+    if (laboratory) {
+        SetEnvironmentVariableW(L"QUIVER_LAB", L"1");
+        SetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", L"test");
+        SetEnvironmentVariableW(L"FIREFLY_FG_VSYNC", L"1");
+    }
+    if (scenario == "probe") {
+        SetEnvironmentVariableW(L"FIREFLY_DLSSNR", L"2");
+        SetEnvironmentVariableW(L"JACKSON_DLSSNR", L"2");
+    }
+    auto& s = settings::config;
+    s.prepareMfg = scenario == "proxy" || scenario == "lab";
+    s.mfg = 2;
+#ifdef LATEST_DLSS
+    constexpr bool latest = true;
+#else
+    constexpr bool latest = false;
+#endif
+    const bool expectProxy = firefly && latest && s.prepareMfg;
+    assert(requested() == expectProxy);
+    assert(!prepared() && !enabled() && !neuralActive());
+    // The real option is latched before the initial swapchain is created.
+    s.prepareMfg = !s.prepareMfg;
+    assert(requested() == expectProxy);
+
+    auto step = [](UINT interval = 0, UINT flags = 0, bool virtualized = true) {
+        // Empty capture queue, so the callback never dereferences a GPU object.
+        present(nullptr, nullptr, interval, flags, nullptr, virtualized);
+    };
+    if (expectProxy) {
+        limit = 6;
+        step(0, DXGI_PRESENT_ALLOW_TEARING);
+        assert(prepared() && enabled() && maxMultiplier() == (laboratory ? 6 : 4));
+        s.mfg = 6;
+        assert(enabled() == laboratory);
+        s.mfg = 4;
+        s.enabled = true;
+        assert(!enabled());
+        s.enabled = false;
+        graphics::disabled = false;
+        assert(!enabled());
+        graphics::disabled = true;
+        colorSpace(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+        assert(!prepared() && !enabled());
+        colorSpace(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+        step(0, 0, false);
+        assert(!prepared());
+        step(1, 0);
+        assert(prepared() == laboratory);
+        step(1, DXGI_PRESENT_ALLOW_TEARING);
+        assert(!prepared());
+        step(2, 0);
+        assert(!prepared());
+        step(0, DXGI_PRESENT_DO_NOT_WAIT);
+        assert(!prepared());
+        step();
+        auto& g = generator();
+        g.window = 0;
+        for (int i = 0; i < 30; ++i) {
+            g.extraCount += 3;
+            step();
+        }
+        assert(presentationRatio() == 4.f);
+        // Allow all three command lists to be recorded before Execute.
+        for (UINT i = 1; i <= 3; ++i) {
+            auto* slot = g.reserve();
+            assert(slot);
+            slot->id = i;
+        }
+        assert(!g.reserve());
+        for (auto& f : g.frames) f.id = 0;
+        g.handle = &g; // only checked for presence in stable()
+        g.previous = {3840, 2160, 2560, 1440, DXGI_FORMAT_R10G10B10A2_UNORM};
+        auto changed = g.previous;
+        for (int i = 0; i < 60; ++i) {
+            changed.rw = 2400 + (i % 2) * 16;
+            assert(!g.stable(changed));
+        }
+        for (int i = 0; i < 28; ++i) assert(!g.stable(changed));
+        assert(g.stable(changed) && g.stable(g.previous));
+        g.handle = nullptr;
+        resize();
+        assert(!prepared() && presentationRatio() == 0);
+    } else if (latest && scenario == "probe") {
+        assert(tracking() && !neuralAvailable());
+        s.mfg = 0;
+        neuralSupported = true;
+        step();
+        assert(neuralAvailable() && enabled());
+        s.mfg = 1;
+        assert(enabled());
+        s.mfg = 2;
+        assert(!enabled());
+        s.mfg = 0;
+        dlss::inGame = true;
+        assert(!enabled());
+        dlss::inGame = false;
+        s.enabled = true;
+        assert(!enabled());
+        s.enabled = false;
+        unsigned char constants[420]{};
+        constants[416] = constants[418] = 1;
+        camera(constants, 0, true);
+        assert(latestView.ortho && !latestView.paused && latestView.jittered);
+        step(1, 0);
+        assert(!enabled() && !neuralAvailable());
+    } else {
+        assert(!enabled() && !requested());
+#ifndef LOCAL_DLSSNR
+        assert(!tracking());
+#endif
+    }
+}
+}
+
+int main(int argc, char** argv) {
+    assert(argc == 2);
+    fg::check(argv[1]);
+}

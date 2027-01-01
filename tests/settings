@@ -1,20 +1,58 @@
 #!/usr/bin/env python3
 """After scripts/build, test both mods' settings with MinGW and an isolated Wine prefix."""
+import argparse
 import os
+import re
 from itertools import product
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 
 root = Path(__file__).resolve().parents[1]
-with tempfile.TemporaryDirectory(prefix="firefly-test-") as tmp:
-    env = dict(os.environ, WINEPREFIX=f"{tmp}/wine", WINEDEBUG="-all", WINEDLLOVERRIDES="mscoree,mshtml=")
-    env.pop("QUIVER_LAB_RUN_DIR", None)
+
+
+def test_package(package, tmp, env):
+    print(f"Testing {package}", flush=True)
+    mod = tomllib.loads((package / "quiver-mod.toml").read_text())["id"]
+    if mod not in ("firefly", "jackson"):
+        raise ValueError("Expected a Firefly or Jackson package")
+    schema = tomllib.loads((package / "quiver-options.toml").read_text())
+    live = [key for key, option in schema["option"].items() if option["apply"] == "live"]
+    files = package / "files"
+    dll = Path(tmp, "packaged.dll")
+    dll.write_bytes((files / "dxgi.dll").read_bytes())
+    ini = f"{mod}.ini"
+    Path(tmp, ini).write_bytes((files / ini).read_bytes())
+    pe = subprocess.check_output(["x86_64-w64-mingw32-objdump", "-p", dll], text=True)
+    base = int(re.search(r"^ImageBase\s+(\w+)", pe, re.M)[1], 16)
+    symbols = subprocess.check_output(["x86_64-w64-mingw32-nm", "-C", dll], text=True)
+    addresses = []
+    for function in ("init", "poll", "report"):
+        match = re.search(rf"^(\w+) T settings::{function}\(", symbols, re.M)
+        if not match:
+            raise RuntimeError(f"Missing {function} symbols in {files}/dxgi.dll. Use the unstripped build.")
+        addresses.append(hex(int(match[1], 16) - base))
+    subprocess.run(["wine", "peer.exe", mod, *addresses, *live], env=env, cwd=tmp, check=True, timeout=30)
+
+
+def test_components(tmp, env):
     subprocess.run([
         "x86_64-w64-mingw32-g++", "-std=c++20", "-static", "-Ibuild/deps/minhook/include",
         "tests/minhook.cpp", "build/libminhook.a", "-o", f"{tmp}/minhook.exe",
     ], cwd=root, check=True)
     subprocess.run(["wine", "minhook.exe"], env=env, cwd=tmp, timeout=45, check=True)
+    # Fresh process for each startup choice. The frame generation harness
+    # uses empty queues and stub capability data, with no GPU dependencies.
+    for mod, latest in [("firefly", False), ("firefly", True), ("jackson", True)]:
+        subprocess.run([
+            "x86_64-w64-mingw32-g++", "-std=c++20", "-static", "-DNOMINMAX",
+            f'-DMOD_ID="{mod}"', f'-DMOD_NAME="{mod.title()}"',
+            "-DLATEST_DLSS=1" if latest else "-ULATEST_DLSS",
+            "tests/fg.cpp", "-o", f"{tmp}/fg.exe",
+        ], cwd=root, check=True)
+        for scenario in ("default", "proxy", "lab", "probe"):
+            subprocess.run(["wine", "fg.exe", scenario], env=env, cwd=tmp, timeout=45, check=True)
     # Configure only. This generates the current variant's INIs even when the
     # optional NVIDIA DLLs have never been downloaded.
     latest_dir = Path(tmp, "build-latest")
@@ -42,4 +80,20 @@ with tempfile.TemporaryDirectory(prefix="firefly-test-") as tmp:
         build = latest_dir if latest else root / "build"
         Path(tmp, ini).write_bytes((build / mod / ini).read_bytes())
         subprocess.run(["wine", f"{mod}.exe"], env=env, cwd=tmp, timeout=45, check=True)
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--package", action="append", type=Path, help="Test only this local package directory. Repeat for multiple packages.")
+args = parser.parse_args()
+with tempfile.TemporaryDirectory(prefix="firefly-test-") as tmp:
+    env = dict(os.environ, WINEPREFIX=f"{tmp}/wine", WINEDEBUG="-all", WINEDLLOVERRIDES="mscoree,mshtml=")
+    env.pop("QUIVER_LAB_RUN_DIR", None)
+    if not args.package:
+        test_components(tmp, env)
+    subprocess.run([
+        "x86_64-w64-mingw32-g++", "-std=c++20", "-static", "-Isrc",
+        "tests/packaged.cpp", "-o", f"{tmp}/peer.exe",
+    ], cwd=root, check=True)
+    for package in args.package or [root / "build" / mod / "package" for mod in ("firefly", "jackson")]:
+        test_package(package, tmp, env)
     subprocess.run(["wineserver", "-w"], env=env, check=True, timeout=30)

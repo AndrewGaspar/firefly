@@ -229,12 +229,13 @@ struct Generator {
     ngx::Api api{};
     ngx::Params params, creation;
     void* handle{};
-    Format previous{};
+    Format previous{}, pendingFormat{};
+    UINT stableFrames{};
     UINT maximum{}, samples{};
     double totalMs{};
     UINT gaps{}, window{};
     UINT64 windowStart{};
-    bool reset = true;
+    bool reset = true, warnedUnstable{};
     Clock::time_point last{};
 
     // Workers can record more than one evaluation before a queue submission.
@@ -269,6 +270,24 @@ struct Generator {
     bool stop(const char* where) {
         if (!failed.exchange(true)) modLog(MOD_NAME " %s suspended at %s", label(), where);
         return false;
+    }
+    bool stable(const Format& format) {
+        // Recreating an NGX feature can stall the presentation thread for
+        // over a second. If a game changes its render extent under a live
+        // handle, wait for a stable size before rebuilding.
+        if (!handle || format == previous) {
+            stableFrames = 0;
+            return true;
+        }
+        if (!std::exchange(warnedUnstable, true))
+            modLog(MOD_NAME " %s waiting for stable resolution, use fixed-quality DLSS", label());
+        if (pendingFormat != format) {
+            pendingFormat = format;
+            stableFrames = 0;
+        }
+        reset = true;
+        neuralVisible = false;
+        return ++stableFrames >= 30;
     }
     bool wait(UINT64 value) {
         if (!value) return true;
@@ -446,7 +465,7 @@ struct Generator {
             return;
         }
         const Format format{UINT(d.Width), d.Height, f.rw, f.rh, d.Format};
-        if (!start()) return;
+        if (!stable(format) || !start()) return;
         if (count > maximum) {
             reset = true;
             return;
