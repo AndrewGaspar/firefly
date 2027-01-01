@@ -79,6 +79,35 @@ quiver mods steam:1888930 options set firefly dlss.dlaa= dlss.model= --profile "
 
 **Earlier packages only.** If `quiver tweaks plan` shows a forced driver preset or scale overriding your mod's requests, set `env.DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE=off` on that profile and choose the preset and Force DLAA directly under **Options**. This leaves the game's and global Tweaks unchanged.
 
+## Try the custom scale preview
+
+The [v0.4.0-preview source tag](https://github.com/AndrewGaspar/firefly/tree/v0.4.0-preview) adds custom DLSS render percentages. To keep the stable Stereo profile intact, first check which versions are installed in Quiver.
+
+```sh
+quiver mods steam:1888930 version list firefly
+quiver mods steam:2531310 version list jackson
+```
+
+Use the commands below only if your game's list includes the Quiver label `0.4.0-preview` and you already have its Stereo profile. The Git tag alone does not install a Quiver version. Each example copies that profile, pins the copy to the preview and requests 67% render resolution. Run the block for your game once.
+
+**Part I**
+
+```sh
+quiver profiles steam:1888930 create "Firefly Preview" --from "Firefly Stereo" --shared-settings --mods firefly@0.4.0-preview
+quiver tweaks set steam:1888930 dlss.sr.scale=custom dlss.sr.ratio=67 --profile "Firefly Preview" --all-displays
+quiver mods steam:1888930 plan "Firefly Preview"
+```
+
+**Part II**
+
+```sh
+quiver profiles steam:2531310 create "Jackson Preview" --from "Jackson Stereo" --shared-settings --mods jackson@0.4.0-preview
+quiver tweaks set steam:2531310 dlss.sr.scale=custom dlss.sr.ratio=67 --profile "Jackson Preview" --all-displays
+quiver mods steam:2531310 plan "Jackson Preview"
+```
+
+Check that the plan shows `0.4.0-preview`. The Steam selection stays unchanged until you [select the preview profile](#select-the-profile). Use fixed-quality DLSS with dynamic resolution and frame generation off. Choose 33% or 50–100% in Tweaks. Return to the original Stereo profile for the stable version. Both profiles share in-game settings and saves.
+
 ## Select the profile
 
 On the game's **Mods** page, choose the profile and **Use in Steam**. In the controller interface, select the profile under **What Play uses**. The equivalent CLI command for Part I is

@@ -160,6 +160,30 @@ completed successfully. NGX confirmed the new mode each time.
 | 6 | DLAA | 3840×2160 |
 | 0 | Restore game setting (Quality) | 2560×1440 |
 
+### Custom percentages after 0.3.0
+
+In a separate development build, the lab recorded depth dimensions
+at DLSS evaluation in 4K Patrol gameplay. Those dimensions can differ
+from the sizes in the NGX feature creation log. This run used the
+Recommended model setting, Streamline 2.14.16, stereo on, VSync off,
+frame generation off and fixed DLSS Quality in the game.
+
+| Percentage requested | Depth at evaluation | DLSS mode |
+| --- | --- | --- |
+| 75% | 2880×1624 | Quality |
+| 55% | 2112×1192 | Balanced |
+| 33% | 1280×720 | Ultra Performance |
+| 100% | 3840×2160 | DLAA |
+| Game setting | 2560×1440 | Quality |
+
+At 75%, enabling the game's dynamic resolution setting with a 60 fps
+target suspended the override. The engine used Balanced and varied
+the evaluated size, including 3328×1872 and 3392×1912. Returning to
+fixed Quality automatically restored 2880×1624 without editing the
+percentage again. The restored stereo capture had 410 matches,
+−1.396% median horizontal disparity and zero vertical offset at the
+95th percentile.
+
 ## DLSS frame generation
 
 For mono gameplay, enable **Options → Display → Frame Generation →
