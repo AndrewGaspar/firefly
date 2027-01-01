@@ -49,6 +49,17 @@ class Generation(unittest.TestCase):
             mfg_output.link_trace(config[:1] + events, marks, meta, 4)
         with self.assertRaises(ValueError):
             mfg_output.link_trace(config + events, [(9, 0)] + marks[1:], meta, 4)
+        quality = ["settings loaded: enabled=1 method=cameras dlaa=0 mfg=4 scale=3 model=11",
+                   "DLSS evaluated depth=2560x1440 mode=3 scale=0"]
+        mfg_output.link_trace(quality + events, marks, meta, 4, quality=True)
+        with self.assertRaises(ValueError):
+            mfg_output.link_trace(quality + events, marks, meta, 4)
+        with self.assertRaises(ValueError):
+            mfg_output.link_trace(quality + events, marks, meta, 4, quality=True, neural=True)
+        for wrong in (config, [quality[0].replace("model=11", "model=13"), quality[1]],
+                      [quality[0], quality[1].replace("scale=0", "scale=67")]):
+            with self.assertRaises(ValueError):
+                mfg_output.link_trace(wrong + events, marks, meta, 4, quality=True)
 
     def test_ring(self):
         data = bytearray(4096 + 128 * 16)
@@ -119,6 +130,11 @@ class Generation(unittest.TestCase):
                         [line.replace("handle=21", "handle=20") for line in lines]):
                 with self.assertRaises(ValueError):
                     mfg_trace.check(mfg_trace.parse(bad, neural=True), 5, 9, mult, neural=True)
+        lines = ["settings loaded: enabled=1 method=cameras dlaa=0 mfg=4 scale=3 model=11",
+                 "DLSS evaluated depth=2560x1440 mode=3 scale=0", *camera_trace(), *enhanced(4)]
+        joined = mfg_output.verify_trace(lines, mfg_trace.parse(lines), 5, 6, 4, [3840, 2160],
+                                         quality=True, neural=True)
+        self.assertEqual(joined["present"]["neural_evaluations"], 4)
         for old, new in [("NR real pair=5 result=0 qpc=240", "NR real pair=5 result=0 qpc=241"),
                          ("handle=20", "handle=10")]:
             bad = [line.replace(old, new) for line in enhanced(4)]

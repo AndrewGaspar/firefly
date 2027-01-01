@@ -147,7 +147,7 @@ def single(folder, pattern):
     return files[0]
 
 
-def link_trace(lines, marks, metadata, mult):
+def link_trace(lines, marks, metadata, mult, quality=False, neural=False):
     """Match low-byte camera IDs to full IDs using the Wine QPC and Sight clocks."""
     events = mfg_trace.parse(lines)
     candidates = []
@@ -170,26 +170,39 @@ def link_trace(lines, marks, metadata, mult):
         if (last % 256 != mark[0] or len(qpcs) != 1 or len(freq) != 1 or
                 abs(qpcs[0] / freq[0] - meta["time_mono_ns"] / 1e9) >= 0.5):
             raise ValueError(f"present {meta['present']}: no matching DXGI time sample")
-    return verify_trace(lines, events, first, last, mult, (metadata[0]["width"], metadata[0]["height"]))
+    return verify_trace(lines, events, first, last, mult, (metadata[0]["width"], metadata[0]["height"]),
+                        quality, neural)
 
 
-def verify_trace(lines, events, first, last, mult, extent):
-    stats = mfg_trace.check(events, first, last, mult)
+def verify_trace(lines, events, first, last, mult, extent, quality=False, neural=False):
+    # Keep timestamp matching limited to presentation events. The extra neural
+    # records precede generation but carry no presentation clock of their own.
+    if neural:
+        events = mfg_trace.parse(lines, neural=True)
+    stats = mfg_trace.check(events, first, last, mult, neural=neural)
     cameras = pair_trace.check(lines, first=first, last=last, minimum=last - first + 1, gpu=True)
     if not cameras["ok"]:
         raise ValueError(f"camera history or GPU mismatch: {cameras['errors']}")
-    target = f"DLSS evaluated depth={extent[0]}x{extent[1]} mode=6 "
-    requested = native = False
+    if quality and tuple(extent) != (3840, 2160):
+        raise ValueError("the Quality K check requires 3840x2160 output")
+    target = ("DLSS evaluated depth=2560x1440 mode=3 scale=0" if quality
+              else f"DLSS evaluated depth={extent[0]}x{extent[1]} mode=6 ")
+    requested = matched = False
     for line in lines:
         if "DLSS evaluated depth=" in line:
-            native = target in line
+            matched = target in line
         if " enabled=" in line and " method=" in line and " dlaa=" in line:
             fields = dict(re.findall(r"(\w+)=([^\s]+)", line))
-            requested = (fields["dlaa"] == "1" or fields["scale"] == "6") and int(fields["mfg"]) == mult
+            if quality:
+                mode = fields["dlaa"] == "0" and fields["scale"] == "3" and fields["model"] == "11"
+            else:
+                mode = fields["dlaa"] == "1" or fields["scale"] == "6"
+            requested = mode and int(fields["mfg"]) == mult
         if "MFG real pair=" in line:
             pair = int(line.split("MFG real pair=")[1].split()[0])
-            if first <= pair <= last and not (native and requested):
-                raise ValueError(f"pair {pair}: missing native DLAA or generation configuration")
+            if first <= pair <= last and not (matched and requested):
+                label = "4K Quality K" if quality else "native DLAA"
+                raise ValueError(f"pair {pair}: missing {label} or generation configuration")
     return {"first": first, "last": last, "camera_checks": cameras["counts"], "present": stats}
 
 
@@ -224,7 +237,10 @@ def main():
     p.add_argument("folder", type=Path)
     p.add_argument("--multiplier", type=int, choices=range(1, 7))
     p.add_argument("--swap", action="store_true")
-    p.add_argument("--dlaa-log", type=Path, help="correlate to the same Wine run's DLAA + MFG trace")
+    logs = p.add_mutually_exclusive_group()
+    logs.add_argument("--dlaa-log", type=Path, help="correlate to the same Wine run's DLAA + MFG trace")
+    logs.add_argument("--quality-log", type=Path, help="require 4K Quality K + MFG instead of native DLAA")
+    p.add_argument("--neural", action="store_true", help="also require both eyes' neural evaluations")
     p.add_argument("--untagged", action="store_true", help="inspect stereo motion without classifying frames")
     p.add_argument("--radius", type=int, default=48, help="horizontal search in packed-eye pixels")
     args = p.parse_args()
@@ -232,8 +248,11 @@ def main():
         p.error("generation and eye identity checks need final presenter markers")
     if not args.untagged and args.multiplier is None:
         p.error("choose --multiplier for tagged frames or --untagged for a release build")
-    if args.dlaa_log and (args.untagged or args.multiplier == 1):
-        p.error("--dlaa-log requires generated frames")
+    log = args.dlaa_log or args.quality_log
+    if log and (args.untagged or args.multiplier == 1):
+        p.error("log verification requires tagged generated frames")
+    if args.neural and not log:
+        p.error("--neural requires --dlaa-log or --quality-log")
     pairs, metadata, ring, summary = read_burst(args.folder)
     marks = ([(i, 0) for i in range(len(pairs))] if args.untagged
              else [decode(pair, args.swap) for pair in pairs])
@@ -241,9 +260,9 @@ def main():
     if args.untagged and args.multiplier is None and result["repeated_eyes"]:
         result["errors"].append("repeated eye during untagged pan")
     result["identity"] = "unknown" if args.untagged else "tagged"
-    if args.dlaa_log and not result["errors"]:
-        result["trace"] = link_trace(args.dlaa_log.read_text(errors="replace").splitlines(),
-                                     marks, metadata, args.multiplier)
+    if log and not result["errors"]:
+        result["trace"] = link_trace(log.read_text(errors="replace").splitlines(),
+                                     marks, metadata, args.multiplier, bool(args.quality_log), args.neural)
     first = metadata[0]["time_mono_ns"]
     times = [t for _, t, _, _ in ring if first - 2_000_000_000 <= t < first]
     if len(times) > 2:

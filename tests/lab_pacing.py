@@ -25,7 +25,7 @@ def record(instance, folder, seconds):
     (folder / "window.json").write_text(json.dumps(details))
 
 
-def report(folder, log=None, mult=None):
+def report(folder, log=None, mult=None, quality=False, neural=False):
     from mfg_output import read_ring, verify_trace
     from mfg_trace import pacing, parse
 
@@ -58,7 +58,8 @@ def report(folder, log=None, mult=None):
         # One partially observed group at either end is possible.
         if not active or abs(len(active) * mult - len(rows)) > 2 * mult:
             raise ValueError("DXGI and Vulkan counts disagree in this window")
-        result["trace"] = verify_trace(lines, events, min(active), max(active), mult, info["extent"])
+        result["trace"] = verify_trace(lines, events, min(active), max(active), mult, info["extent"],
+                                       quality, neural)
     return result
 
 
@@ -67,14 +68,18 @@ if __name__ == "__main__":
     parser.add_argument("folder", type=Path)
     parser.add_argument("--record", metavar="INSTANCE", help="on the Lab host, record instead of analyzing")
     parser.add_argument("--seconds", type=int, default=30)
-    parser.add_argument("--dlaa-log", type=Path)
+    logs = parser.add_mutually_exclusive_group()
+    logs.add_argument("--dlaa-log", type=Path)
+    logs.add_argument("--quality-log", type=Path, help="4K Quality K trace")
+    parser.add_argument("--neural", action="store_true", help="also check neural rendering per eye")
     parser.add_argument("--multiplier", type=int, choices=range(2, 7))
     args = parser.parse_args()
-    if bool(args.dlaa_log) != bool(args.multiplier) or (args.record and args.dlaa_log):
-        parser.error("use --dlaa-log with --multiplier only for analysis")
+    log = args.dlaa_log or args.quality_log
+    if bool(log) != bool(args.multiplier) or (args.record and log) or (args.neural and not log):
+        parser.error("use --dlaa-log or --quality-log with --multiplier and optionally --neural only for analysis")
     if args.record:
         if not 1 <= args.seconds <= 3600:
             parser.error("seconds must be between 1 and 3600")
         record(args.record, args.folder, args.seconds)
     else:
-        print(json.dumps(report(args.folder, args.dlaa_log, args.multiplier), indent=2))
+        print(json.dumps(report(args.folder, log, args.multiplier, bool(args.quality_log), args.neural), indent=2))

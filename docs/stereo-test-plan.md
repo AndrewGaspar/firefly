@@ -134,6 +134,12 @@ The trace checker independently requires distinct, stable NGX generation histori
 
 `--dlaa-log` joins the markers to full pair IDs by comparing Wine performance-counter timestamps to the Sight layer's monotonic raw clock. It rejects ambiguous wraps, differences of half a second or more, and missing camera, history or GPU checks. It requires native-resolution mode 6 and the requested multiplier throughout the sampled pairs. Use this only on the same host and run as the burst. For image-only diagnostics omit the log.
 
+For a 4K profile requesting DLSS Quality with preset K, replace `--dlaa-log` with `--quality-log` in either the image or pacing test. This requires the recorded preset K request, mode 3, no custom scale and 2560×1440 DLSS inputs. Add `--neural` for the private build to verify two successful neural evaluations with separate histories in every generated group. Use a steady interval with **Show original** off.
+
+```sh
+python3 tests/lab_pacing.py TIMING --quality-log game.log --multiplier 4 --neural
+```
+
 To check a release build during a pan, use `python3 tests/mfg_output.py OUT --untagged`. This checks stereo geometry and flags any repeated eye without assuming a multiplier. A passing release burst cannot identify which frames were generated. Pair it with the tagged test above and a separate timing run.
 
 ### Private neural builds
