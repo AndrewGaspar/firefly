@@ -230,6 +230,15 @@ In Patrol, 271 consecutive pairs passed the game clock, previous camera,
 per-eye DLSS history and GPU submission checks. A 10-frame movement
 capture showed five distinct pairs and five pixel-identical repeats.
 
+With **Prepare DLSS frame generation** and **2×**, we also checked the
+final 3840×2160 Vulkan output in Part I run 54 and Part II run 31.
+Each 16-image burst alternated eight generated pairs with eight real
+pairs. Neither eye repeated. Both eyes showed intermediate motion across
+all seven complete intervals in each burst, with vertical p95 of one pixel
+in every image. The [capture instructions](../research/pairs/README.md)
+explain how the camera and interpolation tags identify each view.
+This measures output content. Use a separate timing run to check pacing.
+
 For the Part I motion control, run 48 rendered both cameras at the same
 position. All 702 GPU markers in a 351-pair interval matched. The
 within-pair colour difference divided by the change between pairs
