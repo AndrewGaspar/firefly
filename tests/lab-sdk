@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Compare a Quiver lab SDK snapshot with a built mod's declared controls."""
+
+import argparse
+import json
+from pathlib import Path
+import tomllib
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package", type=Path, help="Directory containing both Quiver TOML files")
+    parser.add_argument("snapshot", type=Path, help="sdk.json collected while the game was running")
+    parser.add_argument("--layout", choices=("mono", "hsbs"))
+    parser.add_argument("--depth", action="store_true", help="Require recent depth in half-SBS mode")
+    parser.add_argument("--right-first", action=argparse.BooleanOptionalAction, default=None)
+    args = parser.parse_args()
+    if args.depth and args.layout == "mono":
+        parser.error("--depth requires half-SBS")
+    layout = "hsbs" if args.depth else args.layout
+
+    manifest = tomllib.loads((args.package / "quiver-mod.toml").read_text())
+    schema = tomllib.loads((args.package / "quiver-options.toml").read_text())
+    connections = json.loads(args.snapshot.read_text())
+    surface = schema["surface"]
+    if manifest["id"] != surface:
+        parser.error("Mod ID and option surface disagree")
+    matching = [c for c in connections if c["surface"] == surface]
+    if len(matching) != 1:
+        parser.error(f"Expected one {surface} connection, found {len(matching)}. Collect logs during play.")
+    conn = matching[0]
+
+    errors = []
+    for name, expected in (("version", manifest["version"]), ("refused", 0),
+                           ("stereo", layout), ("stereo_right_first", args.right_first)):
+        if expected is not None and conn.get(name) != expected:
+            errors.append(f"{name} expected {expected!r}, got {conn.get(name)!r}")
+
+    live = {key for key, spec in schema["option"].items() if spec["apply"] == "live"}
+    advertised = set(conn["options"])
+    for key in sorted(live - advertised):
+        errors.append(f"Missing live control {key}")
+    for key in sorted(advertised - live):
+        errors.append(f"Unexpected live control {key}")
+
+    metrics = {m["id"]: m for m in conn["metrics"]}
+    for suffix, spec in schema["metric"].items():
+        key = f"{surface}.{suffix}"
+        metric = metrics.get(key, {})
+        if metric.get("kind") != spec["kind"]:
+            errors.append(f"Missing or incompatible metric {key}")
+        elif metric.get("value") is None:
+            errors.append(f"Metric {key} has no value yet")
+    output = metrics.get(f"{surface}.output", {}).get("value")
+    if args.depth and output != "Half SBS, depth":
+        errors.append(f"Expected recent half-SBS depth, got {output!r}")
+    if errors:
+        raise SystemExit("\n".join(errors))
+    print(f"{surface} {conn['version']} via {conn['sdk']}, {len(live)} live controls, "
+          f"{len(schema['metric'])} metrics, {output}")
+
+
+if __name__ == "__main__":
+    main()
