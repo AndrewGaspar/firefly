@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(firefly VERSION 0.1.0 LANGUAGES C CXX)
+project(firefly VERSION 0.2.0 LANGUAGES C CXX)
 
 option(LATEST_DLSS "Include the optional NVIDIA runtimes from scripts/fetch-dlss" OFF)
 set(deps "${CMAKE_CURRENT_SOURCE_DIR}/build/deps")
@@ -9,12 +9,25 @@ if(NOT EXISTS "${dxc}" OR NOT EXISTS "${minhook}/include/MinHook.h")
   message(FATAL_ERROR "Run scripts/fetch-deps before configuring.")
 endif()
 
+# MinHook 1.3.4 decodes one extra instruction even though it only needs
+# to jump back once the copied prologue covers JMP_REL. HDE64 rejects
+# VEX at that boundary on these games. Allow the VEX prefix only in
+# the original, untouched tail. Keep every copied instruction validated.
+file(SHA256 "${minhook}/src/trampoline.c" trampoline_hash)
+if(NOT trampoline_hash STREQUAL "f13a169f803ff5a8e45c58ce668b4377a9878c0fc4452369b8a1325065186b2b")
+  message(FATAL_ERROR "Unexpected MinHook trampoline.c. Recheck the VEX boundary fix.")
+endif()
+file(READ "${minhook}/src/trampoline.c" trampoline)
+string(REPLACE "if (hs.flags & F_ERROR)"
+  "if ((hs.flags & F_ERROR) && (oldPos < sizeof(JMP_REL) || *(LPBYTE)pOldInst != 0xc5))"
+  trampoline "${trampoline}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/trampoline.c" CONTENT "${trampoline}" @ONLY)
 add_library(minhook STATIC
   ${minhook}/src/buffer.c
   ${minhook}/src/hook.c
-  ${minhook}/src/trampoline.c
+  "${CMAKE_CURRENT_BINARY_DIR}/trampoline.c"
   ${minhook}/src/hde/hde64.c)
-target_include_directories(minhook PUBLIC ${minhook}/include)
+target_include_directories(minhook PUBLIC ${minhook}/include PRIVATE ${minhook}/src)
 
 # Generate once, even if both DLLs are being built in parallel.
 foreach(stage vs ps)

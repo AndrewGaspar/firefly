@@ -17,7 +17,7 @@ Use `scripts/build firefly` or `scripts/build jackson` to build one mod. Pass th
 
 ## Local tests
 
-Run `scripts/test` to build and check both stock packages and exercise the projection math and DLSS controls with a native C++20 compiler. Use `scripts/test --wine` to also exercise the Windows SDK and configuration reloads for both runtime variants in a temporary Wine prefix. These checks require no game, GPU, or NVIDIA runtime download.
+Run `scripts/test` to build and check both stock packages and exercise the projection math and DLSS controls with a native C++20 compiler. Use `scripts/test --wine` to also check MinHook trampolines, the Windows SDK and configuration reloads for both runtime variants in a temporary Wine prefix. These checks require no game, GPU, or NVIDIA runtime download.
 
 ## Optional NVIDIA runtime overrides
 
@@ -53,4 +53,5 @@ Build outputs are regenerated. Keep customized lab configurations in a separate 
 ## Dependency provenance
 
 - `scripts/build` runs `scripts/fetch-deps` to download MinHook 1.3.4 and the Linux DirectX Shader Compiler 1.10.2611. The script checks SHA-256 before extraction into `build/deps/`, shared by both builds. DXC compiles the shaders into the DLL. MinHook is statically linked and its license is included in each package.
+- CMake checks the original [MinHook 1.3.4 trampoline source](https://github.com/TsudaKageyu/minhook/blob/v1.3.4/src/trampoline.c) and generates a local copy with one condition changed. Both camera shake routines use a VEX instruction immediately after their six-byte prologue. MinHook's decoder rejects its `0xc5` prefix even when MinHook only needs to jump back there. The generated copy allows that prefix once enough whole instructions have been copied. It still rejects unsupported instructions within the copied bytes. The original source and its license notice stay intact.
 - `third_party/quiver_mod.h` is the 0BSD SDK header from Quiver commit `3823aed6c2153be53b82c907da61940bb1090421`. Its license appears in the header.
