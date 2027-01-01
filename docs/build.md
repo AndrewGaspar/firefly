@@ -7,7 +7,9 @@ scripts/build
 scripts/check-package
 ```
 
-Use `scripts/build firefly` or `scripts/build jackson` to build one mod. Pass the same name to `scripts/check-package`. The checker verifies mod and game identifiers, the native DXGI override, DLL architecture, exports and runtime dependencies. It checks that both package formats agree and that the Quiver pages, schema and INI defaults match.
+Use `scripts/build firefly` or `scripts/build jackson` to build one mod. Pass the same name to `scripts/check-package`. The checker verifies mod and game identifiers, the native DXGI override, DLL architecture, exports and runtime dependencies. It checks that both package formats agree and that the Quiver pages, schema and INI defaults match. It also verifies the DLSS Tweaks mappings and which changes require a restart for each variant.
+
+Rebuilding refreshes `mod/` and `package/`. The build moves unexpected files to a nearby `stale-*` directory and reports its location. Keep your own overrides in a separate copy.
 
 | Output | Purpose |
 | --- | --- |
@@ -18,6 +20,8 @@ Use `scripts/build firefly` or `scripts/build jackson` to build one mod. Pass th
 ## Local tests
 
 Run `scripts/test` to build and check both stock packages and exercise the projection math and DLSS controls with a native C++20 compiler. Use `scripts/test --wine` to also check MinHook trampolines, the Windows SDK and configuration reloads for both runtime variants in a temporary Wine prefix. These checks require no game, GPU, or NVIDIA runtime download.
+
+After building Firefly with updated DLSS and Jackson with updated Streamline below, use `tests/providers` to check live Tweaks routing. This optional test uses local `quiver` and `quiverd` executables, a temporary game fixture and a simulated mod connection.
 
 ## Optional NVIDIA runtime overrides
 

@@ -605,10 +605,12 @@ bool neuralAllowed() {
 #if defined(LOCAL_DLSSNR) && defined(LATEST_DLSS)
     // The private runtime is never part of a standard build. Only offer
     // live activation outside the lab for validated game/plugin pairings.
+    if (firefly) return true;
 #ifdef STREAMLINE_214
-    if (!firefly) return true;
-#endif
+    return true;
+#else
     return isolated();
+#endif
 #else
     return false;
 #endif

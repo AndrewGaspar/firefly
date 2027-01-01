@@ -3,7 +3,7 @@
 #include "gpu_timer.h"
 #include <string>
 
-// Optional, lab-only NGX neural rendering experiment. Parameter names follow
+// Optional NGX neural rendering with a local library. Parameter names follow
 // NVIDIA RTX Remix and the Pharos feature-18 experiment. Supply only images
 // and game camera data. No application IDs or NGX initialization here.
 namespace neural {
