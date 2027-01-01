@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(firefly VERSION 0.2.0 LANGUAGES C CXX)
+project(firefly VERSION 0.3.0 LANGUAGES C CXX)
 
 option(LATEST_DLSS "Include the optional NVIDIA runtimes from scripts/fetch-dlss" OFF)
 option(STREAMLINE_214 "Package Jackson with the optional Streamline 2.14 runtime" OFF)
@@ -99,6 +99,9 @@ function(add_mod MOD_ID MOD_NAME STEAM_ID GAME_NAME)
 
   # Quiver Lab overlays one flat folder. Installed mods overlay only package/files.
   add_custom_target(${MOD_ID} ALL
+    COMMAND ${CMAKE_COMMAND} "-DOUT=${out}" "-DNEURAL=${LOCAL_DLSSNR}"
+      "-DMETADATA=$<JOIN:${metadata},|>" "-DPAYLOAD=$<JOIN:${payload},|>"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/prepare-package.cmake"
     COMMAND ${CMAKE_COMMAND} -E make_directory ${out}/mod ${out}/package/files
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${metadata} ${payload} ${out}/mod/
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${metadata} ${out}/package/
