@@ -2,6 +2,7 @@
 // No game, NVIDIA runtime, DLL loading or D3D12 device is required.
 #include "../src/fg.cpp"
 #include <cassert>
+#include <map>
 
 void modLog(const char*, ...) {}
 namespace settings {
@@ -21,6 +22,7 @@ bool gameFrameGenerationEnabled() { return inGame; }
 bool stereoCompatible() { return !inGame; }
 }
 namespace stereo {
+bool neuralScene(const eyes::Frame&, ID3D12Resource**) { return false; }
 bool blendNeural(ID3D12GraphicsCommandList*, ID3D12Resource*, ID3D12Resource*, ID3D12Resource*,
                  unsigned, float, int, const eyes::Frame&) { return false; }
 bool pairColors(const eyes::Frame&, ID3D12Resource**, ID3D12Resource**) { return false; }
@@ -29,6 +31,64 @@ bool packGenerated(ID3D12GraphicsCommandList*, ID3D12Resource*, ID3D12Resource*,
 }
 
 namespace fg {
+// Exercise the same NGX setters used on a real frame. Guide coordinates
+// are in input pixels, including at custom resolutions and with DLAA off.
+struct NeuralParameters {
+    void** vtable;
+    std::map<std::string, float> values;
+    std::map<std::string, ID3D12Resource*> resources;
+
+    static void image(void* object, const char* key, ID3D12Resource* value) {
+        static_cast<NeuralParameters*>(object)->resources[key] = value;
+    }
+    template<class T>
+    static void put(void* object, const char* key, T value) {
+        static_cast<NeuralParameters*>(object)->values[key] = float(value);
+    }
+    NeuralParameters() {
+        static void* table[]{nullptr, reinterpret_cast<void*>(image), nullptr,
+            reinterpret_cast<void*>(put<int>), reinterpret_cast<void*>(put<UINT>),
+            nullptr, reinterpret_cast<void*>(put<float>)};
+        vtable = table;
+    }
+};
+
+void checkNeuralInputs() {
+    NeuralParameters state;
+    ngx::Params params{&state};
+    settings::Settings s;
+    const float scale[]{1.f, -1.f}, jitter[]{.25f, -.5f};
+    const auto output = reinterpret_cast<ID3D12Resource*>(1);
+    const auto input = reinterpret_cast<ID3D12Resource*>(2);
+    const auto depth = reinterpret_cast<ID3D12Resource*>(3);
+    const auto motion = reinterpret_cast<ID3D12Resource*>(4);
+    neural::configure(params, 3840, 2160, 2);
+    assert(state.values.at("DLSSNR.Hint.Render.Preset") == 2);
+    for (int i = 0; i < 3; ++i) {
+        s.neuralLook = i;
+        const auto look = neural::look(s);
+        neural::parameters(params, 3840, 2160, 2880, 1624, input, output, depth, motion,
+                           scale, jitter, true, i == 0, look);
+        auto& p = state.values;
+        assert(p.at("DLSSNR.ColorSubrectWidth") == 3840);
+        assert(p.at("DLSSNR.OutputSubrectHeight") == 2160);
+        assert(p.at("DLSSNR.DepthSubrectHeight") == 1624);
+        assert(p.at("DLSSNR.MVecSubrectWidth") == 2880);
+        assert(p.at("DLSSNR.MVecScaleX") == 2880 && p.at("DLSSNR.MVecScaleY") == -1624);
+        assert(p.at("Jitter.Offset.X") == .25f && p.at("Jitter.Offset.Y") == -.5f);
+        assert(p.at("DLSSNR.DepthInverted") == 1 && p.at("DLSSNR.Reset") == (i == 0));
+        assert(p.at("DLSSNR.Style") == 1 && p.at("DLSSNR.UseAutoMask") == 1);
+        assert(p.at("DLSSNR.LocalToneStrength") == look.tone);
+        assert(p.at("DLSSNR.LocalStructureStrength") == look.structure);
+        assert(p.at("DLSSNR.SkinStructureStrength") == look.skin);
+        assert(state.resources.at("DLSSNR.Color") == input);
+        assert(state.resources.at("DLSSNR.Output") == output);
+        assert(state.resources.at("DLSSNR.Depth") == depth);
+        assert(state.resources.at("DLSSNR.MVec") == motion);
+        assert(!state.resources.at("DLSSNR.ControlMask"));
+    }
+}
+
 // Only the completion value is meaningful. The ring must never treat a
 // device removal sentinel as proof that all submissions have retired.
 struct FakeFence final : ID3D12Fence {
@@ -130,6 +190,14 @@ void check(const std::string_view scenario) {
         assert(classify(r, r, true) == GuideUse::right);
         assert(classify(l, r, false) == GuideUse::discard);
         assert(classify({}, r, true) == GuideUse::discard);
+        const eyes::Frame mono{124};
+        assert(classifyMono({123}, mono) == MonoUse::discard);
+        assert(classifyMono({124}, mono) == MonoUse::exact);
+        assert(classifyMono({125}, mono) == MonoUse::retain);
+        assert(classifyMono({}, mono) == MonoUse::fallback);
+        assert(classifyMono({124}, {}) == MonoUse::fallback);
+        assert(classifyMono(r, mono) == MonoUse::discard);
+        assert(classifyMono(r, {123}) == MonoUse::retain);
         assert(&guideSet(l) != &guideSet(r));
         guideSet(l).depth.width = 1920;
         guideSet(r).depth.width = 3840;
@@ -213,6 +281,7 @@ void check(const std::string_view scenario) {
         resize();
         assert(!prepared() && presentationRatio() == 0);
     } else if (latest && neuralAllowed() && (scenario == "probe" || scenario == "owner")) {
+        checkNeuralInputs();
         assert(tracking() && !neuralAvailable());
         s.mfg = 0;
         neuralSupported = true;

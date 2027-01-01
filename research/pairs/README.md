@@ -107,3 +107,29 @@ interpolation index. A generated sequence should count up from 1, then
 finish at 0 with the same pair number. Check the uncoded image region
 for motion between frames too. A changing tag alone cannot prove that
 the images contain new interpolated content.
+
+## Verify neural blending against the same render
+
+Use a private neural build compiled with `-DQUIVER_PAIR_BURST`.
+Enable `env.QUIVER_NEURAL_AB=1` in the lab and turn on neural rendering.
+While the scene is visible, touch `neural.capture` in the run directory.
+Continue rendering for a few seconds so the captured NGX slot can retire.
+Each new timestamp requests one mono or left-eye sample. At 4K allow
+roughly 127 MiB per request and exclude those frames from timing runs.
+
+The run directory contains `native-`, `neural-` and `blended-` raw images
+with matching serials. A `scene-` file appears only if the game supplied
+a fresh pre-HUD image. Keep all captures out of the repository. To check
+the blend against a CPU reference, run
+
+```sh
+research/pairs/neural_ab.py game.log private/native-*.raw
+```
+
+The check compares every pixel at the original bit depth. It reports
+native pixels protected from neural changes, any altered alpha, and
+differences beyond one code value from the reference. Check both a menu
+with visible text and a character close-up. Verify that the scene mask
+preserves glyph edges while leaving the foreground character available
+for processing. A successful mask check alone cannot identify visual
+artifacts in motion.

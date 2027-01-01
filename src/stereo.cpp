@@ -7,6 +7,7 @@
 #include "stereo_ps.h"
 #include "stereo_vs.h"
 #ifdef LOCAL_DLSSNR
+#include "fg.h"
 #include "neural_cs.h"
 #endif
 #include <algorithm>
@@ -100,7 +101,7 @@ void copy(ID3D12GraphicsCommandList* list, ID3D12Resource* dst, ID3D12Resource* 
 }
 
 bool texture(ID3D12Device* device, Texture& out, UINT width, UINT height, DXGI_FORMAT format,
-             D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE) {
+             D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATES initial = dest) {
     if (out) {
         auto old = out->GetDesc();
         if (old.Width == width && old.Height == height && old.Format == format && old.Flags == flags) return true;
@@ -116,7 +117,7 @@ bool texture(ID3D12Device* device, Texture& out, UINT width, UINT height, DXGI_F
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     heap.CreationNodeMask = heap.VisibleNodeMask = 1;
     Texture replacement;
-    if (!ok(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, dest, nullptr,
+    if (!ok(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, initial, nullptr,
             IID_PPV_ARGS(&replacement)), "create scratch texture")) return false;
     out.Swap(replacement);
     return true;
@@ -244,10 +245,10 @@ struct Frame {
             IID_PPV_ARGS(&allocator)), "create allocator")) return false;
         D3D12_DESCRIPTOR_HEAP_DESC h{};
         h.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-        h.NumDescriptors = 2;
+        h.NumDescriptors = 3;
         if (!rtv && !ok(device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&rtv)), "RTV heap")) return false;
         h.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        h.NumDescriptors = 6;
+        h.NumDescriptors = 9;
         h.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         if (!views && !ok(device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&views)), "SRV heap")) return false;
         if (!readback && !buffer(device, readback, D3D12_HEAP_TYPE_READBACK, dest)) return false;
@@ -505,7 +506,8 @@ struct Renderer {
         constants.useScene = neural && !camera ? 4 : paired ? 2 : UINT(useScene && sceneBound);
 #ifdef LOCAL_DLSSNR
         f.capturedClean = neural && useScene && sceneBound &&
-            texture(device.Get(), f.clean, w, h, d.Format) &&
+            texture(device.Get(), f.clean, w, h, d.Format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) &&
             (f.cleanFlag || buffer(device.Get(), f.cleanFlag, D3D12_HEAP_TYPE_DEFAULT,
                                    D3D12_RESOURCE_STATE_COMMON));
 #endif
@@ -545,16 +547,6 @@ struct Renderer {
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         auto markerRead = read | source;
         transition(list, marker.flag.Get(), D3D12_RESOURCE_STATE_COMMON, markerRead);
-#ifdef LOCAL_DLSSNR
-        if (f.capturedClean) {
-            // Capture the GPU freshness bit and the matching pre-HUD image
-            // before the game can overwrite either for the other eye.
-            list->CopyBufferRegion(f.cleanFlag.Get(), 0, marker.flag.Get(), 4, 4);
-            transition(list, scene.Get(), dest, source);
-            copy(list, f.clean.Get(), scene.Get());
-            transition(list, scene.Get(), source, dest);
-        }
-#endif
         if (consume) {
             // Vulkan conditional rendering doesn't apply to transfer
             // operations. Select the queue-ordered game copy in a draw.
@@ -587,6 +579,39 @@ struct Renderer {
             copy(list, f.colour.Get(), back.Get());
             transition(list, back.Get(), source, hold ? display : target);
         }
+#ifdef LOCAL_DLSSNR
+        if (f.capturedClean) {
+            // Capture both the selected scene and its GPU validity bit
+            // before the next eye overwrites the shared input.
+            list->CopyBufferRegion(f.cleanFlag.Get(), 0, marker.flag.Get(), 4, 4);
+            const auto step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            auto dst = f.views->GetCPUDescriptorHandleForHeapStart();
+            auto gpu = f.views->GetGPUDescriptorHandleForHeapStart();
+            dst.ptr += 6 * step;
+            gpu.ptr += 6 * step;
+            view(device.Get(), f.colour.Get(), d.Format, dst);
+            dst.ptr += step;
+            view(device.Get(), nullptr, DXGI_FORMAT_R32_FLOAT, dst);
+            dst.ptr += step;
+            view(device.Get(), scene.Get(), d.Format, dst);
+            auto cleanTarget = rtv;
+            cleanTarget.ptr += 2 * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            device->CreateRenderTargetView(f.clean.Get(), nullptr, cleanTarget);
+            constexpr auto input = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            transition(list, f.clean.Get(), input, target);
+            transition(list, f.colour.Get(), dest, read);
+            transition(list, scene.Get(), dest, read);
+            auto select = constants;
+            select.useScene = 5;
+            list->OMSetRenderTargets(1, &cleanTarget, FALSE, nullptr);
+            list->SetGraphicsRootDescriptorTable(0, gpu);
+            list->SetGraphicsRoot32BitConstants(1, 10, &select, 0);
+            list->DrawInstanced(3, 1, 0, 0);
+            transition(list, f.clean.Get(), target, input);
+            transition(list, f.colour.Get(), read, dest);
+            transition(list, scene.Get(), read, dest);
+        }
+#endif
         auto colours = [&](D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
             if (hold) return;
             if (paired) {
@@ -789,7 +814,7 @@ void capture(ID3D12GraphicsCommandList* list, ID3D12Resource* depth,
     float nearInv = nearZ > 0 && std::isfinite(nearZ) ? 1.f / nearZ : 10.f;
     float farInv = farZ > nearZ ? 1.f / farZ : 0;
     r.projection = {0, 0, width, height, inverted ? nearInv - farInv : farInv - nearInv,
-                    inverted ? farInv : nearInv, 0, 0, 0};
+                    inverted ? farInv : nearInv, 0, 0, 0, 0};
     r.srv = fmt.srv;
 #ifdef QUIVER_DEPTH_PROBE
     if (depth_probe::armed.load()) depth_probe::event("dlss", list, depth);
@@ -815,7 +840,7 @@ Presentation present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, float sep
     auto& r = renderer();
     Frame& f = r.frame();
 #ifdef LOCAL_DLSSNR
-    r.neural = settings::get().neural && (camera || !(separation > 0)) && sdr.load();
+    r.neural = (camera || !(separation > 0)) && fg::neuralRequested();
 #endif
     if (!camera || !(separation > 0)) {
         r.pairing.clear();
@@ -882,6 +907,20 @@ bool pairColors(const eyes::Frame& right, ID3D12Resource** left, ID3D12Resource*
 }
 
 #ifdef LOCAL_DLSSNR
+bool neuralScene(const eyes::Frame& eye, ID3D12Resource** scene) {
+    if (!scene) return false;
+    Guard guard;
+    auto& r = renderer();
+    const UINT back = eye.stereo && !eye.eye ? 2 : 1;
+    if (r.failed || !r.neural || r.serial < back) return false;
+    auto& f = r.frames[(r.serial - back) % r.count];
+    if (!f.capturedClean || !f.clean || f.traceSerial + back != r.serial ||
+        f.expected.stereo != eye.stereo || (eye.stereo && (f.expected.number != eye.number ||
+        f.expected.eye != eye.eye || f.expected.pair != eye.pair))) return false;
+    f.clean.CopyTo(scene);
+    return true;
+}
+
 bool blendNeural(ID3D12GraphicsCommandList* list, ID3D12Resource* native,
                  ID3D12Resource* enhanced, ID3D12Resource* output, unsigned slot,
                  float amount, int look, const eyes::Frame& eye) {
@@ -907,6 +946,9 @@ bool blendNeural(ID3D12GraphicsCommandList* list, ID3D12Resource* native,
         ComPtr<ID3D12PipelineState> pso;
         ComPtr<ID3D12DescriptorHeap> heap;
         Texture scene[slots], flag[slots];
+#ifdef QUIVER_PAIR_BURST
+        burst::Comparison comparisons[slots];
+#endif
     };
     static auto& b = *new BlendPipeline;
     if (!b.root) {
@@ -962,7 +1004,6 @@ bool blendNeural(ID3D12GraphicsCommandList* list, ID3D12Resource* native,
     dev->CreateUnorderedAccessView(output, nullptr, nullptr, cpu);
     constexpr auto input = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     if (protect) {
-        transition(list, f.clean.Get(), dest, input);
         transition(list, f.cleanFlag.Get(), display, input);
     }
     list->SetPipelineState(b.pso.Get());
@@ -976,13 +1017,40 @@ bool blendNeural(ID3D12GraphicsCommandList* list, ID3D12Resource* native,
     auto* flag = protect ? f.cleanFlag.Get() : r.marker.words.Get();
     list->SetComputeRootShaderResourceView(2, flag->GetGPUVirtualAddress());
     list->Dispatch((UINT(d.Width) + 15) / 16, (d.Height + 7) / 8, 1);
+#ifdef QUIVER_PAIR_BURST
+    // The generator retires this slot's fence before reuse. All images
+    // refer to the same native render, independent of the display order.
+    auto& comparison = b.comparisons[slot];
+    comparison.save();
+    if ((!eye.stereo || !eye.eye) && burst::compareRequested()) {
+        modLog("NR comparison serial=%llu pair=%llu eye=%u amount=%.3f look=%d",
+               f.traceSerial, eye.pair, eye.eye, amount, look);
+        auto record = [&](unsigned i, const wchar_t* label, ID3D12Resource* image,
+                          D3D12_RESOURCE_STATES state) {
+            auto& shot = comparison.images[i];
+            transition(list, image, state, source);
+            shot.record(dev, list, image, f.traceSerial);
+            if (shot.buffer) shot.name.replace(0, 4, label);
+            transition(list, image, source, state);
+        };
+        record(0, L"native", native, input);
+        record(1, L"neural", enhanced, input);
+        record(2, L"blended", output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        if (protect && buffer(dev, comparison.valid, D3D12_HEAP_TYPE_READBACK, dest, 4)) {
+            record(3, L"scene", f.clean.Get(), input);
+            transition(list, flag, input, source);
+            list->CopyBufferRegion(comparison.valid.Get(), 0, flag, 0, 4);
+            transition(list, flag, source, input);
+        }
+    }
+#endif
     if (protect) {
-        transition(list, f.clean.Get(), input, dest);
         transition(list, f.cleanFlag.Get(), input, display);
     }
     return true;
 }
 #else
+bool neuralScene(const eyes::Frame&, ID3D12Resource**) { return false; }
 bool blendNeural(ID3D12GraphicsCommandList*, ID3D12Resource*, ID3D12Resource*, ID3D12Resource*,
                  unsigned, float, int, const eyes::Frame&) { return false; }
 #endif
@@ -991,7 +1059,7 @@ bool packGenerated(ID3D12GraphicsCommandList* list, ID3D12Resource* left,
                    ID3D12Resource* right, ID3D12Resource* physical, bool swap,
                    unsigned slot, unsigned interpolation) {
     if (!list || !left || !right || !physical || left == right || left == physical ||
-        right == physical || slot >= Renderer::generatedSlots ||
+        right == physical || slot >= Renderer::generatedSlots || interpolation > 5 ||
         list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) return false;
     Guard guard;
     auto& r = renderer();

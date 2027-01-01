@@ -39,6 +39,20 @@ def verify_runtime(script, *paths):
     require(result.returncode == 0, f"checksum verification failed in {script}")
 
 
+def verify_shaders(dll):
+    """Reject a proxy built with stale shaders or without the requested neural compositor."""
+    image = dll.read_bytes()
+    shaders = ["stereo_vs", "stereo_ps"]
+    if args.neural:
+        shaders.append("neural_cs")
+    for symbol in shaders:
+        header = (build / f"{symbol}.h").read_text()
+        array = re.search(rf"\b{symbol}\[\]\s*=\s*\{{([^}}]+)\}}", header)
+        require(array, f"missing DXC output for {symbol}")
+        code = bytes.fromhex("".join(re.findall(r"0x([0-9a-fA-F]{2})", array[1])))
+        require(code.startswith(b"DXBC") and code in image, f"missing or stale embedded shader {symbol}")
+
+
 def verify_neural(schema):
     """Private builds expose the full tuning page. Ordinary builds omit it entirely."""
     options = schema["option"]
@@ -215,6 +229,7 @@ for name in [args.mod] if args.mod else games:
     for item in ("dxgi.dll", f"{name}.ini", "quiver-mod.toml", "quiver-options.toml"):
         require(filecmp.cmp(lab / item, build / name / item, shallow=False), f"stale copy of {item}")
 
+    verify_shaders(files / "dxgi.dll")
     pe = subprocess.check_output(["x86_64-w64-mingw32-objdump", "-p", files / "dxgi.dll"], text=True)
     require("pei-x86-64" in pe, "expected 64-bit PE")
     imports = re.findall(r"DLL Name: (\S+)", pe.lower(), re.I)

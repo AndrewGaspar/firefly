@@ -137,8 +137,9 @@ struct Frame {
     // Hold both source views until this submission's own fence retires,
     // even if the stereo compositor has already recycled its descriptors.
     Texture colors[2];
-    Texture enhanced, blended;
+    Texture scene, enhanced, blended;
     neural::Timer inference;
+    UINT64 measuredEpoch{};
     metrics::Patches neuralPatches;
     MotionSamples motionSamples;
     neural::Timer timer;
@@ -192,6 +193,7 @@ struct Generator {
     Format nrFormat{}, fgFormat{};
     neural::Look previousLook{};
     bool usedNeural{}, usedGeneration{};
+    UINT64 epoch{};
     Pacer pacer;
     UINT64 serial{}, realCount{}, extraCount{};
     ngx::Api api{};
@@ -227,6 +229,7 @@ struct Generator {
         }
         oldest->colors[0].Reset();
         oldest->colors[1].Reset();
+        oldest->scene.Reset();
         return oldest;
     }
 
@@ -255,6 +258,7 @@ struct Generator {
             f.trimOutputs(0);
             f.colors[0].Reset();
             f.colors[1].Reset();
+            f.scene.Reset();
         }
     }
 
@@ -423,7 +427,9 @@ struct Generator {
         const bool timed = f.inference.init(device.Get(), q);
         if (timed) {
             const double ms = f.inference.milliseconds();
-            if (ms >= 0) {
+            // Timings retire several frames later. A mono result must not
+            // be counted as a pair after a live switch, or vice versa.
+            if (f.measuredEpoch == epoch && ms >= 0) {
                 totalMs += ms;
                 if (++samples <= 3 || samples % 120 == 0)
                     modLog(MOD_NAME " DLSS-NR samples=%u gpuMs=%.3f meanMs=%.3f visible=%d views=%d", samples, ms,
@@ -437,7 +443,11 @@ struct Generator {
             auto* output = view.enhanced.Get();
             auto* composite = view.blended.Get();
             if (left) transition(list, input, dest, read);
-            neural::parameters(nrParams, previous.width, previous.height, view.rw, view.rh, input, output,
+            // A pre-HUD input also keeps glyphs and menus from affecting
+            // the network's estimate of nearby shading. The compositor
+            // selects this frame's native colour if the tap did not fire.
+            auto* scene = stereo::neuralScene(view.eye, &view.scene) ? view.scene.Get() : input;
+            neural::parameters(nrParams, previous.width, previous.height, view.rw, view.rh, scene, output,
                                view.depth.Get(), view.motion.Get(), view.camera.scale, view.camera.jitter,
                                view.camera.inverted == 1, reset, look);
             UINT result = api.evaluate(list, nrHandles[eye], nrParams.object, nullptr);
@@ -448,11 +458,28 @@ struct Generator {
             if (trace || reset || result != 1 || realCount % 300 == 1)
                 modLog(MOD_NAME " DLSS-NR evaluation result=%#x pair=%llu eye=%u handle=%p reset=%d",
                        result, view.eye.pair, eye, nrHandles[eye], int(reset));
-            if (result != 1) return stop("neural evaluation");
+            if (result != 1) {
+                list->Close();
+                return stop("neural evaluation");
+            }
             transition(list, output, write, read);
-            if (!stereo::blendNeural(list, input, output, composite, unsigned(&view - frames),
-                                     look.blend, look.index, view.eye)) return stop("neural composition");
+            const bool blended = stereo::blendNeural(list, input, output, composite, unsigned(&view - frames),
+                                                      look.blend, look.index, view.eye);
             transition(list, output, read, write);
+            if (!blended) {
+                // The compositor can be one submission behind a live
+                // mode switch. Finish this NGX evaluation offscreen and
+                // leave the original pair intact. Neither history may
+                // interpolate across the missing eye on the next frame.
+                if (left) transition(list, input, read, dest);
+                if (eye) transition(list, left->blended.Get(), read, write);
+                if (!f.submit(q)) return stop("neural discard");
+                if (++gaps % 120 == 1)
+                    modLog(MOD_NAME " DLSS-NR waiting for composition pair=%llu eye=%u", view.eye.pair, eye);
+                neuralVisible = false;
+                reset = true;
+                return false;
+            }
             transition(list, composite, write, read);
             if (metrics::requested() && (realCount % 120 == 20 || reset) &&
                 previous.width >= 2 * metrics::Patches::width && previous.height >= 2 * metrics::Patches::height &&
@@ -467,12 +494,16 @@ struct Generator {
             }
             if (left) transition(list, input, read, dest);
         }
-        if (timed) f.inference.stop(list);
+        if (timed) {
+            f.inference.stop(list);
+            f.measuredEpoch = epoch;
+        }
         return true;
     }
 
     void render(Frame& f, IDXGISwapChain* chain, ID3D12CommandQueue* q,
-                UINT interval, UINT flags, Present original, UINT count, bool virtualBuffers, Frame* left, bool runNR, const neural::Look& look) {
+                UINT interval, UINT flags, Present original, UINT count, bool virtualBuffers,
+                Frame* left, bool runNR, const neural::Look& look) {
         ComPtr<IDXGISwapChain3> swap;
         Texture back;
         if (FAILED(chain->QueryInterface(IID_PPV_ARGS(&swap))) ||
@@ -535,8 +566,10 @@ struct Generator {
             if (!create(f, q, format, true)) return;
         }
         if (count && !create(f, q, format, false)) return;
-        if (usedNeural != runNR || usedGeneration != bool(count) || (runNR && previousLook != look)) {
+        if (usedNeural != runNR || usedGeneration != bool(count) ||
+            (runNR && (previousLook != look || format != previous))) {
             reset = true;
+            ++epoch;
             samples = 0;
             totalMs = 0;
             if (runNR) modLog(MOD_NAME " DLSS-NR preset=%d look=%d style=%u tone=%.3f structure=%.3f skin=%.3f blend=%.3f",
@@ -564,10 +597,7 @@ struct Generator {
         transition(list, back.Get(), source, display);
         transition(list, f.real.Get(), dest, read);
 
-        if (runNR && !infer(f, left, q, look)) {
-            list->Close();
-            return;
-        }
+        if (runNR && !infer(f, left, q, look)) return;
         const bool showNR = runNR && neuralMode() == 2;
         const auto restoreNeural = [&] {
             if (runNR) {
@@ -751,6 +781,16 @@ GuideUse classify(const eyes::Frame& guide, const eyes::Frame& current, bool ena
     }
     return GuideUse::discard;
 }
+// A game without render identifiers must still work in mono. When both
+// identifiers exist, an older capture can never guide the current image.
+enum class MonoUse { retain, discard, exact, fallback };
+MonoUse classifyMono(const eyes::Frame& guide, const eyes::Frame& current) {
+    if (!current.number || !guide.number)
+        return guide.stereo ? MonoUse::discard : MonoUse::fallback;
+    if (guide.number > current.number) return MonoUse::retain;
+    if (guide.stereo || guide.number < current.number) return MonoUse::discard;
+    return MonoUse::exact;
+}
 ViewHistory views;
 // Avoid COM teardown in DllMain during process exit under Wine.
 Generator& generator() {
@@ -819,6 +859,9 @@ void colorSpace(DXGI_COLOR_SPACE_TYPE value) {
           value == DXGI_COLOR_SPACE_RGB_STUDIO_G22_NONE_P709;
 }
 bool sdrOutput() { return sdr; }
+bool neuralRequested() {
+    return neuralMode() && (testMode() || settings::get().neural) && !failed && sdr;
+}
 bool neuralAvailable() { return neuralSupported && !failed && sdr && compatiblePresent; }
 bool neuralActive() { return neuralAvailable() && neuralVisible; }
 bool prepared() { return proxyReady && !failed && sdr && compatiblePresent; }
@@ -887,7 +930,17 @@ void capture(List* list, UINT viewport, const eyes::Frame& frame) {
     // Recording must proceed while the previous frame's synthetic presents
     // are still in flight. Only the slot handoff takes the capture lock.
     std::unique_lock lock(captureMutex, std::try_to_lock);
-    if (!lock) { ++lockDrops; return; }
+    if (!lock) {
+        // The right view can enter while Present briefly holds the ring
+        // to retire the left. Give that handoff time to finish, without
+        // waiting indefinitely on another renderer or a display reset.
+        const auto deadline = Clock::now() + std::chrono::microseconds(150);
+        do {
+            SwitchToThread();
+            if (lock.try_lock()) break;
+        } while (Clock::now() < deadline);
+        if (!lock) { ++lockDrops; return; }
+    }
     auto& g = generator();
     if (failed || !list || !depth.resource || !mv.resource ||
         depth.view != viewport || mv.view != viewport ||
@@ -1017,6 +1070,24 @@ void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
                 case GuideUse::right: rendering = &f; break;
                 }
                 retired[n++] = &f;
+            }
+        } else if (frame.number && !wantPair) {
+            Frame* fallback{};
+            for (auto& f : g.frames) {
+                if (!f.owner) continue;
+                switch (classifyMono(f.eye, frame)) {
+                case MonoUse::retain: continue;
+                case MonoUse::discard: break;
+                case MonoUse::exact: rendering = &f; break;
+                case MonoUse::fallback:
+                    if (!fallback || f.order < fallback->order) fallback = &f;
+                    continue;
+                }
+                retired[n++] = &f;
+            }
+            if (fallback) {
+                retired[n++] = fallback;
+                if (!rendering) rendering = fallback;
             }
         } else {
             rendering = g.submittedFrame();

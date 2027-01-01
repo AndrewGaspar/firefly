@@ -43,6 +43,9 @@ bool packGenerated(ID3D12GraphicsCommandList* list, ID3D12Resource* left,
                    ID3D12Resource* right, ID3D12Resource* physical, bool swap, unsigned slot,
                    unsigned interpolation);
 
+// If available, the caller keeps this AddRef'd model input through its
+// queue fence. It is already in NON_PIXEL_SHADER_RESOURCE.
+bool neuralScene(const eyes::Frame& frame, ID3D12Resource** scene);
 // Full native and neural inputs in NON_PIXEL_SHADER_RESOURCE, a distinct
 // output in UNORDERED_ACCESS. All states restored, slot [0,5] caller-fenced.
 bool blendNeural(ID3D12GraphicsCommandList* list, ID3D12Resource* native,

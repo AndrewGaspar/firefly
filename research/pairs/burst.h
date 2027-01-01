@@ -33,11 +33,11 @@ inline void stamp(ID3D12GraphicsCommandList* list, D3D12_CPU_DESCRIPTOR_HANDLE t
         list->ClearRenderTargetView(target, colours[i], count[i], rect[i]);
 }
 
-inline std::wstring directory() {
+inline std::wstring directory(const wchar_t* option = L"QUIVER_PAIR_BURST") {
     wchar_t dir[MAX_PATH]{}, value[2]{};
     UINT n = GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", dir, MAX_PATH);
     if (!n || n >= MAX_PATH || !GetEnvironmentVariableW(L"QUIVER_LAB", nullptr, 0) ||
-        GetEnvironmentVariableW(L"QUIVER_PAIR_BURST", value, 2) != 1 || value[0] != L'1')
+        GetEnvironmentVariableW(option, value, 2) != 1 || value[0] != L'1')
         return {};
     return std::wstring(dir) + L"/";
 }
@@ -63,11 +63,13 @@ struct Shot {
     std::wstring name;
     DWORD bytes{};
 
-    void save() {
+    void save(const wchar_t* option = L"QUIVER_PAIR_BURST") {
         if (!buffer) return;
+        const auto dir = directory(option);
+        if (dir.empty()) { buffer.Reset(); return; }
         void* data;
         if (SUCCEEDED(buffer->Map(0, nullptr, &data))) {
-            HANDLE file = CreateFileW((directory() + name).c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+            HANDLE file = CreateFileW((dir + name).c_str(), GENERIC_WRITE, FILE_SHARE_READ,
                                       nullptr, CREATE_ALWAYS, 0, nullptr);
             if (file != INVALID_HANDLE_VALUE) {
                 DWORD written{};
@@ -106,4 +108,39 @@ struct Shot {
         list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     }
 };
+
+#ifdef LOCAL_DLSSNR
+inline constexpr auto comparisonOption = L"QUIVER_NEURAL_AB";
+inline bool compareRequested() {
+    static const auto dir = directory(comparisonOption);
+    static unsigned interval{};
+    static FILETIME last{};
+    if (dir.empty() || (interval++ % 16)) return false;
+    WIN32_FILE_ATTRIBUTE_DATA file{};
+    if (!GetFileAttributesExW((dir + L"neural.capture").c_str(), GetFileExInfoStandard, &file) ||
+        !CompareFileTime(&last, &file.ftLastWriteTime)) return false;
+    last = file.ftLastWriteTime;
+    return true;
+}
+
+struct Comparison {
+    Shot images[4];
+    Microsoft::WRL::ComPtr<ID3D12Resource> valid;
+
+    void save() {
+        if (valid) {
+            void* data{};
+            bool fresh = false;
+            if (SUCCEEDED(valid->Map(0, nullptr, &data))) {
+                fresh = *static_cast<UINT*>(data) == 1;
+                D3D12_RANGE none{};
+                valid->Unmap(0, &none);
+            }
+            if (!fresh) images[3].buffer.Reset();
+            valid.Reset();
+        }
+        for (auto& image : images) image.save(comparisonOption);
+    }
+};
+#endif
 }

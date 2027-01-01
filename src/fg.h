@@ -15,6 +15,7 @@ float presentationRatio();
 bool tracking(); // install command queue markers for either optional path
 void colorSpace(DXGI_COLOR_SPACE_TYPE value);
 bool neuralAllowed(); // build eligibility before startup options are loaded
+bool neuralRequested(); // keep the same compositor inputs for original/processed comparisons
 bool sdrOutput();
 bool neuralAvailable();
 bool neuralActive();

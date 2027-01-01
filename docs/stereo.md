@@ -90,6 +90,28 @@ Scene cuts or missing inputs may interrupt generation. The interface is
 part of the input colour images, so text and indicators can show artifacts
 during interpolation. Check animated scenes as well as the menu.
 
+### Neural rendering and the interface
+
+In the [private DLSS 5 build](dlss.md#dlss-5-lab-experiment), each camera
+has its own full-resolution input and temporal history. The mod processes
+the two eyes before packing them for display. The same process applies
+to a single image in mono.
+
+On recognized 16:9 SDR render paths, the mod captures a scene before the
+game draws the interface. A GPU flag identifies a fresh capture. When
+available, this scene goes into the model to keep text from affecting
+nearby shading. The compositor restores the original pixels where the
+interface changed the image, with a gradual transition for faint edges.
+It uses the same SDR format throughout. This protection is automatic and
+independent of the legacy **Keep HUD at screen depth** switch.
+
+Without a matching capture, the model receives the current finished
+frame, including any text. Labels already drawn into the scene can also
+change. Use **Show original** to compare the effect on faces and lighting.
+**Subtle** limits large corrections and retains more of the original
+colour than **Balanced**. **Full** uses the selected model's output at
+the requested blend.
+
 ## Legacy depth reprojection
 
 For `stereo.method=depth`, enable DLSS or DLAA in the game. This is the

@@ -43,6 +43,13 @@ float4 ps(float4 position : SV_Position) : SV_Target {
     // For mono neural rendering, preserve the game's actual final image
     // even when the physical swapchain rotates out of sync.
     [branch] if (useScene == 4) return colour.Load(int3(position.xy, 0));
+    // Pass clean, tone-mapped SDR to neural rendering. The game does not
+    // draw a UI pass on every frame. Never reuse the other eye's scene.
+    [branch] if (useScene == 5) {
+        int3 pixel = int3(position.xy, 0);
+        if (fresh.Load(4) == 1) return scene.Load(pixel);
+        return colour.Load(pixel);
+    }
     // The game can rotate its buffers independently of DXGI. Preserve
     // this render at full resolution before consuming either pair.
     [branch] if (useScene == 3) {
