@@ -16,7 +16,7 @@ options = ["stereo.enabled", "stereo.separation", "stereo.convergence", "stereo.
 [[page]]
 id = "dlss"
 title = "NVIDIA DLSS"
-options = ["dlss.dlaa", "dlss.model"@MFG_ID@]
+options = ["dlss.dlaa"@DLSS_IDS@]
 
 [option."stereo.enabled"]
 type = "bool"
@@ -63,19 +63,4 @@ default = false
 experimental = true
 apply = "restart"
 
-[option."dlss.model"]
-type = "enum"
-label = "DLSS model"
-help = "Choose a preset supported by the active DLSS runtime. Driver overrides can affect the result."
-values = [
-  { value = "0", label = "Game setting" },
-  { value = "10", label = "J" },
-  { value = "11", label = "K" },
-  { value = "12", label = "L" },
-  { value = "13", label = "M" },
-]
-default = "0"
-experimental = true
-apply = "@MODEL_APPLY@"
-
-@MFG_OPTION@
+@DLSS_OPTIONS@

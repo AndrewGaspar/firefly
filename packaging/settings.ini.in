@@ -6,5 +6,4 @@ swap_eyes=0
 
 [dlss]
 dlaa=0
-model=0
-@MFG_INI@
+@DLSS_INI@

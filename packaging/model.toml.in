@@ -1,0 +1,12 @@
+[option."dlss.model"]
+type = "enum"
+label = "DLSS model"
+help = "Choose a preset supported by the active DLSS runtime. Driver overrides can affect the result."
+values = [
+  { value = "0", label = "Game setting" },
+  { value = "10", label = "J" },
+  { value = "11", label = "K" },
+@EXTRA_PRESETS@]
+default = "0"
+experimental = true
+apply = "@MODEL_APPLY@"

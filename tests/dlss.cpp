@@ -1,0 +1,112 @@
+// Native host test. Route calls through the same entry points the proxy wraps.
+#include "../src/dlss.cpp"
+#include <cassert>
+
+namespace settings {
+Settings config;
+void init() {}
+Settings get() { return config; }
+}
+void modLog(const char*, ...) {}
+
+using namespace dlss;
+namespace {
+Options observed{};
+FgOptions generated{};
+unsigned calls, fgCalls, oldMode;
+int send(const Viewport*, const Options* o) {
+    observed = *o;
+    ++calls;
+    return 0;
+}
+int set(const Viewport*, const FgOptions* o) {
+    generated = *o;
+    ++fgCalls;
+    return 0;
+}
+int get(const Viewport*, FgState* state, const FgOptions*) {
+    state->maxGenerated = 3;
+    return 0;
+}
+int testLookup(U, const char* name, void** out) {
+    if (!std::strcmp(name, "slDLSSSetOptions")) *out = reinterpret_cast<void*>(send);
+    else if (!std::strcmp(name, "slDLSSGSetOptions")) *out = reinterpret_cast<void*>(set);
+    else if (!std::strcmp(name, "slDLSSGGetState")) *out = reinterpret_cast<void*>(get);
+    else return -1;
+    return 0;
+}
+bool oldSubmit(U, const void* o, U, U) {
+    oldMode = static_cast<const LegacyOptions*>(o)->mode;
+    return true;
+}
+}
+
+int main(int argc, char**) {
+    settings::config.dlaa = argc > 1;
+    const U expected = settings::config.dlaa ? 6 : 3;
+    auto old = reinterpret_cast<LegacySet>(wrap("slSetFeatureConstants",
+                                               reinterpret_cast<void*>(oldSubmit), true));
+    LegacyOptions legacy{3, {1920,1080}, {}};
+    assert(old(0, &legacy, 5, 0) && oldMode == expected && legacy.mode == 3);
+    assert(old(1, &legacy, 5, 0) && oldMode == 3);
+    legacy.mode = 0;
+    assert(old(0, &legacy, 5, 0) && !oldMode);
+
+    auto resolve = reinterpret_cast<GetFunction>(wrap("slGetFeatureFunction",
+                                                      reinterpret_cast<void*>(testLookup), false));
+    void* fn{};
+    assert(resolve(0, "unknown", &fn) == -1 && !fn);
+    assert(resolve(0, "slDLSSSetOptions", &fn) == 0);
+    auto setSR = reinterpret_cast<SetOptions>(fn);
+    Viewport v{{nullptr, 0x171b6435, {}, 1}, 2};
+    Options o{{nullptr, 0x6ac826e4, {}, 3}, 3, {1920,1080}, {}, {1,2,3,4,5,6}, {}};
+    assert(setSR(&v, &o) == 0 && observed.mode == expected && observed.presets[1] == 2);
+    settings::config.model = 11;
+    beforeEvaluate();
+    beforeEvaluate();
+    assert(calls == 2 && observed.presets[2] == 11 && o.presets[2] == 3);
+    settings::config.model = 13;
+    beforeEvaluate();
+#ifdef LATEST_DLSS
+    assert(observed.presets[0] == 13);
+#else
+    assert(observed.presets[0] == 1);
+#endif
+    settings::config.model = 0;
+    beforeEvaluate();
+    assert(observed.presets[2] == 3);
+    o.header.next = &o;
+    assert(setSR(&v, &o) == 0 && observed.mode == 3);
+    settings::config.model = 11;
+    beforeEvaluate();
+    assert(observed.presets[0] == 1);
+
+    assert(resolve(1000, "slDLSSGSetOptions", &fn) == 0);
+    auto setG = reinterpret_cast<SetFg>(fn);
+    assert(resolve(1000, "slDLSSGGetState", &fn) == 0);
+    auto getG = reinterpret_cast<GetFg>(fn);
+    FgOptions g{{nullptr, 0xfac5f1cb, {}, 3}, 1, 1, {}};
+    settings::config.mfg = 4;
+    assert(setG(&v, &g) == 0 && generated.count == 1 && gameFrameGenerationEnabled());
+    FgState state{};
+    state.header.type = 0xcc8ac8e1;
+    state.header.version = 3;
+    assert(getG(&v, &state, nullptr) == 0 && maxFrameMultiplier() == 4);
+    beforePresent();
+    beforePresent();
+    assert(fgCalls == 2 && generated.count == 3 && g.count == 1);
+    settings::config.mfg = 6;
+    beforePresent();
+    assert(generated.count == 1);
+    settings::config.mfg = 1;
+    beforePresent();
+    assert(generated.mode == 0);
+    settings::config.mfg = 0;
+    beforePresent();
+    assert(generated.mode == 1 && generated.count == 1);
+    g.mode = 0;
+    assert(setG(&v, &g) == 0 && !gameFrameGenerationEnabled());
+    settings::config.mfg = 3;
+    beforePresent();
+    assert(generated.mode == 0);
+}

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -203,6 +204,12 @@ template<class T> struct Current {
 Current<Options> sr;
 Current<FgOptions> fg;
 std::atomic<U> maxGenerated;
+std::atomic<bool> fgRequested;
+
+int permitted(int multiplier) {
+    if (multiplier >= 2 && U(multiplier - 1) > maxGenerated) return 0;
+    return multiplier;
+}
 
 int setOptions(const Viewport* view, const Options* data) {
     std::lock_guard lock(sr.mutex);
@@ -213,7 +220,7 @@ int setOptions(const Viewport* view, const Options* data) {
     int preset = model(false);
     apply(options, preset);
     int result = submit(view, &options);
-    if (preset != sr.applied)
+    if (preset != sr.applied && data->mode)
         modLog("DLSS submit mode=%u preset=%d output=%ux%u result=%d", options.mode, preset,
                options.output.width, options.output.height, result);
     if (!result) sr.save(view, *data, preset);
@@ -224,7 +231,7 @@ int getFg(const Viewport* view, FgState* state, const FgOptions* options) {
     int result = queryFg(view, state, options);
     if (!result && state && state->header.type == 0xcc8ac8e1 && state->header.version >= 2) {
         U maximum = state->maxGenerated;
-        if (maxGenerated.exchange(maximum) != maximum)
+        if (maximum <= 5 && maxGenerated.exchange(maximum) != maximum)
             modLog("DLSS-G capability maxGenerated=%u status=%u", maximum, state->status);
     }
     return result;
@@ -235,12 +242,12 @@ int sendFg(const Viewport* view, const FgOptions& data, int multiplier) {
     // Never enable FG unless the game already prepared Reflex, resource tags
     // and a compatible swap chain. Its temporary off transitions take priority.
     if (options.mode && multiplier == 1) options.mode = 0;
-    if (options.mode && multiplier >= 2 && multiplier <= 6 && U(multiplier - 1) <= maxGenerated) {
+    if (options.mode && multiplier >= 2 && multiplier <= 6) {
         options.mode = 1;
         options.count = multiplier - 1;
     }
     int result = submitFg(view, &options);
-    if (fg.applied != multiplier)
+    if (fg.applied != multiplier && data.mode)
         modLog("DLSS-G requested=%d mode=%u generated=%u result=%d", multiplier, options.mode, options.count, result);
     return result;
 }
@@ -248,12 +255,16 @@ int sendFg(const Viewport* view, const FgOptions& data, int multiplier) {
 int setFg(const Viewport* view, const FgOptions* data) {
     std::lock_guard lock(fg.mutex);
     fg.valid = false;
+    fgRequested = false;
     if (!data || data->header.type != 0xfac5f1cb || data->header.version != 3 || data->header.next)
         return submitFg(view, data);
     settings::init();
-    int multiplier = settings::get().mfg;
+    int multiplier = permitted(settings::get().mfg);
     int result = sendFg(view, *data, multiplier);
-    if (!result) fg.save(view, *data, multiplier);
+    if (!result) {
+        fg.save(view, *data, multiplier);
+        fgRequested = fg.valid;
+    }
     return result;
 }
 
@@ -287,6 +298,13 @@ void* wrap(const char* name, void* fn, bool legacy) {
     return fn;
 }
 
+bool gameFrameGenerationEnabled() { return fgRequested.load(); }
+
+unsigned maxFrameMultiplier() {
+    U maximum = maxGenerated.load();
+    return maximum ? maximum + 1 : 0;
+}
+
 void beforeEvaluate() {
     if (!submit.load()) return;
     std::lock_guard lock(sr.mutex);
@@ -304,7 +322,7 @@ void beforePresent() {
     if (!submitFg.load()) return;
     std::lock_guard lock(fg.mutex);
     if (!fg.valid) return;
-    int multiplier = settings::get().mfg;
+    int multiplier = permitted(settings::get().mfg);
     if (multiplier == fg.applied) return;
     sendFg(&fg.viewport, fg.original, multiplier);
     fg.applied = multiplier;
