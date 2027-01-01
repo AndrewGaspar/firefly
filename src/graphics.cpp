@@ -10,6 +10,7 @@
 #include <string_view>
 
 #include "graphics.h"
+#include "jackson_scale.h"
 #include "dlss.h"
 #include "log.h"
 #include "settings.h"
@@ -263,6 +264,43 @@ bool enforce(BYTE* app) {
     return changed;
 }
 
+// The engine also reads a dynamic target independently of the DLSS bounds.
+// Only its renderer synchronizer consumes our copy. It reads these fields
+// immediately and never retains the pointer. In particular, the menu and
+// the display-change callback still see the original native target.
+const BYTE* (*getDisplay)(BYTE*);
+const BYTE* syncReturn;
+
+const BYTE* rendererDisplay(BYTE* app) {
+    const auto* config = getDisplay(app);
+    if (__builtin_return_address(0) != syncReturn || config != app + 0x7a8) return config;
+    thread_local RenderScaleConfig local;
+    const int mode = dlss::configuredMode();
+    const auto* selected = local.select(config, mode);
+    static std::atomic<int> last{-1};
+    const int effective = selected == config ? 0 : mode;
+    if (last.exchange(effective) != effective)
+        modLog("Graphics renderer DLSS override=%d target=%u->%u", effective,
+               readWord(config, 0x50), readWord(selected, 0x50));
+    return selected;
+}
+
+void installRendererDisplay(BYTE* base) {
+    const bool regular = build == &builds[2];
+    auto* getter = base + (regular ? 0x19ba680 : 0x19da5a0);
+    auto* site = base + (regular ? 0x1c6fdfe : 0x1c9306e);
+    auto* target = site + 0x272;
+    if (std::memcmp(getter, "\x48\x8d\x81\xa8\x07\x00\x00\xc3", 8) ||
+        std::memcmp(site - 6, "\xff\x92\x10\x01\x00\x00\x48\x8b\xd8", 9) ||
+        std::memcmp(target, "\x8b\x43\x50", 3) || target[11] != 0x89 || target[12] != 0x05 ||
+        target + 17 + displacement(target + 13) != global + 0xfb0) return;
+    syncReturn = site;
+    auto status = MH_CreateHook(getter, reinterpret_cast<void*>(&rendererDisplay),
+                                reinterpret_cast<void**>(&getDisplay));
+    if (status == MH_OK) status = MH_EnableHook(getter);
+    modLog("Graphics renderer scale hook: %s", MH_StatusToString(status));
+}
+
 void installJacksonRefresh() {
     if (!build->renderPoll) return;
     auto* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
@@ -297,6 +335,7 @@ void installJacksonRefresh() {
     if (status == MH_OK) status = MH_EnableHook(check);
     refreshHook = status == MH_OK;
     modLog("Graphics render poll hook: %s", MH_StatusToString(status));
+    if (status == MH_OK) installRendererDisplay(base);
 }
 
 // Check both ends of the copy call, the global source address and the

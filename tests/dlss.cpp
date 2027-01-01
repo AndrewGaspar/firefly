@@ -1,5 +1,6 @@
 // Native host test. Route calls through the same entry points the proxy wraps.
 #include "../src/dlss.cpp"
+#include "../src/jackson_scale.h"
 #include <cassert>
 #ifdef _WIN32
 #include <map>
@@ -178,6 +179,32 @@ void eyeFeatures() {
 }
 
 int main(int argc, char**) {
+    {
+        std::array<unsigned char, 0x164> game{};
+        game.fill(0xa5);
+        auto put = [&](unsigned offset, U value) {
+            std::memcpy(game.data() + offset, &value, sizeof value);
+        };
+        put(0x114, 1);
+        put(0x118, 3);
+        put(0x50, 60);
+        auto original = game;
+        auto fixed = game;
+        std::memset(fixed.data() + 0x50, 0, sizeof(U));
+        graphics::RenderScaleConfig local;
+        for (int mode : {1, 2, 3, 4}) {
+            const auto* block = local.select(game.data(), mode);
+            assert(block != game.data() && !std::memcmp(block, fixed.data(), fixed.size()));
+            assert(game == original);
+        }
+        for (int mode : {0, 5, 6, 33, 50, 100}) assert(local.select(game.data(), mode) == game.data());
+        for (auto [offset, value] : {std::pair{0x50, 0}, {0x50, 999}, {0x114, 2}, {0x118, 5}}) {
+            game = original;
+            put(offset, value);
+            assert(local.select(game.data(), 3) == game.data());
+        }
+        assert(!local.select(nullptr, 3));
+    }
 #ifdef _WIN32
     eyeFeatures();
 #endif
