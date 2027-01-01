@@ -1,24 +1,39 @@
 #!/usr/bin/env bash
-# scripts/build [--latest-dlss] [firefly|jackson|all] [cmake --build flags]
+# scripts/build [--latest-dlss [--streamline]] [firefly|jackson|all] [cmake --build flags]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 latest=OFF
+streamline=OFF
 out=build
-if [[ ${1-} == --latest-dlss ]]; then
-    latest=ON
-    out=build-latest
+while [[ ${1-} == --latest-dlss || ${1-} == --streamline ]]; do
+    case $1 in
+        --latest-dlss) latest=ON; out=build-latest ;;
+        --streamline) streamline=ON ;;
+    esac
     shift
-fi
+done
 target=all
+if [[ $streamline == ON ]]; then
+    if [[ $latest == OFF || ${1-} == firefly || ${1-} == all ]]; then
+        echo "--streamline requires --latest-dlss and supports Jackson only" >&2
+        exit 2
+    fi
+    target=jackson
+    out=build-sl214
+fi
 case ${1-} in
     firefly|jackson|all) target=$1; shift ;;
     -*|'') ;;
-    *) echo "usage: scripts/build [--latest-dlss] [firefly|jackson|all] [cmake --build flags]" >&2; exit 2 ;;
+    *) echo "usage: scripts/build [--latest-dlss [--streamline]] [firefly|jackson|all] [cmake --build flags]" >&2; exit 2 ;;
 esac
 scripts/fetch-deps
 if [[ $latest == ON ]]; then
     scripts/fetch-dlss
 fi
+if [[ $streamline == ON ]]; then
+    scripts/fetch-streamline
+fi
 cmake -S . -B "$out" -G Ninja --toolchain cmake/mingw-w64.cmake \
-    -DLATEST_DLSS="$latest" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+    -DLATEST_DLSS="$latest" -DSTREAMLINE_214="$streamline" \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build "$out" --target "$target" "$@"

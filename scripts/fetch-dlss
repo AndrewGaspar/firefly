@@ -1,18 +1,30 @@
 #!/usr/bin/env bash
 # Stage NVIDIA's unmodified x64 release DLLs locally. No game files are touched.
 set -euo pipefail
-cd "$(dirname "$0")/.."
 version=310.9.16
-out="third_party/DLSS-$version"
-mkdir -p "$out"
-stage=$(mktemp -d)
-trap 'rm -rf -- "$stage"' EXIT
+out="$(dirname "$0")/../third_party/DLSS-$version"
+check_only=0
+if [[ ${1-} == --check-only && $# -le 2 ]]; then
+    check_only=1
+    out=${2:-$out}
+elif (( $# )); then
+    echo "usage: scripts/fetch-dlss [--check-only [path]]" >&2
+    exit 2
+else
+    mkdir -p "$out"
+    stage=$(mktemp -d)
+    trap 'rm -rf -- "$stage"' EXIT
+fi
 
 fetch() {
     local name=$1 hash=$2
     local path="lib/Windows_x86_64/rel/$name"
     if printf '%s  %s\n' "$hash" "$out/$name" | sha256sum --status --check 2>/dev/null; then
         return
+    fi
+    if (( check_only )); then
+        echo "Missing or incorrect NVIDIA $version runtime: $out/$name" >&2
+        return 1
     fi
     if [[ -n ${DLSS_SDK:-} ]]; then
         cp "$DLSS_SDK/$path" "$stage/$name"

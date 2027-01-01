@@ -30,6 +30,19 @@ scripts/check-package --latest-dlss
 
 These outputs live in `build-latest/` with the same layout. Both include NVIDIA's Super Resolution and Frame Generation DLLs. The presence of a DLL alone does not indicate that a feature works in a particular game. The switch selects the version pinned in `scripts/fetch-dlss`. If you have that SDK locally, set `DLSS_SDK` to its root to copy the DLLs from it. Keep these binaries local and review NVIDIA's terms before redistribution.
 
+### Optional Streamline build for Jackson
+
+To test Part II with [Streamline 2.14.16](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16), install `unzip` and use both flags.
+
+```sh
+scripts/build --latest-dlss --streamline jackson
+scripts/check-package --latest-dlss --streamline jackson
+```
+
+This produces `build-sl214/jackson/mod` and `build-sl214/jackson/package`. Stock and `--latest-dlss` builds continue to use the game's own Streamline version. Part I uses a different API and does not support this option.
+
+The build checks the original SDK ZIP, then extracts six matching release DLLs and four license notices. Set `STREAMLINE_ARCHIVE` to an existing SDK ZIP to skip downloading it. The package checker compares both layouts and verifies each NVIDIA runtime, plugin and notice against its pinned SHA-256 digest offline. The installable package keeps the notices outside the game overlay. Keep these experimental packages private. When testing alongside an existing version, use a distinct Quiver version label such as `0.2.0-sl214` and `--no-update`.
+
 ## Quiver
 
 Quiver can lint the generated settings against the INI files on a machine where the games are installed.

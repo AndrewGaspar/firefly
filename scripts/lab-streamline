@@ -1,27 +1,15 @@
 #!/usr/bin/env bash
 # Temporary Jackson-only Quiver Lab overlay. Does not edit a game or package.
 set -euo pipefail
-version=2.14.16
-digest=32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b
-src="$(dirname "$0")/../build-latest/jackson/mod"
+root="$(dirname "$0")/.."
+src="$root/build-latest/jackson/mod"
 if [[ ! -f "$src/nvngx_dlssg.dll" || ! -f "$src/dxgi.dll" ]]; then
     echo 'Run scripts/build --latest-dlss jackson first.' >&2
     exit 1
 fi
-stage=$(mktemp -d)
-trap 'rm -rf -- "$stage"' EXIT
-archive=${STREAMLINE_ARCHIVE:-$stage/streamline.zip}
-if [[ -z ${STREAMLINE_ARCHIVE:-} ]]; then
-    curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 \
-        "https://github.com/NVIDIA-RTX/Streamline/releases/download/v$version/streamline-sdk-v$version.zip" \
-        -o "$archive"
-fi
-printf '%s  %s\n' "$digest" "$archive" | sha256sum --check >&2
-mkdir "$stage/mod"
-cp "$src"/{MinHook-LICENSE.txt,dxgi.dll,jackson.ini,nvngx_dlss.dll,nvngx_dlssg.dll,quiver-mod.toml,quiver-options.toml} "$stage/mod/"
-for plugin in common dlss dlss_g interposer pcl reflex; do
-    unzip -j -q "$archive" "bin/x64/sl.$plugin.dll" -d "$stage/mod"
-done
+"$root/scripts/fetch-streamline"
 out=$(mktemp -d -t jackson-sl214.XXXXXXXX)
-mv "$stage/mod" "$out/"
+mkdir "$out/mod"
+cp "$src"/{MinHook-LICENSE.txt,dxgi.dll,jackson.ini,nvngx_dlss.dll,nvngx_dlssg.dll,quiver-mod.toml,quiver-options.toml} "$out/mod/"
+cp "$root/third_party/Streamline-2.14.16"/{sl.common.dll,sl.dlss.dll,sl.dlss_g.dll,sl.interposer.dll,sl.pcl.dll,sl.reflex.dll,Streamline-LICENSE.txt,Streamline-3rd-party-licenses.md,Reflex-LICENSE.txt,NVIDIA-RTX-LICENSE.txt} "$out/mod/"
 printf '%s\n' "$out/mod"
