@@ -78,12 +78,17 @@ std::atomic<int> requestedModel;
 
 // The render resolution and legacy model change together on the engine's
 // own reallocation path. Keep both values latched between transitions.
-constexpr U forceNative = 1u << 8;
+constexpr bool selectable(int value) {
+    // Zero passes through the game's mode. The runtime's Ultra Quality slot
+    // (5) is reserved and has no generally supported scaling ratio.
+    return (value >= 0 && value <= 4) || value == int(dlaaMode);
+}
 std::atomic<U>& selection() {
     static std::atomic<U> value{[] {
         settings::init();
         const auto s = settings::get();
-        return (s.dlaa ? forceNative : 0u) | U(s.model);
+        int choice = s.requestedMode();
+        return (selectable(choice) ? U(choice) << 8 : 0u) | U(s.model);
     }()};
     return value;
 }
@@ -152,7 +157,7 @@ bool legacySettings(U feature, const void* data, void* out) {
     if (feature != superResolution || !data || !out) return queryLegacy(feature, data, out);
     auto options = *static_cast<const LegacyOptions*>(data);
     if (!active(options.mode, options.output)) return queryLegacy(feature, data, out);
-    if (configuredDlaa()) options.mode = dlaaMode;
+    if (int requested = configuredMode()) options.mode = U(requested);
     hookLegacyPreset();
     bool ok = queryLegacy(feature, &options, out);
     Size size{};
@@ -171,7 +176,7 @@ bool legacySet(U feature, const void* data, U frame, U viewport) {
         mode = 0;
         return submitLegacy(feature, data, frame, viewport);
     }
-    if (configuredDlaa()) options.mode = dlaaMode;
+    if (int requested = configuredMode()) options.mode = U(requested);
     hookLegacyPreset();
     static std::atomic<U> lastMode;
     if (lastMode.exchange(options.mode) != options.mode)
@@ -201,7 +206,7 @@ bool known(const Options* o) {
 
 void apply(Options& options, int preset) {
     if (!active(options.mode, options.output)) return;
-    if (configuredDlaa()) options.mode = dlaaMode;
+    if (int requested = configuredMode()) options.mode = U(requested);
     if (preset) std::fill_n(options.presets, 6, preset);
 }
 
@@ -381,10 +386,13 @@ void* wrap(const char* name, void* fn, bool legacy) {
     return fn;
 }
 
+void reconfigureMode(int choice, int preset) {
+    if (!selectable(choice) || (preset && (preset < 10 || preset > 13))) return;
+    selection() = (U(choice) << 8) | U(preset);
+    modLog("DLSS engine reconfiguration mode=%d preset=%d", choice, preset);
+}
 void reconfigure(bool dlaa, int preset) {
-    if (preset && (preset < 10 || preset > 13)) return;
-    selection() = (dlaa ? forceNative : 0u) | U(preset);
-    modLog("DLSS engine reconfiguration dlaa=%d preset=%d", int(dlaa), preset);
+    reconfigureMode(dlaa ? int(dlaaMode) : 0, preset);
 }
 
 bool freeLegacyResources() {
@@ -403,12 +411,14 @@ bool freeLegacyResources() {
     modLog("DLSS release before reconfiguration viewport=%u ok=%d", viewport, int(ok));
     return ok;
 }
-bool configuredDlaa() { return (selection().load() & forceNative) != 0; }
+int configuredMode() { return int(selection().load() >> 8); }
+bool configuredDlaa() { return configuredMode() == int(dlaaMode); }
 int configuredModel() { return int(selection().load() & 255); }
 
 bool superResolutionActive() {
     return mode.load() && presentSerial.load() - evaluatedAt.load() < 4 + maxFrameMultiplier();
 }
+int appliedMode() { return int(mode.load()); }
 bool appliedDlaa() { return mode == dlaaMode; }
 int appliedModel() { return requestedModel; }
 float presentationRatio() { return superResolutionActive() ? presentRatio.load() : 0; }

@@ -59,22 +59,23 @@ This affects just that profile. Use `play_on=` to clear the choice. Keep the gam
 
 ## Optional DLSS overrides
 
-NVIDIA driver settings from Quiver Tweaks can take precedence over the mod's requests. Inspect `quiver tweaks plan steam:1888930 --profile "Firefly Stereo"` before changing anything. If it forces an SR model or render scale, the following example gives Firefly control of both in that profile and requests DLAA with preset M on the [optional NVIDIA runtime](build.md#optional-nvidia-runtime-overrides).
+From 0.3.0, use **Quiver Tweaks** for supported DLSS controls. Quiver sends these to the mod and omits the corresponding driver overrides. For example, request DLAA with preset M in a Firefly profile using the [updated NVIDIA runtime](build.md#optional-nvidia-runtime-overrides). Check that the resulting plan names Firefly as the provider.
 
 ```sh
-quiver profiles steam:1888930 set "Firefly Stereo" env.DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE=off
-quiver mods steam:1888930 options set firefly dlss.dlaa=true dlss.model=13 --profile "Firefly Stereo" --no-live
+quiver tweaks set steam:1888930 dlss.sr.scale=dlaa dlss.sr.model=M --profile "Firefly Stereo"
 quiver tweaks plan steam:1888930 --profile "Firefly Stereo"
 ```
 
-The profile's launch environment supersedes the two Tweaks that would write the same driver setting. Check that the plan no longer applies the forced SR preset or scale. The game and global Tweaks stay as they were. To return control to them, clear the profile override and reset both mod options.
+For Jackson use `steam:2531310`, `"Jackson Stereo"` and `jackson`. Explicit choices under **Options** take priority. See [Quiver Tweaks and DLSS](settings.md#quiver-tweaks-and-dlss) for supported values, timing and precedence.
+
+If you upgraded a profile that used the old preset M and Force DLAA workaround, reset those overrides before using Tweaks. Only clear settings you want Tweaks to control. Restart after changing the launch environment.
 
 ```sh
 quiver profiles steam:1888930 set "Firefly Stereo" env.DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE=
 quiver mods steam:1888930 options set firefly dlss.dlaa= dlss.model= --profile "Firefly Stereo" --no-live
 ```
 
-For Jackson use `steam:2531310`, `"Jackson Stereo"` and `jackson`. Omit the `dlss.dlaa` change to keep the game's render scale. See [DLSS controls](dlss.md) for the preset and runtime limits. Relaunch after changing a launch override.
+**Earlier packages only.** If `quiver tweaks plan` shows a forced driver preset or scale overriding your mod's requests, set `env.DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE=off` on that profile and choose the preset and Force DLAA directly under **Options**. This leaves the game's and global Tweaks unchanged.
 
 ## Select the profile
 

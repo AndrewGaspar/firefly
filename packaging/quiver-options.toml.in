@@ -145,7 +145,7 @@ apply = "live"
 [option."dlss.dlaa"]
 type = "bool"
 label = "Force DLAA"
-help = "Render at native resolution with DLSS enabled. Select a fixed DLSS quality in the game."
+help = "Lock DLSS to native resolution. Turn this off to use the render resolution selector or Quiver Tweaks."
 default = false
 experimental = true
 apply = "@DLAA_APPLY@"

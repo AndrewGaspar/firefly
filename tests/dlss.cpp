@@ -13,7 +13,7 @@ using namespace dlss;
 namespace {
 Options observed{};
 FgOptions generated{};
-unsigned calls, fgCalls, oldMode;
+unsigned calls, fgCalls, oldMode, optimalMode;
 bool reject;
 int send(const Viewport*, const Options* o) {
     observed = *o;
@@ -27,12 +27,24 @@ int set(const Viewport*, const FgOptions* o) {
 }
 int loadTest(U, bool) { return 0; }
 int endTest() { return 0; }
+int sizeQuery(const Options* o, Optimal* answer) {
+    optimalMode = o->mode;
+    answer->render = o->output;
+    return 0;
+}
+bool legacySize(U, const void* o, void* answer) {
+    const auto& options = *static_cast<const LegacyOptions*>(o);
+    optimalMode = options.mode;
+    *static_cast<Size*>(answer) = options.output;
+    return true;
+}
 int get(const Viewport*, FgState* state, const FgOptions*) {
     state->maxGenerated = 3;
     return 0;
 }
 int testLookup(U, const char* name, void** out) {
     if (!std::strcmp(name, "slDLSSSetOptions")) *out = reinterpret_cast<void*>(send);
+    else if (!std::strcmp(name, "slDLSSGetOptimalSettings")) *out = reinterpret_cast<void*>(sizeQuery);
     else if (!std::strcmp(name, "slDLSSGSetOptions")) *out = reinterpret_cast<void*>(set);
     else if (!std::strcmp(name, "slDLSSGGetState")) *out = reinterpret_cast<void*>(get);
     else return -1;
@@ -162,4 +174,31 @@ int main(int argc, char**) {
     wrap("slFreeResources", reinterpret_cast<void*>(oldFree), true);
     assert(freeLegacyResources() && releases == 1);
     assert(freeLegacyResources() && releases == 1);
+
+    // Both sizing and evaluation must agree without mutating the caller.
+    auto oldSizing = reinterpret_cast<LegacySettings>(wrap("slGetFeatureSettings",
+                                                reinterpret_cast<void*>(legacySize), true));
+    assert(resolve(0, "slDLSSGetOptimalSettings", &fn) == 0);
+    auto sizing = reinterpret_cast<GetOptimal>(fn);
+    Size oldAnswer{};
+    Optimal answer{};
+    for (int selection : {1, 2, 3, 4, 6, 0}) {
+        reconfigureMode(selection, 0);
+        U wanted = selection ? U(selection) : 3;
+        assert(configuredMode() == selection);
+        assert(oldSizing(0, &legacy, &oldAnswer) && optimalMode == wanted);
+        assert(old(0, &legacy, 5, 0) && oldMode == wanted && legacy.mode == 3);
+        assert(sizing(&o, &answer) == 0 && optimalMode == wanted);
+        assert(setSR(&v, &o) == 0 && observed.mode == wanted && o.mode == 3);
+        assert(appliedMode() == int(wanted));
+    }
+    for (int invalid : {-1, 5, 7}) {
+        reconfigureMode(invalid, 11);
+        assert(!configuredMode() && !configuredModel());
+    }
+    reconfigureMode(4, 0);
+    legacy.mode = o.mode = 0;
+    assert(oldSizing(0, &legacy, &oldAnswer) && optimalMode == 0);
+    assert(sizing(&o, &answer) == 0 && optimalMode == 0);
+    assert(setSR(&v, &o) == 0 && !observed.mode && !appliedMode());
 }

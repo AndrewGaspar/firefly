@@ -40,7 +40,6 @@ std::atomic<bool> observed;
 std::atomic<uint32_t> nativeFg{UINT32_MAX};
 const Layout* build;
 std::atomic<bool> refreshHook;
-std::atomic<bool> refreshDlaa;
 const BYTE* refreshReturn;
 bool (*needsRefresh)(void*);
 const BYTE* releaseReturn;
@@ -114,8 +113,7 @@ bool dirty(void* frame) {
         return changed;
     const auto s = settings::get();
     if (s.mfg > 1 || !nativeFgDisabled()) return changed;
-    const bool dlaa = canRefreshDlaa() ? s.dlaa : dlss::configuredDlaa();
-    if (dlss::configuredModel() == s.model && dlss::configuredDlaa() == dlaa) return changed;
+    if (dlss::configuredModel() == s.model && dlss::configuredMode() == s.requestedMode()) return changed;
     refreshRequested = true;
     return true;
 }
@@ -128,10 +126,9 @@ void released() {
     refreshRequested = false;
     auto s = settings::get();
     if (s.mfg > 1 || !nativeFgDisabled()) return;
-    bool dlaa = canRefreshDlaa() ? s.dlaa : dlss::configuredDlaa();
     if (s.model != dlss::configuredModel() && !dlss::freeLegacyResources())
         modLog("Graphics DLSS preset will wait for the next NGX creation");
-    dlss::reconfigure(dlaa, s.model);
+    dlss::reconfigureMode(s.requestedMode(), s.model);
 }
 
 void installRefresh() {
@@ -160,7 +157,6 @@ void installRefresh() {
         status = MH_CreateHook(base + target, reinterpret_cast<void*>(&dirty), reinterpret_cast<void**>(&needsRefresh));
     if (status == MH_OK) status = MH_EnableHook(base + target);
     refreshHook = status == MH_OK;
-    refreshDlaa = status == MH_OK;
     modLog("Graphics DLSS refresh hook: %s", MH_StatusToString(status));
 }
 
@@ -175,20 +171,20 @@ Drain drain;
 thread_local BYTE* refreshApp;
 DisplayCall applyDisplay, calculate;
 const BYTE* calculateReturn;
-std::atomic<int> requestedDlaa{-1};
+std::atomic<int> requestedScale{-1};
 
 bool calculateSize(BYTE* context, const BYTE* config) {
     if (__builtin_return_address(0) != calculateReturn)
         return calculate(context, config);
-    int value = requestedDlaa.exchange(-1);
+    int value = requestedScale.exchange(-1);
     if (value < 0) return calculate(context, config);
-    dlss::reconfigure(value != 0, settings::get().model);
+    dlss::reconfigureMode(value, settings::get().model);
     calculate(context, config);
     return true;
 }
 
 void renderPoll(BYTE* app, bool wait) {
-    if (!wait || app != refreshApp || requestedDlaa.load() < 0) {
+    if (!wait || app != refreshApp || requestedScale.load() < 0) {
         pollDisplay(app, wait);
         return;
     }
@@ -196,12 +192,12 @@ void renderPoll(BYTE* app, bool wait) {
     alignas(32) BYTE config[0x164];
     std::memcpy(config, app + 0x7a8, sizeof config);
     bool ok = applyDisplay(app, config);
-    modLog("Graphics display reconfiguration result=%d dlaa=%d", int(ok), int(dlss::configuredDlaa()));
+    modLog("Graphics display reconfiguration result=%d mode=%d", int(ok), dlss::configuredMode());
 }
 
 bool enforce(BYTE* app) {
     bool changed = enforceDisplay(app);
-    if (!canRefreshDlaa() || changed || app[0xad2] || app[0xad3] ||
+    if (!canRefreshDlss() || changed || app[0xad2] || app[0xad3] ||
         !dlss::superResolutionActive() || refreshApp) return changed;
     Drain installed;
     std::memcpy(&installed, app + 0xad8, sizeof installed);
@@ -209,7 +205,7 @@ bool enforce(BYTE* app) {
     static std::once_flag seen;
     std::call_once(seen, [] { modLog("Graphics render thread polling display settings"); });
     auto s = settings::get();
-    if (s.dlaa == dlss::configuredDlaa() || s.mfg > 1 || !nativeFgDisabled() || dlss::gameFrameGenerationEnabled())
+    if (s.requestedMode() == dlss::configuredMode() || s.mfg > 1 || !nativeFgDisabled() || dlss::gameFrameGenerationEnabled())
         return changed;
     // The native callback waits for the preceding frame before calling
     // pollDisplay synchronously. Keep menu event handles and persistence
@@ -217,10 +213,10 @@ bool enforce(BYTE* app) {
     alignas(32) BYTE config[0x164];
     std::memcpy(config, app + 0x7a8, sizeof config);
     refreshApp = app;
-    requestedDlaa = int(s.dlaa);
+    requestedScale = s.requestedMode();
     drain(config, nullptr);
     refreshApp = nullptr;
-    if (requestedDlaa.exchange(-1) >= 0) refreshDlaa = false;
+    if (requestedScale.exchange(-1) >= 0) refreshHook = false;
     return changed;
 }
 
@@ -260,7 +256,7 @@ void installJacksonRefresh() {
     if (status == MH_OK)
         status = MH_CreateHook(check, reinterpret_cast<void*>(&enforce), reinterpret_cast<void**>(&enforceDisplay));
     if (status == MH_OK) status = MH_EnableHook(check);
-    refreshDlaa = status == MH_OK;
+    refreshHook = status == MH_OK;
     modLog("Graphics render poll hook: %s", MH_StatusToString(status));
 }
 
@@ -299,7 +295,6 @@ BYTE* resolve() {
 
 bool available() { return observed.load(std::memory_order_relaxed); }
 bool canRefreshDlss() { return refreshHook.load(); }
-bool canRefreshDlaa() { return refreshDlaa.load(); }
 bool nativeFgDisabled() { return nativeFg.load(std::memory_order_relaxed) == 0; }
 bool fsrFrameGeneration() {
     const auto mode = nativeFg.load(std::memory_order_relaxed);

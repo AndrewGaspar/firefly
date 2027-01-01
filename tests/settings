@@ -44,14 +44,16 @@ def test_components(tmp, env):
     subprocess.run(["wine", "minhook.exe"], env=env, cwd=tmp, timeout=45, check=True)
     # Fresh process for each startup choice. The frame generation harness
     # uses empty queues and stub capability data, with no GPU dependencies.
-    for mod, latest in [("firefly", False), ("firefly", True), ("jackson", True)]:
+    for mod, latest, local in [("firefly", False, False), ("firefly", True, False),
+                               ("jackson", True, False), ("jackson", True, True)]:
+        defines = ["-DLOCAL_DLSSNR=1", "-DSTREAMLINE_214=1"] if local else []
         subprocess.run([
             "x86_64-w64-mingw32-g++", "-std=c++20", "-static", "-DNOMINMAX",
             f'-DMOD_ID="{mod}"', f'-DMOD_NAME="{mod.title()}"',
             "-DLATEST_DLSS=1" if latest else "-ULATEST_DLSS",
-            "tests/fg.cpp", "-o", f"{tmp}/fg.exe",
+            *defines, "tests/fg.cpp", "-o", f"{tmp}/fg.exe",
         ], cwd=root, check=True)
-        for scenario in ("default", "proxy", "lab", "probe"):
+        for scenario in (("owner",) if local else ("default", "proxy", "lab", "probe")):
             subprocess.run(["wine", "fg.exe", scenario], env=env, cwd=tmp, timeout=45, check=True)
     # Configure only. This generates the current variant's INIs even when the
     # optional NVIDIA DLLs have never been downloaded.

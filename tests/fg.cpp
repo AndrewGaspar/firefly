@@ -52,11 +52,13 @@ void check(const std::string_view scenario) {
         present(nullptr, nullptr, interval, flags, nullptr, virtualized);
     };
     if (expectProxy) {
-        limit = 6;
+        limit = 4;
         step(0, DXGI_PRESENT_ALLOW_TEARING);
-        assert(prepared() && enabled() && maxMultiplier() == (laboratory ? 6 : 4));
+        assert(prepared() && enabled() && maxMultiplier() == 4);
         s.mfg = 6;
-        assert(enabled() == laboratory);
+        assert(!enabled());
+        limit = 6;
+        assert(enabled() && maxMultiplier() == 6);
         s.mfg = 4;
         s.enabled = true;
         assert(!enabled());
@@ -66,11 +68,13 @@ void check(const std::string_view scenario) {
         graphics::disabled = true;
         colorSpace(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
         assert(!prepared() && !enabled());
+        assert(std::string_view(presentationIssue()) == "Turn off HDR");
         colorSpace(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
         step(0, 0, false);
-        assert(!prepared());
+        assert(!prepared() && !enabled());
         step(1, 0);
         assert(prepared() == laboratory);
+        assert(laboratory ? !presentationIssue() : std::string_view(presentationIssue()) == "Turn off VSync");
         step(1, DXGI_PRESENT_ALLOW_TEARING);
         assert(!prepared());
         step(2, 0);
@@ -105,11 +109,15 @@ void check(const std::string_view scenario) {
         g.handle = nullptr;
         resize();
         assert(!prepared() && presentationRatio() == 0);
-    } else if (latest && scenario == "probe") {
+    } else if (latest && (scenario == "probe" || scenario == "owner")) {
         assert(tracking() && !neuralAvailable());
         s.mfg = 0;
         neuralSupported = true;
         step();
+        if (scenario == "owner") {
+            assert(neuralAvailable() && !enabled());
+            s.neural = true;
+        }
         assert(neuralAvailable() && enabled());
         s.mfg = 1;
         assert(enabled());

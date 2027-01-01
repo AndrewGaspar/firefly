@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# Temporary Jackson-only Quiver Lab overlay. Does not edit a game or package.
+# Make a disposable copy of the checked Jackson overlay. The executable
+# and Quiver options must have been built for the same Streamline version.
 set -euo pipefail
 root="$(dirname "$0")/.."
-src="$root/build-latest/jackson/mod"
-if [[ ! -f "$src/nvngx_dlssg.dll" || ! -f "$src/dxgi.dll" ]]; then
-    echo 'Run scripts/build --latest-dlss jackson first.' >&2
+src="$root/build-sl214/jackson/mod"
+if [[ ! -f "$src/sl.interposer.dll" || ! -f "$src/dxgi.dll" ]]; then
+    echo 'Run scripts/build --latest-dlss --streamline jackson first.' >&2
     exit 1
 fi
-"$root/scripts/fetch-streamline"
+"$root/scripts/check-package" --latest-dlss --streamline jackson >&2
 out=$(mktemp -d -t jackson-sl214.XXXXXXXX)
-mkdir "$out/mod"
-cp "$src"/{MinHook-LICENSE.txt,dxgi.dll,jackson.ini,nvngx_dlss.dll,nvngx_dlssg.dll,quiver-mod.toml,quiver-options.toml} "$out/mod/"
-cp "$root/third_party/Streamline-2.14.16"/{sl.common.dll,sl.dlss.dll,sl.dlss_g.dll,sl.interposer.dll,sl.pcl.dll,sl.reflex.dll,Streamline-LICENSE.txt,Streamline-3rd-party-licenses.md,Reflex-LICENSE.txt,NVIDIA-RTX-LICENSE.txt} "$out/mod/"
+cp -R "$src" "$out/mod"
 printf '%s\n' "$out/mod"

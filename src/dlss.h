@@ -6,6 +6,8 @@ void* wrap(const char* name, void* fn, bool legacy);
 void beforeEvaluate();
 void beforePresent();
 // Call only as the engine enters its native reallocation path.
+void reconfigureMode(int mode, int preset);
+int configuredMode();
 void reconfigure(bool dlaa, int preset);
 // Part I only, after the engine has drained its rendering queues.
 bool freeLegacyResources();
@@ -14,6 +16,7 @@ int configuredModel();
 // Successful Streamline options and application hints. The driver can
 // still override a preset.
 bool superResolutionActive();
+int appliedMode();
 bool appliedDlaa();
 int appliedModel();
 float presentationRatio(); // physical DXGI calls per DLSS evaluation

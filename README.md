@@ -22,12 +22,14 @@ Both games ran with 3840×2160 half side-by-side output on an RTX 5090 under Pro
 | Feature | Firefly | Jackson |
 | --- | --- | --- |
 | [Depth stereo](docs/stereo.md) | Live | Live |
-| DLAA | Live with frame generation off | Live with Streamline 2.14 and frame generation off, otherwise restart |
+| DLAA and DLSS render resolution | Live with frame generation off | Live with Streamline 2.14 and frame generation off, otherwise restart |
 | [DLSS model selection](docs/dlss.md) | Live with updated runtime and frame generation off | Live |
-| [Multi Frame Generation](docs/dlss.md#setting-up-frame-generation) | Live 2–4× after enabling preparation and restarting | Live 2–4× with native DLSS Frame Generation, up to 6× with optional Streamline 2.14 |
+| [Multi Frame Generation](docs/dlss.md#setting-up-frame-generation) | Live 2–6× after enabling preparation and restarting | Live 2–4× with native DLSS Frame Generation, up to 6× with optional Streamline 2.14 |
 | [11 graphics settings, camera shake, field of view and five audio controls](docs/settings.md) | Live | Live |
 
 Use a **mono profile for frame generation**. Both mods suspend NVIDIA frame generation in stereo. In Part I, turn off VSync and the game's own frame generation before using the mod's multiplier.
+
+Quiver Tweaks can supply the DLSS model, quality mode and frame multiplier on supported builds. To change the quality mode, turn off **Force DLAA** first. The 5× and 6× multipliers are experimental. At a 165 Hz output cap, 6× leaves the game about 27.5 real frames per second for input and simulation.
 
 Stereo currently reconstructs both views from a single rendered frame. Details behind foreground objects are missing, some edges stretch, and text can move with the scene. Scenes without depth appear flat. See the [stereo test plan](docs/stereo-test-plan.md) for how to check these effects. Viewing comfort on physical stereo hardware still needs testing.
 

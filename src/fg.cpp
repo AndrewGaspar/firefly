@@ -51,11 +51,7 @@ int testMode() {
 int neuralMode() {
     static const int mode = [] {
         if (int labMode = testMode()) return labMode;
-#if defined(LOCAL_DLSSNR) && defined(LATEST_DLSS)
-        // Guard the new owner-supplied variant until verified in each title.
-        if (isolated() && !(firefly && settings::get().prepareMfg)) return 2;
-#endif
-        return 0;
+        return neuralAllowed() && !(firefly && settings::get().prepareMfg) ? 2 : 0;
     }();
     return mode;
 }
@@ -157,7 +153,7 @@ struct Frame {
 
 std::atomic<bool> failed;
 std::atomic<bool> proxyReady;
-std::atomic<bool> sdr{true}, compatiblePresent, neuralSupported, neuralVisible;
+std::atomic<bool> sdr{true}, compatiblePresent, syncRequested, neuralSupported, neuralVisible;
 std::atomic<UINT> limit;
 std::atomic<float> measured;
 std::atomic<UINT> pendingDrops, busyDrops, lockDrops;
@@ -588,7 +584,7 @@ bool enabled() {
     if ((options.enabled && options.separation > 0) || !graphics::nativeFgDisabled()) return false;
     if (neuralMode()) return (testMode() || options.neural) && neuralSupported &&
                               options.mfg <= 1 && !dlss::gameFrameGenerationEnabled();
-    return firefly && options.mfg >= 2 && options.mfg <= (isolated() ? 6 : 4);
+    return firefly && proxyReady && options.mfg >= 2 && UINT(options.mfg) <= maxMultiplier();
 }
 } // namespace
 
@@ -605,6 +601,18 @@ bool requested() {
     return enabled;
 }
 bool tracking() { return active(); }
+bool neuralAllowed() {
+#if defined(LOCAL_DLSSNR) && defined(LATEST_DLSS)
+    // The private runtime is never part of a standard build. Only offer
+    // live activation outside the lab for validated game/plugin pairings.
+#ifdef STREAMLINE_214
+    if (!firefly) return true;
+#endif
+    return isolated();
+#else
+    return false;
+#endif
+}
 void colorSpace(DXGI_COLOR_SPACE_TYPE value) {
     sdr = value == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 ||
           value == DXGI_COLOR_SPACE_RGB_STUDIO_G22_NONE_P709;
@@ -612,7 +620,13 @@ void colorSpace(DXGI_COLOR_SPACE_TYPE value) {
 bool neuralAvailable() { return neuralSupported && !failed && sdr && compatiblePresent; }
 bool neuralActive() { return neuralAvailable() && neuralVisible; }
 bool prepared() { return proxyReady && !failed && sdr && compatiblePresent; }
-unsigned maxMultiplier() { return std::min(limit.load(), isolated() ? 6u : 4u); }
+const char* presentationIssue() {
+    if (failed) return "Rendering path unavailable";
+    if (!sdr) return "Turn off HDR";
+    if (syncRequested && !compatiblePresent) return "Turn off VSync";
+    return nullptr;
+}
+unsigned maxMultiplier() { return limit.load(); }
 float presentationRatio() { return prepared() ? measured.load() : 0; }
 
 void initialize(ID3D12CommandQueue* queue) {
@@ -755,6 +769,7 @@ void present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval,
         return isolated() && GetEnvironmentVariableA("FIREFLY_FG_VSYNC", value, sizeof value) == 1 &&
                value[0] == '1';
     }();
+    syncRequested = interval != 0;
     compatiblePresent = (interval == 0 && !(flags & ~UINT(DXGI_PRESENT_ALLOW_TEARING))) ||
                         (testVsync && requested() && interval == 1 && flags == 0);
     if (requested()) proxyReady = virtualBuffers;
@@ -810,6 +825,7 @@ void resize() {
     std::scoped_lock lock(presentMutex, captureMutex, tagsMutex);
     proxyReady = false;
     compatiblePresent = false;
+    syncRequested = false;
     neuralVisible = false;
     measured = 0.f;
     guides[0] = guides[1] = {};

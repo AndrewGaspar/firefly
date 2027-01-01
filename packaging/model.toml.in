@@ -10,3 +10,7 @@ values = [
 default = "0"
 experimental = true
 apply = "live"
+
+[provides."dlss.sr.model"]
+option = "dlss.model"
+map = { app = "@keep", J = "10", K = "11"@PRESET_MAP@ }

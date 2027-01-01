@@ -10,6 +10,8 @@ struct Settings {
     bool swapEyes = false;
     bool protectHud = true;
     bool dlaa = false;
+    int scale = 0;
+    int requestedMode() const { return dlaa ? 6 : scale; }
     int model = 0;
     int mfg = 0;
     int mfgHz = 0;

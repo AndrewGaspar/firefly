@@ -16,6 +16,7 @@ parser.add_argument("--neural", action="store_true", help="check a private build
 parser.add_argument("mod", choices=games, nargs="?")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
+version = re.search(r"project\(firefly VERSION ([\d.]+)", (root / "CMakeLists.txt").read_text())[1]
 build = root / ("build-latest" if args.latest_dlss else "build")
 if args.streamline:
     if not args.latest_dlss or args.mod == "firefly":
@@ -46,6 +47,7 @@ def verify_options(schema):
     prepares_mfg = not jackson and args.latest_dlss
     for key, expected in {
         "dlss.dlaa": True,
+        "dlss.scale": True,
         "dlss.model": jackson or args.latest_dlss,
         "dlss.mfg": supports_mfg,
         "dlss.prepare_mfg": prepares_mfg,
@@ -60,10 +62,33 @@ def verify_options(schema):
         offered = [v["value"] for v in option["values"]]
         require(offered == list(map(str, values)), f"unexpected {key} choices {offered}")
 
+    providers = schema.get("provides", {})
+
+    def provider(tweak, key, values, when=None):
+        rule = providers.get(tweak, {})
+        require(rule.get("option") == key, f"missing or incorrect {tweak} provider")
+        require(rule.get("map") == {"app": "@keep", **values}, f"incorrect {tweak} mapping")
+        require(rule.get("when") == opts[key].get("when") == when, f"incorrect {tweak} condition")
+
+    scale = {"dlaa": "6", "quality": "3", "balanced": "2", "performance": "1", "ultra_performance": "4"}
+    choices("dlss.scale", ["0", *scale.values()])
+    provider("dlss.sr.scale", "dlss.scale", scale, {"dlss.dlaa": False})
+    require(any(rule.get("tweak") == "dlss.sr.scale" and rule.get("when") == {"dlss.dlaa": True}
+                for rule in schema.get("conflicts", [])), "missing Force DLAA conflict")
+    require(("dlss.sr.model" in providers) == ("dlss.model" in opts), "incorrect model provider availability")
+    require(("dlss.fg.frames" in providers) == supports_mfg, "incorrect MFG provider availability")
     if "dlss.model" in opts:
-        choices("dlss.model", [0, 10, 11, 12, 13] if args.latest_dlss else [0, 10, 11])
+        presets = {"J": "10", "K": "11"}
+        if args.latest_dlss:
+            presets.update(L="12", M="13")
+        choices("dlss.model", ["0", *presets.values()])
+        provider("dlss.sr.model", "dlss.model", presets)
     if supports_mfg:
-        choices("dlss.mfg", range(7 if args.streamline else 5))
+        stop = 7 if prepares_mfg or args.streamline else 5
+        require(opts["dlss.mfg"].get("experimental") is True, "MFG must be marked experimental")
+        choices("dlss.mfg", range(stop))
+        provider("dlss.fg.frames", "dlss.mfg", {f"{n}x": str(n) for n in range(2, stop)},
+                 {"dlss.prepare_mfg": True} if prepares_mfg else None)
     if prepares_mfg:
         cap = opts["dlss.mfg_hz"]
         require((cap["min"], cap["max"], cap["default"]) == (60, 480, 0), "incorrect frame cap")
@@ -78,7 +103,7 @@ def verify_options(schema):
 
     restart = {"dlss.prepare_mfg"} if prepares_mfg else set()
     if jackson and not args.streamline:
-        restart.add("dlss.dlaa")
+        restart.update(("dlss.dlaa", "dlss.scale"))
     for key, option in opts.items():
         apply = "restart" if key in restart else "live"
         require(option["apply"] == apply, f"{key} must declare apply = {apply!r}")
@@ -95,6 +120,7 @@ for name in [args.mod] if args.mod else games:
     files = package / "files"
     manifest = tomllib.loads((package / "quiver-mod.toml").read_text())
     options = tomllib.loads((package / "quiver-options.toml").read_text())
+    require(manifest.get("version") == version, f"stale package, expected version {version}")
     require(manifest["id"] == options["surface"] == name, "incorrect mod identity")
     require(manifest["games"] == [games[name]], "incorrect game")
     require(manifest["launch"]["dll"]["dxgi"] == "n,b", "missing native dxgi override")
@@ -130,7 +156,10 @@ for name in [args.mod] if args.mod else games:
         require(not diff, f"unexpected or missing entries under {folder}: {sorted(diff)}")
     for item in metadata | payload:
         other = (package if item in metadata else files) / item
+        require(not other.is_symlink() and not (lab / item).is_symlink(), f"unexpected symlink for {item}")
         require(filecmp.cmp(lab / item, other, shallow=False), f"lab and package disagree on {item}")
+    for item in ("dxgi.dll", f"{name}.ini", "quiver-mod.toml", "quiver-options.toml"):
+        require(filecmp.cmp(lab / item, build / name / item, shallow=False), f"stale copy of {item}")
 
     pe = subprocess.check_output(["x86_64-w64-mingw32-objdump", "-p", files / "dxgi.dll"], text=True)
     require("pei-x86-64" in pe, "expected 64-bit PE")

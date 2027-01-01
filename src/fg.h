@@ -8,10 +8,12 @@ using Present = HRESULT (STDMETHODCALLTYPE *)(IDXGISwapChain*, UINT, UINT);
 // Firefly startup choice and readouts from its first successful proxy blit.
 bool requested();
 bool prepared();
+const char* presentationIssue(); // null if no known incompatibility
 unsigned maxMultiplier();
 float presentationRatio();
 bool tracking(); // install command queue markers for either optional path
 void colorSpace(DXGI_COLOR_SPACE_TYPE value);
+bool neuralAllowed(); // build eligibility before startup options are loaded
 bool neuralAvailable();
 bool neuralActive();
 void initialize(ID3D12CommandQueue* queue);

@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Check Quiver Tweaks routing with a private daemon, synthetic game and mock SDK peer."""
+import argparse
+import json
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+import tomllib
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+
+CLI = shutil.which("quiver")
+DAEMON = shutil.which("quiverd")
+GAME = "3539"
+PROFILE = "Provider"
+
+
+def fixture(root, package):
+    # Follow Quiver's scratch-machine convention. Share no user config, store,
+    # sockets, accounts, game files or session with the installed launcher.
+    for part in ("home", "data/quiver", "config", "state", "cache", "run", "tmp",
+                 "shm", "secrets", "game", "prefix", "mod", "sdk"):
+        (root / part).mkdir(parents=True)
+    data = root / "data" / "quiver"
+    (data / "accounts.json").write_text('{"accounts":[]}')
+    (data / "config.json").write_text(json.dumps({
+        "library": str(root / "lib"), "prefixes": str(root / "pfx"),
+        "proton": str(root / "proton"), "sdk_source": str(root / "sdk"),
+        "save_backups": str(root / "backups"), "report_playtime": False, "steam_offers": False,
+    }))
+    (data / "games.json").write_text(json.dumps({"games": [{
+        "product_id": int(GAME), "name": "Provider test", "exe": "game.exe",
+        "install_dir": str(root / "game"), "prefix": str(root / "prefix"),
+    }]}))
+    (root / "game/game.exe").write_text("fixture")
+    (root / "sdk/uplay_r164.dll").write_text("fixture")
+    schema = tomllib.loads((package / "quiver-options.toml").read_text())
+    mod = schema["surface"]
+    assert mod in ("firefly", "jackson")
+    shutil.copy(package / "quiver-options.toml", root / "mod")
+    shutil.copy(package / "files" / f"{mod}.ini", root / "mod")
+    return schema
+
+
+def environment(root):
+    env = {
+        "PATH": "/usr/bin:/bin", "HOME": str(root / "home"), "TMPDIR": str(root / "tmp"),
+        "XDG_RUNTIME_DIR": str(root / "run"), "QUIVER_SHM_ROOT": str(root / "shm"),
+        "QUIVER_SCRATCH_SECRETS": str(root / "secrets"), "QUIVER_LAB_PODMAN": str(root / "no-podman"),
+        "QUIVER_BROKER": "127.0.0.1:0", "QUIVER_REMOTE_MDNS": "0", "QUIVER_WAKE_TO": "127.0.0.1:9",
+        "QUIVER_TAILNET_FAKE": str(root / "no-tailnet.json"), "QUIVER_AUTO_RESTART": "0",
+        "QUIVER_SIGHT_SPAWN": "0",
+    }
+    for key in ("data", "config", "state", "cache"):
+        env[f"XDG_{key.upper()}_HOME"] = str(root / key)
+    return env
+
+
+@contextmanager
+def launch(root, env):
+    sock = root / "run/quiver/quiverd.sock"
+    sock.unlink(missing_ok=True)
+    with (root / "server.log").open("w") as log:
+        server = subprocess.Popen([DAEMON], env=env, stderr=log, stdout=log, cwd=root)
+        try:
+            for _ in range(120):
+                if server.poll() is not None:
+                    break
+                if sock.exists():
+                    yield
+                    return
+                time.sleep(0.05)
+            raise RuntimeError((root / "server.log").read_text()[-500:])
+        finally:
+            server.terminate()
+            server.wait(5)
+
+
+def test(root, package):
+    schema = fixture(root, package)
+    mod = schema["surface"]
+    env = environment(root)
+
+    def quiver(*args):
+        result = subprocess.run([CLI, "--source", "agent:firefly", *args], capture_output=True,
+                                text=True, env=env, cwd=root, timeout=20)
+        if result.returncode:
+            raise RuntimeError(f"{args}: {result.stderr}")
+        return result.stdout
+
+    def plan():
+        result = json.loads(quiver("tweaks", "plan", GAME, "--profile", PROFILE, "--json"))
+        assert "DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE" not in result.get("env", {})
+        return {entry["id"]: entry["planned"] for entry in result["entries"]}
+
+    def edit(*args):
+        quiver("mods", GAME, "options", "set", mod, *args, "--profile", PROFILE)
+
+    with launch(root, env):
+        quiver("mods", GAME, "install", str(root / "mod"), "--name", mod)
+        quiver("profiles", GAME, "create", PROFILE, "--blank", "--shared-settings", "--mods", mod)
+        if mod == "firefly":
+            edit("dlss.prepare_mfg=true")
+        quiver("tweaks", "set", GAME, "dlss.sr.model=M", "dlss.sr.scale=quality", "--profile", PROFILE)
+        selected = plan()
+        assert selected["dlss.sr.model"]["value"] == "13", selected
+        assert selected["dlss.sr.scale"]["value"] == "3", selected
+        edit("dlss.dlaa=true")
+        assert plan()["dlss.sr.scale"]["kind"] == "blocked"
+        edit("dlss.dlaa=", "dlss.scale=2")
+        assert plan()["dlss.sr.scale"]["value"] == "2"
+        edit("dlss.scale=")
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    env.update(QUIVER_BROKER=f"127.0.0.1:{port}", QUIVER_TEST_SESSION=f"{GAME}:{PROFILE}:/")
+    with launch(root, env):
+        info = json.loads(quiver("mods", GAME, "options", "list", "--profile", PROFILE, "--json"))[0]
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as peer, peer.makefile("rb") as stream:
+            def send(value):
+                peer.sendall(json.dumps(value).encode() + b"\n")
+
+            send({"mod_channel": {"uplay_id": int(GAME), "session": info["live"]["session"], "conn": 1}})
+            assert json.loads(stream.readline()) == "ok"
+            send({"t": "hello", "proto": 3, "sdk": "quiver_mod.h 3.5", "mod": mod, "caps": ["options"]})
+            assert json.loads(stream.readline())["t"] == "welcome"
+            live = [key for key, spec in schema["option"].items() if spec["apply"] == "live"]
+            send({"t": "options", "ids": live})
+            changes = [
+                ("dlss.sr.scale=balanced", "dlss.scale", "2"),
+                ("dlss.sr.scale=performance", "dlss.scale", "1"),
+                ("dlss.sr.scale=ultra_performance", "dlss.scale", "4"),
+                ("dlss.sr.scale=dlaa", "dlss.scale", "6"),
+                ("dlss.sr.scale=app", "dlss.scale", "0"),
+                ("dlss.sr.model=K", "dlss.model", "11"),
+                ("dlss.fg.frames=3x", "dlss.mfg", "3"),
+            ]
+            if "6x" in schema["provides"]["dlss.fg.frames"]["map"]:
+                changes.append(("dlss.fg.frames=6x", "dlss.mfg", "6"))
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                for change, key, value in changes:
+                    task = worker.submit(quiver, "tweaks", "set", GAME, change, "--profile", PROFILE)
+                    message = json.loads(stream.readline())
+                    assert message["t"] == "set" and message["values"][key]["text"] == value, message
+                    send({"t": "ack", "seq": message["seq"]})
+                    assert "applied live" in task.result()
+    print(f"{mod} Tweaks provider and live routing passed")
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("package", type=Path, nargs="*", default=[
+    Path("build-latest/firefly/package"), Path("build-sl214/jackson/package")])
+for package in parser.parse_args().package:
+    with tempfile.TemporaryDirectory(prefix="quiver-test-") as folder:
+        test(Path(folder), package)

@@ -20,6 +20,7 @@ unsigned maxFrameMultiplier() { return limit; }
 bool gameFrameGenerationEnabled() { return fgEnabled; }
 bool superResolutionActive() { return false; }
 bool appliedDlaa() { return false; }
+int appliedMode() { return 0; }
 int appliedModel() { return 0; }
 float presentationRatio() { return 0; }
 }
@@ -27,11 +28,20 @@ namespace stereo { bool hasDepth() { return false; } }
 namespace fg {
 bool ready;
 bool neural;
+bool neuralAllowed() {
+#ifdef LOCAL_DLSSNR
+    return true;
+#else
+    return false;
+#endif
+}
 bool neuralAvailable() { return neural; }
 bool neuralActive() { return false; }
 bool requested() { return ready; }
 bool prepared() { return ready; }
-unsigned maxMultiplier() { return 4; }
+const char* blocker;
+const char* presentationIssue() { return blocker; }
+unsigned maxMultiplier() { return 6; }
 float presentationRatio() { return 0; }
 }
 namespace audio {
@@ -54,7 +64,6 @@ bool supported;
 bool available() { return supported; }
 bool canRefresh;
 bool canRefreshDlss() { return canRefresh; }
-bool canRefreshDlaa() { return canRefresh; }
 bool nativeFgDisabled() { return !dlss::fgEnabled; }
 bool fsrFrameGeneration() { return false; }
 }
@@ -181,8 +190,12 @@ int main() {
         send(R"({"t":"set","seq":11,"values":{"dlss.dlaa":{"text":"1"},"audio.master":{"text":"0.4"},"audio.music":{"text":"0.75"},"audio.sfx":{"text":"0.25"},"audio.dialog":{"text":"0.8"},"audio.movie":{"text":"0"}}})");
         assert(receive().find("rejected") == std::string::npos && settings::get().dlaa);
         assert(audio::master == 0.4f && audio::music == 0.75f && audio::sfx == 0.25f && audio::dialog == 0.8f && audio::movie == 0.f);
-        send(R"({"t":"set","seq":12,"values":{"dlss.dlaa":{"text":"0"}}})");
-        assert(receive().find("rejected") == std::string::npos && !settings::get().dlaa);
+        send(R"({"t":"set","seq":23,"values":{"dlss.scale":{"text":"2"}}})");
+        assert(receive().find("Force DLAA") != std::string::npos && settings::get().requestedMode() == 6);
+        send(R"({"t":"set","seq":12,"values":{"dlss.scale":{"text":"2"},"dlss.dlaa":{"text":"0"}}})");
+        assert(receive().find("rejected") == std::string::npos && settings::get().requestedMode() == 2);
+        send(R"({"t":"set","seq":24,"values":{"dlss.scale":{"text":"5"}}})");
+        assert(receive().find("rejected") != std::string::npos && settings::get().requestedMode() == 2);
         graphics::canRefresh = false;
         if (latest) {
             send(R"({"t":"set","seq":13,"values":{"dlss.mfg":{"text":"3"}}})");
@@ -192,8 +205,12 @@ int main() {
             assert(receive().find("rejected") != std::string::npos && !settings::get().mfgHz);
             send(R"({"t":"set","seq":22,"values":{"dlss.mfg_hz":{"text":"240"}}})");
             assert(receive().find("rejected") == std::string::npos && settings::get().mfgHz == 240);
-            send(R"({"t":"set","seq":14,"values":{"dlss.mfg":{"text":"4"}}})");
-            assert(receive().find("rejected") == std::string::npos && settings::get().mfg == 4);
+            fg::blocker = "Turn off HDR";
+            send(R"({"t":"set","seq":25,"values":{"dlss.mfg":{"text":"6"}}})");
+            assert(receive().find("Turn off HDR") != std::string::npos && !settings::get().mfg);
+            fg::blocker = nullptr;
+            send(R"({"t":"set","seq":14,"values":{"dlss.mfg":{"text":"6"}}})");
+            assert(receive().find("rejected") == std::string::npos && settings::get().mfg == 6);
             send(R"({"t":"set","seq":15,"values":{"dlss.mfg":{"text":"0"}}})");
             assert(receive().find("rejected") == std::string::npos && !settings::get().mfg);
         }

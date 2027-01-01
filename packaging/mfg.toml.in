@@ -14,6 +14,11 @@ default = "0"
 experimental = true
 apply = "live"
 
+[provides."dlss.fg.frames"]
+option = "dlss.mfg"
+@MFG_CONDITION@
+map = { app = "@keep", "2x" = "2", "3x" = "3", "4x" = "4"@MULTIPLIER_MAP@ }
+
 [metric.generation]
 kind = "text"
 label = "Frame generation request"

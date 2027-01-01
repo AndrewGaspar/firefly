@@ -11,6 +11,27 @@ quiver mods steam:1888930 options set firefly graphics.film_grain=-1 graphics.mo
 
 For Part II, substitute `steam:2531310`, `jackson` and `"Jackson Stereo"`. Omit `--live-only` to save the change.
 
+## Quiver Tweaks and DLSS
+
+Quiver can route its standard Tweaks controls to the active mod. In a compatible profile, **Tweaks** and **Options** use the same controls during play. Quiver omits the matching driver override for that profile. A setting you chose explicitly in **Options** takes priority over Tweaks. Reset the option to let Tweaks control it again.
+
+| Quiver Tweak | Mod option | Available values |
+| --- | --- | --- |
+| `dlss.sr.scale` | `dlss.scale` | Game, DLAA, Quality, Balanced, Performance, Ultra Performance |
+| `dlss.sr.model` | `dlss.model` | J and K in stock Jackson, J through M with updated runtimes |
+| `dlss.fg.frames` | `dlss.mfg` | 2× through 4× in Jackson, up to 6× with updated Streamline or in prepared Firefly |
+
+Turn off **Force DLAA** to change the render resolution. This switch preserves the native-resolution lock in older profiles. Disable frame generation before changing render resolution. Firefly and Jackson with updated Streamline rebuild rendering resources during play. Stock Jackson requires a restart to change resolution. The mod leaves custom ratios, automatic preset selection via **Recommended (latest)** and dynamic generation unsupported.
+
+For example, after installing Firefly with updated runtimes, check the launch plan and select Balanced with preset K in the stereo profile.
+
+```sh
+quiver tweaks plan steam:1888930 --profile "Firefly Stereo"
+quiver tweaks set steam:1888930 dlss.sr.scale=balanced dlss.sr.model=K --profile "Firefly Stereo"
+```
+
+Check that the plan names Firefly or Jackson as the provider. An explicit environment variable in the launch profile or Steam can still affect the driver's final choice. Updating runtime libraries and changing the launch environment require a restart.
+
 ## Camera comfort
 
 Both controls apply during play. Use `comfort.camera_shake=0` to suppress shake, or choose a fraction such as 0.5 for half the strength. Adjust `comfort.fov_scale` from 0.90 to 1.15 to narrow or widen the field of view. The game can still override the view for a specific camera. Return either control to 1 for the game's normal behavior.
