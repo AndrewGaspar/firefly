@@ -17,6 +17,7 @@
 #include <string_view>
 #include "clock_pair.h"
 #include "jackson_eyes.h"
+#include "material_clock.h"
 
 namespace eyes {
 namespace {
@@ -135,6 +136,9 @@ using Constants = void (*)(void *, const RenderFrame *, void *, void *, void *);
 Setter setter;
 Prepare prepare;
 Constants constants;
+Constants material;
+constexpr Site materialBuilder{0x17a4da0, 0x240a, 0x1b94e9b2};
+constexpr DWORD materialReturn = 0x132b277;
 Rebuild rebuild;
 struct Pose {
     uint64_t number{}, pair{};
@@ -340,6 +344,34 @@ void setup(void *dst, const RenderFrame *record, void *a, void *b, void *c) {
                now.stableProjection[8], now.otherProjection[8], now.worldToClip[0], now.worldToClip[4],
                now.worldToClip[8], now.worldToClip[12], now.lensTransform.z, now.lensTransform.w);
 }
+// Jackson's main scene rotates shader time even on the held render.
+// Keep the native current time, auxiliary clocks and all other passes intact.
+void setupMaterial(void *dst, const RenderFrame *record, void *a, void *b, void *c) {
+    material(dst, record, a, b, c);
+    if (!installed || __builtin_return_address(0) != image + materialReturn ||
+        !record || !dst || !a)
+        return;
+    const auto f = frame(record->number);
+    if (!f.stereo)
+        return;
+    auto *out = static_cast<BYTE *>(dst);
+    const auto *in = reinterpret_cast<const BYTE *>(record);
+    uint64_t ticks;
+    float dt, now, before;
+    std::memcpy(&ticks, in + 0x6910, sizeof ticks);
+    std::memcpy(&dt, in + 0x6920, sizeof dt);
+    std::memcpy(&now, out + 0x2e0, sizeof now);
+    std::memcpy(&before, out + 0x2f0, sizeof before);
+    static std::array<MaterialClock, capacity> clocks{};
+    std::lock_guard lock(cameraMutex);
+    const bool applied = clocks[f.pair % capacity].update(
+        f, reinterpret_cast<uintptr_t>(dst), ticks, dt, now, before);
+    if (applied)
+        std::memcpy(out + 0x2f0, &before, sizeof before);
+    if (trace)
+        modLog("pair-material frame=%llu pair=%llu eye=%u time=%.9g previous=%.9g applied=%u",
+               f.number, f.pair, f.eye, now, before, unsigned(applied));
+}
 template <typename F> bool hook(Site site, F replacement, F &original) {
     auto status = MH_CreateHook(image + site.rva, reinterpret_cast<void *>(replacement),
                                 reinterpret_cast<void **>(&original));
@@ -370,6 +402,11 @@ bool installCameras() {
     };
     if (!calls(layout.currentCall, layout.current) || !calls(layout.priorCall, layout.prior))
         return false;
+    if constexpr (!partOne) {
+        if (!materialBuilder.matches() || !calls(materialReturn, materialBuilder) ||
+            !hook(materialBuilder, setupMaterial, material))
+            modLog("Jackson material clock unavailable, using native shader times");
+    }
     rebuild = reinterpret_cast<Rebuild>(image + layout.rebuild.rva);
     return hook(layout.setter, setCamera, setter) && hook(layout.prepare, prepareFrame, prepare) &&
            hook(layout.constants, setup, constants) && hook(layout.current, getCurrent, current) &&
