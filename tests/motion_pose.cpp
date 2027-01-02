@@ -24,7 +24,52 @@ Camera camera(bool right, float angle = 0) {
     c.basis[3][2] = x;
     return c;
 }
+void offAxisPose() {
+    // Translation plus a moving optical centre and focal length. Both
+    // current eyes look left of centre and both prior eyes look right.
+    auto tracked = [](bool right, float x, float y, float scale) {
+        auto c = camera(right);
+        auto& p = c.matrices[0];
+        c.basis[0][0] += 3.f * x / p[0];
+        c.basis[0][1] += 3.f * y / p[5];
+        c.basis[0][2] += 3.f * (1 - scale);
+        p[0] *= scale;
+        p[5] *= scale;
+        p[8] += x;
+        p[9] += y;
+        return c;
+    };
+    auto l = tracked(false, -.035f, .044f, 1.02f), r = tracked(true, -.035f, .044f, 1.02f);
+    auto b = tracked(false, .02f, -.01f, .99f), a = tracked(true, .02f, -.01f, .99f);
+    const auto& p = r.matrices[0];
+    const auto& q = a.matrices[0];
+    const float dx = r.basis[0][0] - a.basis[0][0];
+    const float dy = r.basis[0][1] - a.basis[0][1];
+    const float dz = r.basis[0][2] - a.basis[0][2];
+    float m[16]{};
+    assert(!pose::stable(m, l, r, b, a, 3840, 2160)); // identity would discard head movement
+    auto& sl = r.matrices[3];
+    sl[0] = q[0] / p[0];
+    sl[5] = q[5] / p[5];
+    sl[8] = (dx * q[0] + dz * q[8]) / p[14];
+    sl[9] = (dy * q[5] + dz * q[9]) / p[14];
+    sl[11] = dz / p[14];
+    sl[12] = q[8] - sl[0] * p[8];
+    sl[13] = q[9] - sl[5] * p[9];
+    assert(pose::stable(m, l, r, b, a, 3840, 2160));
+    for (double z : {.45, 3., 90.}) {
+        const double x = -.12 * z, y = .076 * z;
+        auto clip = [&](int j) {
+            return m[j] * (x / z * p[0] + p[8]) + m[j + 4] * (y / z * p[5] + p[9]) +
+                   m[j + 8] * p[14] / z + m[j + 12];
+        };
+        assert(std::abs(clip(0) / clip(3) - ((x + dx) / (z + dz) * q[0] + q[8])) < 1.e-6);
+        assert(std::abs(clip(1) / clip(3) - ((y + dy) / (z + dz) * q[5] + q[9])) < 1.e-6);
+        assert(std::abs(clip(3) - (z + dz) / z) < 1.e-6);
+    }
+}
 int main() {
+    offAxisPose();
     auto l = camera(false), r = camera(true);
     auto b = l, a = r;
     float m[16]{};

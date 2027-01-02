@@ -17,6 +17,49 @@ double project(double x, double z, int eye) {
     return .5 + .5 * (p00 * (x - baseline) / z + shift);
 }
 
+void headTravel() {
+    // Independent world-to-UV projection. The engine leaves the physical
+    // baseline fixed, changing both focal length and distance from the glass.
+    struct Head {
+        double x, y;
+        float k;
+        double depth(double z) const { return z - (1. - k) * convergence; }
+        double u(double worldX, double z, int eye) const {
+            const double shift = x + eye * separation;
+            return .5 + .5 * (p00 * k * (worldX - shift * convergence / p00) / depth(z) + shift);
+        }
+        double v(double worldY, double z) const {
+            constexpr double p11 = 2.4;
+            return .5 - .5 * (p11 * k * (worldY - y * convergence / p11) / depth(z) + y);
+        }
+    };
+    const Head previous{.12, -.2, .99f};
+    for (const auto cur : {Head{-.21, .03, 1.02f}, Head{-.1, -.2, .99f},
+                           Head{.12, .15, .99f}, Head{.12, -.2, 1.03f}}) {
+        for (double z : {1., 3., 5.5, 20.}) {
+            const auto left = cur.u(.05, z, -1), right = cur.u(.05, z, 1);
+            const auto d = disparityUV(separation, convergence * cur.k, 1 / cur.depth(z));
+            assert(abs(left - right - d) < 1.e-7);
+            if (z == convergence) {
+                assert(abs(right - previous.u(.05, z, 1)) < 1.e-7);
+                assert(abs(cur.v(.08, z) - previous.v(.08, z)) < 1.e-7);
+            }
+            const auto previousW = previous.depth(z) / cur.depth(z);
+            const auto delta = motionDeltaUV(separation, convergence * cur.k, 1 / cur.depth(z),
+                                             previousW, previous.k / cur.k);
+            for (double dz : {-.005, 0., .005}) {
+                const double oldZ = z + dz;
+                const auto leftMove = previous.u(.06, oldZ, -1) - left;
+                const auto rightMove = previous.u(.06, oldZ, 1) - right;
+                const auto axial = axialDeltaUV(separation * convergence * previous.k, 3840,
+                                                1 / previous.depth(z), 1 / previous.depth(oldZ),
+                                                1 / previous.depth(oldZ));
+                assert(abs(leftMove + delta + axial - rightMove) < 1.e-7);
+            }
+        }
+    }
+}
+
 void transfer() {
     for (float z : {.45f, 1.f, 3.f, 5.65f, 10.f, 100.f}) {
         for (double x : {-.32 * z, 0., .32 * z}) {
@@ -208,12 +251,38 @@ void guards() {
     assert(!ready());
     p[11] = 1;
     assert(ready());
+    assert(c.previousConvergence == convergence && c.previousScaleRatio == 1);
+    l.headX = r.headX = -.1f;
+    l.headY = r.headY = .15f;
+    l.headScale = r.headScale = 1.125f;
+    l.previousHeadScale = r.previousHeadScale = 1.1f;
+    assert(!ready()); // camera still describes a centred head
+    p[8] = l.headX - separation;
+    b.matrices[0][8] = r.headX + separation;
+    p[9] = b.matrices[0][9] = l.headY;
+    assert(ready());
+    assert(c.convergence == convergence * r.headScale);
+    assert(c.previousConvergence == convergence * r.previousHeadScale);
+    assert(c.previousScaleRatio == r.previousHeadScale / r.headScale);
+    l.previousHeadScale = 1.f;
+    assert(!ready());
+    l.previousHeadScale = r.previousHeadScale;
+    for (float invalid : {0.f, .49f, 1.51f, INFINITY, NAN}) {
+        l.headScale = r.headScale = invalid;
+        assert(!ready());
+        l.headScale = r.headScale = 1.f;
+        l.previousHeadScale = r.previousHeadScale = invalid;
+        assert(!ready());
+        l.previousHeadScale = r.previousHeadScale = 1.f;
+    }
+    assert(ready());
     b.matrices[3][10] = std::numeric_limits<float>::quiet_NaN();
     assert(!ready());
 }
 } // namespace
 
 int main() {
+    headTravel();
     transfer();
     slantedSurface();
     axialTest();

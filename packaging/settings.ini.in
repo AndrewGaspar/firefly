@@ -7,6 +7,16 @@ max_crossed=0.02
 swap_eyes=0
 protect_hud=1
 
+[head]
+mode=off
+recentre=keep
+motion=1
+reach=200
+aim=hold
+screen_width=597
+distance=600
+centre=0,0,0
+
 [comfort]
 camera_shake=1
 fov_scale=1

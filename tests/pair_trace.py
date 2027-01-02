@@ -25,6 +25,8 @@ def parse(lines):
         fields = dict(re.findall(r"(\w+)=([^\s]+)", payload))
         if "frame" not in fields:
             continue
+        if name == "pair-camera" and (stamp := re.match(r"\[(\d+) ", line)):
+            fields["tick"] = int(stamp[1])
         if name == PRESENT:
             presents.append(fields)
         else:
@@ -39,8 +41,13 @@ def vec(row, field):
     return values
 
 
-def check(lines, first=None, last=None, minimum=10, zero=False, dlss=True, gpu=False):
-    frames, presents = parse(lines)
+def check(lines, first=None, last=None, minimum=10, zero=False, dlss=True, gpu=False, render_size=None):
+    return analyze(*parse(lines), first, last, minimum, zero, dlss, gpu, render_size)
+
+
+def analyze(frames, presents, first=None, last=None, minimum=10, zero=False, dlss=True, gpu=False, render_size=None):
+    if render_size and (not dlss or min(render_size) < 1):
+        raise ValueError("jitter checks require DLSS and a positive input size")
     errors = Counter()
     examples = {}
     maxima = Counter()
@@ -132,9 +139,25 @@ def check(lines, first=None, last=None, minimum=10, zero=False, dlss=True, gpu=F
                     tolerance = max(1e-5, 6e-6 * math.hypot(*origin))
                     limit("streamline_origin_error", math.dist(position, origin), tolerance)
                     px, py = map(float, actual["proj"].split(","))
-                    limit("streamline_projection_error", math.hypot(px - float(camera["shift"]), py), 1e-5)
+                    # The convergence shift is relative to the shared window.
+                    # SL receives the unjittered projection of the whole view.
+                    sx = float(camera.get("headX", 0)) + float(camera["shift"])
+                    sy = float(camera.get("headY", 0))
+                    limit("streamline_projection_error", math.hypot(px - sx, py - sy), 1e-5)
                     jx, jy = map(float, actual["jitter"].split(","))
                     jitters.append((jx, jy))
+                    if render_size:
+                        w, h = render_size
+                        limit("jitter_error_px", math.hypot((float(camera["p20"]) - sx) * w / 2 - jx,
+                                                           (sy - float(camera["p21"])) * h / 2 - jy), .005)
+                    if "headScale" in actual:
+                        for field in ("headX", "headY", "headScale", "p00", "p11"):
+                            expected = float(camera[field])
+                            limit("streamline_" + field, abs(float(actual[field]) - expected),
+                                  6e-6 * max(1, abs(expected)))
+                        if reset or previous:
+                            prior_scale = float(camera["headScale"]) if reset else previous["scale"]
+                            limit("previous_scale_error", abs(float(actual["previousHeadScale"]) - prior_scale), 1e-5)
                     history = event("DLSS history", number, eye)
                     handle = int(history["handle"], 16)
                     require(handle != 0 and history["twin"] == "1" and int(history["result"], 0) == 1,
@@ -165,7 +188,32 @@ def check(lines, first=None, last=None, minimum=10, zero=False, dlss=True, gpu=F
             limit("center_drift", math.dist(ca, cb), 1e-5)
             midpoint = [(x + y) / 2 for x, y in zip(oa, ob)]
             tolerance = max(1e-5, max(map(abs, ca)) * 3e-7)
-            limit("asymmetric_origin", math.dist(ca, midpoint), tolerance)
+            target = ca
+            if any("headX" in side or "headScale" in side for side in cameras):
+                stats["window_pairs"] += 1
+                for field in ("headX", "headY", "headScale", "convergence", "separation", "p11"):
+                    limit(field + "_skew", abs(float(a[field]) - float(b[field])), 1e-6)
+                for field in ("axisX", "up", "axis", "headCenter"):
+                    limit(field + "_skew", math.dist(vec(a, field), vec(b, field)), 1e-5)
+                target = vec(a, "headCenter")
+                x, y, k = (float(a[field]) for field in ("headX", "headY", "headScale"))
+                c, sep = float(a["convergence"]), float(a["separation"])
+                p00, p11 = float(a["p00"]), float(a["p11"])
+                if not (abs(x) <= .90001 and abs(y) <= .90001 and .5 <= k <= 1.5 and
+                        0 < c < math.inf and -math.inf < p00 < 0 < p11 < math.inf):
+                    raise ValueError("invalid window camera")
+                # Both projection scales include the axial factor k. Undo it
+                # to reconstruct the world translation at the glass plane.
+                axes = [vec(a, name) for name in ("axisX", "up", "axis")]
+                move = (x * c * k / p00, y * c * k / p11, (1 - k) * c)
+                expected = [v + sum(t * axis[i] for t, axis in zip(move, axes)) for i, v in enumerate(ca)]
+                limit("window_translation", math.dist(expected, target), tolerance)
+                for sign, side, origin in ((-1, a, oa), (1, b, ob)):
+                    shift = 0 if zero else sign * sep
+                    limit("window_separation", abs(float(side["shift"]) - shift), 1e-6)
+                    position = [v + shift * c * k / p00 * dx for v, dx in zip(target, axes[0])]
+                    limit("window_eye_position", math.dist(origin, position), tolerance)
+            limit("asymmetric_origin", math.dist(target, midpoint), tolerance)
             distance = math.dist(oa, ob)
             limit("baseline_error", abs(distance - 2 * abs(float(a["offset"]))), 2 * tolerance)
             require(distance <= tolerance if zero else distance > tolerance, "unexpected camera separation")
@@ -180,7 +228,7 @@ def check(lines, first=None, last=None, minimum=10, zero=False, dlss=True, gpu=F
             maxima["vertical_jitter"] = max(maxima["vertical_jitter"], abs(float(a["p21"]) - float(b["p21"])))
             previous = dict(pair=current, l=l, r=r, serial=int(right["serial"]), swap=right["swap"],
                             sim=int(clocks[1]["sim"]),
-                            handles=handles)
+                            handles=handles, scale=float(cameras[0].get("headScale", 1)))
             stats["complete"] += 1
         except (KeyError, ValueError, IndexError) as exc:
             require(False, f"missing or malformed record: {exc}")
@@ -210,9 +258,14 @@ def main():
     app.add_argument("--zero", action="store_true", help="Expect paired cameras with a forced zero baseline")
     app.add_argument("--no-dlss", action="store_true", help="Skip DLSS history checks for native AA")
     app.add_argument("--gpu", action="store_true", help="Require matching readback markers for every eye")
+    app.add_argument("--render-size", type=int, nargs=2, metavar=("W", "H"),
+                     help="Check projection jitter against the fixed DLSS input dimensions")
     args = app.parse_args()
+    if args.render_size and (min(args.render_size) < 1 or args.no_dlss):
+        app.error("--render-size requires DLSS and positive dimensions")
     with open(args.log, errors="replace") as log:
-        result = check(log, args.first, args.last, args.minimum, args.zero, not args.no_dlss, args.gpu)
+        result = check(log, args.first, args.last, args.minimum, args.zero, not args.no_dlss, args.gpu,
+                       args.render_size)
     print(json.dumps(result, indent=2))
     return 0 if result["ok"] else 1
 

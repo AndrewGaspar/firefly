@@ -17,6 +17,11 @@ kind = "text"
 label = "Eye pair"
 help = "Shows the last complete camera pair or the reason a pair could not be displayed."
 
+[metric."head.eyes"]
+kind = "text"
+label = "Window view follows"
+help = "Shows tracking and calibration status. Press F8 in the game to centre the view where you sit."
+
 [metric.dlss]
 kind = "text"
 label = "DLSS request"
@@ -29,6 +34,11 @@ label = "Graphics hook"
 id = "stereo"
 title = "Stereoscopic 3D"
 options = ["stereo.enabled", "stereo.method", "stereo.separation", "stereo.convergence", "stereo.swap_eyes", "stereo.max_crossed", "stereo.protect_hud"]
+
+[[page]]
+id = "head"
+title = "Window view"
+options = ["head.mode", "head.recentre", "head.motion", "head.aim", "head.screen_width", "head.distance", "head.reach", "head.centre"]
 
 [[page]]
 id = "comfort"
@@ -63,10 +73,120 @@ title = "Audio"
 options = [@AUDIO_IDS@]
 
 @AUDIO_OPTIONS@
+[option."head.mode"]
+type = "enum"
+label = "Window view"
+help = "Lean to look around objects using your 3D display's eye tracker. Requires Independent cameras and hypxr-eyes. Press F8 to centre the view."
+values = [
+  { value = "off", label = "Off" },
+  { value = "miniature", label = "Miniature world", help = "Keeps the game's framing when centred. Convergence sets the distance to the window." },
+]
+default = "off"
+stereo = { xr = { eyes = "miniature" } }
+follows = "display"
+experimental = true
+apply = "live"
+
+[option."head.recentre"]
+type = "enum"
+label = "Middle of the window view"
+help = "Sit as you play and choose Where I sit now or press F8. Quiver saves the centre for this display. The choice returns to Leave it as it is."
+values = [
+  { value = "keep", label = "Leave it as it is" },
+  { value = "here", label = "Where I sit now" },
+  { value = "middle", label = "In front of the display" },
+]
+default = "keep"
+when = { "head.mode" = "miniature" }
+follows = "display"
+apply = "live"
+
+[option."head.motion"]
+type = "float"
+label = "Head movement"
+help = "How much of your head's movement the picture follows. Start at 1 and reduce it for a steadier view."
+min = 0.0
+max = 2.0
+step = 0.05
+precision = 2
+unit = "×"
+default = 1.0
+when = { "head.mode" = "miniature" }
+follows = "display"
+apply = "live"
+
+[option."head.aim"]
+type = "enum"
+label = "While aiming"
+help = "Choose whether the view follows your head while you aim."
+values = [
+  { value = "hold", label = "Hold still" },
+  { value = "move", label = "Keep moving" },
+]
+default = "hold"
+when = { "head.mode" = "miniature" }
+follows = "display"
+apply = "live"
+
+[option."head.screen_width"]
+type = "float"
+label = "Picture width"
+help = "The physical width of the game picture on your display."
+min = 200.0
+max = 3000.0
+step = 1.0
+precision = 0
+unit = "mm"
+default = 597.0
+level = "advanced"
+when = { "head.mode" = "miniature" }
+follows = "display"
+apply = "live"
+
+[option."head.distance"]
+type = "float"
+label = "Viewing distance"
+help = "Default distance from your eyes to the display when the game uses its usual framing."
+min = 200.0
+max = 3000.0
+step = 10.0
+precision = 0
+unit = "mm"
+default = 600.0
+level = "advanced"
+when = { "head.mode" = "miniature" }
+follows = "display"
+apply = "live"
+
+[option."head.reach"]
+type = "float"
+label = "Movement limit"
+help = "Head movement beyond this distance from the centre has no further effect."
+min = 0.0
+max = 300.0
+step = 10.0
+precision = 0
+unit = "mm"
+default = 200.0
+level = "advanced"
+when = { "head.mode" = "miniature" }
+follows = "display"
+apply = "live"
+
+[option."head.centre"]
+type = "string"
+label = "Your place"
+help = "Right, up and toward you in mm from the middle of the display. Use 0,0,0 for the default viewing distance or press F8 to measure."
+default = "0,0,0"
+level = "advanced"
+when = { "head.mode" = "miniature" }
+follows = "display"
+apply = "live"
+
 [option."stereo.enabled"]
 type = "enum"
 # Keep true/false for saved boolean profiles. The game only packs half SBS.
-stereo = { off = "false", hsbs = "true" }
+stereo = { off = "false", hsbs = "true", xr = { eyes = "true" } }
 label = "Stereo 3D"
 help = "Auto follows the display. Enable packs half side-by-side and Disable returns to mono without changing the stereo method."
 values = [

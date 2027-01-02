@@ -20,11 +20,12 @@ bool objectMoved(float residualSquaredPixels) {
     return residualSquaredPixels > 1.0f;
 }
 
-float motionDeltaUV(float separation, float convergence, float inverseZ, float previousW) {
+float motionDeltaUV(float separation, float convergence, float inverseZ, float previousW,
+                    float previousScaleRatio = 1.0f) {
     // vR = vL + disparity(now) - disparity(previous). Homogeneous W is
-    // previous Z / current Z at a stationary point. Without previous object
-    // depth we can account for the camera component of the depth change.
-    return separation * convergence * inverseZ * (1.0f - 1.0f / previousW);
+    // previous Z / current Z at a stationary point. The two eyes share
+    // X and Y offsets, so only the previous/current lens ratio remains.
+    return separation * convergence * inverseZ * (1.0f - previousScaleRatio / previousW);
 }
 
 // Row q has already been rasterized with the current jitter. The game's

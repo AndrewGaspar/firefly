@@ -12,8 +12,8 @@ import pair_transition
 import pair_views
 
 
-def trace(zero=False):
-    for pair in range(1, 13):
+def trace(zero=False, count=12):
+    for pair in range(1, count + 1):
         reset = int(pair == 1)
         for eye in (0, 1):
             n = pair * 2 + eye

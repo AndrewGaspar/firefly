@@ -1004,11 +1004,11 @@ void capture(List* list, UINT viewport, const eyes::Frame& frame) {
         (mv.height && mv.height != height) || view.paused == 1 || view.ortho == 1) return;
     const int custom = settings::get().requestedMode();
     if (custom >= 33 && !dlss::matchesCustomExtent(custom, width, height)) return;
-    if (frame.stereo && frame.pair % 300 == 1) {
+    if (frame.stereo && frame.pair % 300 == 1 && isolated()) {
         const auto m = cameraMetrics(view, frame);
-        modLog("FG view frame=%llu pair=%llu eye=%u mv=%g,%g shift=%g projError=%g motionError=%g lens=%g jittered=%u dilated=%u",
+        modLog("FG view frame=%llu pair=%llu eye=%u mv=%g,%g shift=%g projError=%g motionError=%g lens=%g jittered=%u dilated=%u shiftError=%g",
                frame.number, frame.pair, frame.eye, view.scale[0], view.scale[1], view.matrices[0][8],
-               m.inverse, m.motion, view.matrices[2][0], view.jittered, view.dilated);
+               m.inverse, m.motion, view.matrices[2][0], view.jittered, view.dilated, m.shift);
     }
     Frame* slot = g.reserve();
     if (!slot) return;
@@ -1147,6 +1147,7 @@ unsigned present(IDXGISwapChain* chain, ID3D12CommandQueue* queue, UINT interval
     bool attempted{};
     if (!frame.stereo || frame.eye) {
         const bool match = !frame.stereo || (completed && left && rendering &&
+            sameHead(left->eye, frame) && sameHead(rendering->eye, frame) &&
             left->owner.Get() == queue && left->rw == rendering->rw && left->rh == rendering->rh);
         if (ready && frame.stereo == wantPair && rendering && rendering->owner.Get() == queue && match && original) {
             const auto m = options.mfg;

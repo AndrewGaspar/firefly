@@ -13,8 +13,10 @@ struct View {
     V position, axis[3];
     bool load(const Camera& left, const Camera& right) {
         const auto& p = right.matrices[0];
+        // A common off-axis shift can put both eyes left of centre.
         if (left.reset == 1 || right.reset == 1 ||
-            !(p[8] > 0 && p[11] == 1 && p[15] == 0 && std::abs(p[0]) > .01 && std::abs(p[5]) > .01 &&
+            !(p[8] > left.matrices[0][8] && p[11] == 1 && p[15] == 0 &&
+              std::abs(p[0]) > .01 && std::abs(p[5]) > .01 &&
               std::abs(p[14]) > 1e-7))
             return false;
         for (const auto& value : p)

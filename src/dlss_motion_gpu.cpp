@@ -145,7 +145,8 @@ ID3D12Resource* record(UINT64 token, List* list) {
         const bool use = historyHeadroom(s.signal, done) && pair.accepted == 1 &&
             prior.usable(s.epoch, GetTickCount64()) &&
             consecutive(old.eye, current.eye) && consecutive(prior.eye[1].eye, pair.eye[1].eye) &&
-            stableLens(old.camera, current.camera) && old.depth && prior.eye[1].depth &&
+            stableLens(old.camera, current.camera, old.eye.headScale, current.eye.headScale) &&
+            old.depth && prior.eye[1].depth &&
             old.depth->GetDesc().Width == size.Width && old.depth->GetDesc().Height == size.Height;
         ::motion::History prev{};
         if (use) {
@@ -156,8 +157,9 @@ ID3D12Resource* record(UINT64 token, List* list) {
         auto* output = s.recorder.record(s.device.Get(), list, pair.descriptors, current.inputs(),
             pair.eye[1].inputs(), UINT(size.Width), size.Height, use ? &prev : nullptr);
         if (output && use) prior.borrower = id;
-        if (trace()) modLog("SR axial pair=%llu prior=%llu bound=%d id=%llu priorFence=%llu lag=%llu",
-                            number, old.eye.pair, int(use && output), id, prior.fence, s.signal - done);
+        if (trace()) modLog("SR axial pair=%llu prior=%llu bound=%d id=%llu priorFence=%llu lag=%llu precise=%d",
+                            number, old.eye.pair, int(use && output), id, prior.fence, s.signal - done,
+                            int(pair.descriptors.precise));
         return output;
     }
     return nullptr;

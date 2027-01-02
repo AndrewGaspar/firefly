@@ -12,6 +12,9 @@ struct Frame {
     float separation{}, convergence{};
     bool suppress{}; // right Present only, input resolution changed between eyes
     bool retired{};  // queued before disable, never combine with new views
+    // Common unjittered NDC displacement and magnification, latched on
+    // the left. The glass plane is convergence * headScale from either eye.
+    float headX{}, headY{}, headScale{1.f}, previousHeadScale{1.f};
 };
 void init();
 bool available();

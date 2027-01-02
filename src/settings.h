@@ -15,6 +15,14 @@ struct Settings {
     float maxCrossed = 0.02f;
     bool swapEyes = false;
     bool protectHud = true;
+    bool headTracking = false;
+    bool holdAim = true;
+    float headMotion = 1.f;
+    // Public head settings use millimetres, the camera consumes metres.
+    float headReach = 0.2f;
+    float panelWidth = 0.597f;
+    float seatDistance = 0.6f;
+    float headCentre[3]{};  // x right, y up, z toward the viewer (0 = seatDistance)
     bool dlaa = false;
     int scale = 0; // 0 game, 1–4 or 6 fixed modes, 33–100 percent
     uint64_t scaleReadyAt = 0;

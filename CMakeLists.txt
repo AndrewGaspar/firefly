@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(firefly VERSION 0.8.2 LANGUAGES C CXX)
+project(firefly VERSION 0.9.0 LANGUAGES C CXX)
 
 option(LATEST_DLSS "Include the optional NVIDIA runtimes from scripts/fetch-dlss" OFF)
 option(STREAMLINE_214 "Package Jackson with the optional Streamline 2.14 runtime" OFF)

@@ -10,6 +10,11 @@ import tomllib
 
 
 RATES = ("base_fps", "generated_fps", "fg_ratio", "fg_active")
+TRACKING = {
+    "off": "Off", "tracked": "Tracking eyes", "centred": "Centred, waiting for viewer",
+    "held": "Tracking lost, holding view", "missing": "Check hypxr-eyes on this display",
+    "measuring": "Measuring centre, hold still", "timeout": "No stable reading, press F8 to retry",
+}
 
 
 def number(value):
@@ -41,6 +46,7 @@ def main():
     mode.add_argument("--depth", action="store_true", help="Require recent legacy depth in half-SBS mode")
     mode.add_argument("--cameras", action="store_true", help="Require a completed independent camera pair")
     parser.add_argument("--dlaa", action="store_true", help="Require a current DLAA submission")
+    parser.add_argument("--tracking", choices=tuple(TRACKING), help="Check the Window view status")
     parser.add_argument("--neural", choices=("off", "original", "subtle", "balanced", "full"),
                         help="Require the original comparison or a specific active neural look")
     parser.add_argument("--style", choices=("A", "B", "C"), help="Require this DLSS 5 neural model")
@@ -86,6 +92,10 @@ def main():
         errors.append(f"Unexpected live control {key}")
 
     metrics = {m["id"]: m for m in conn["metrics"]}
+    if args.tracking:
+        state = metrics.get(f"{surface}.head.eyes", {}).get("value")
+        if state != TRACKING[args.tracking]:
+            errors.append(f"Expected {args.tracking} tracking, got {state!r}")
     for suffix, spec in schema["metric"].items():
         key = f"{surface}.{suffix}"
         metric = metrics.get(key, {})

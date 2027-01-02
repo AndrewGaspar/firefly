@@ -1,6 +1,7 @@
 // Portable checks for the engines' row-vector lens transform.
 #include "../src/eye_camera.h"
 #include "../src/world_lens.h"
+#include "../src/head.h"
 #include <cassert>
 #include <cstring>
 #include <initializer_list>
@@ -12,19 +13,29 @@ void rebuild(Camera *c, const Vec *reference) {
     // Identity pose looking down +Z, with subpixel jitter.
     if (reference)
         c->reference = *reference;
-    c->projection[0] = -c->zoom;
-    c->projection[5] = c->zoom / c->aspect;
+    c->projection[0] = -c->zoom * c->lensTransform.x;
+    c->projection[5] = c->zoom / c->aspect * c->lensTransform.y;
     c->projection[8] = -c->lensTransform.z;
     c->projection[9] = c->lensTransform.w;
     c->projection[11] = 1;
     for (unsigned i = 0; i < 16; i++) {
         c->stableProjection[i] = c->projection[i];
         c->otherProjection[i] = (i == 8 || i == 9) ? 0.f : c->projection[i];
-        c->worldToClipStable[i] = c->worldToClip[i] = c->projection[i];
-        c->otherWorldToClip[i] = c->otherProjection[i];
     }
-    c->worldToClip[12] = c->worldToClipStable[12] = c->otherWorldToClip[12] =
-        -c->position.x * c->projection[0];
+    // The alternate projection is rebuilt with an identity lens.
+    c->otherProjection[0] = -c->zoom;
+    c->otherProjection[5] = c->zoom / c->aspect;
+    auto world = [&](float *m, const float *p) {
+        std::memcpy(m, p, 16 * sizeof(float));
+        m[12] = -c->position.x * p[0] - c->position.z * p[8];
+        m[13] = -c->position.y * p[5] - c->position.z * p[9];
+        m[15] = -c->position.z;
+    };
+    world(c->worldToClip, c->projection);
+    world(c->worldToClipStable, c->stableProjection);
+    world(c->otherWorldToClip, c->otherProjection);
+    std::memcpy(c->relativeToClip, c->projection, sizeof c->projection);
+    std::memcpy(c->otherRelativeToClip, c->otherProjection, sizeof c->projection);
 }
 Camera fixture(float zoom = 1.3333334f) {
     Camera c{};
@@ -39,6 +50,111 @@ Camera fixture(float zoom = 1.3333334f) {
 }
 
 bool close(float a, float b) { return std::abs(a - b) < .000001f; }
+void panelPairTest() {
+    Sequence sequence;
+    PanelPair panel;
+    int count = 0;
+    head::Shift sample{.08f, -.03f, 1.1f};
+    auto observe = [&](bool) { ++count; return sample; };
+    auto next = [&](uint64_t number) {
+        auto f = sequence.begin(number, false, .006f, 3.f);
+        assert(panel.latch(f, observe));
+        assert(panel.latch(f, observe)); // repeated setter
+        return f;
+    };
+    auto l = next(10);
+    assert(l.reset && l.previousHeadScale == l.headScale && count == 1);
+    sample = {-.04f, .12f, .95f};
+    auto r = next(11);
+    assert(r.headX == l.headX && r.headY == l.headY && r.headScale == l.headScale);
+    assert(count == 1 && r.reset);
+    auto nextLeft = next(12);
+    assert(!nextLeft.reset && nextLeft.previousHeadScale == l.headScale);
+    assert(nextLeft.headScale == sample.scale && count == 2);
+    sample.reset = true;
+    assert(!next(13).reset && next(14).reset && next(15).reset && count == 3);
+    assert(!panel.latch(r, observe)); // late duplicate from an old pair
+    sample = {INFINITY, 0, 1};
+    auto invalid = next(18);
+    assert(invalid.reset && invalid.headX == 0 && invalid.headScale == 1);
+    sample = {};
+    assert(next(23).reset); // skipped pair
+}
+void panelProjectionTest() {
+    auto unsupported = fixture();
+    unsupported.jitter = {unsupported.projection[8], unsupported.projection[9], 0, 0};
+    assert(panelLens(unsupported));
+    unsupported.rest[0x10] = 0x40;
+    assert(!panelLens(unsupported));
+    unsupported.rest[0x10] = 0;
+    unsupported.projection[9] += .1f;
+    assert(!panelLens(unsupported));
+    auto old = unsupported;
+    old.projection[0] = 0;
+    assert(!Frustum(unsupported.projection).restore(old.projection, old.worldToClip));
+    assert(old.projection[0] == 0);
+
+    for (float zoom : {.75f, 1.14028f, 1.56968f, 4.166667f})
+        for (float scale : {.5f, .96f, 1.f, 1.15f, 1.5f})
+            for (float x : {-.24f, 0.f, .13f}) {
+                Camera source = fixture(zoom);
+                source.jitter = {source.projection[8], source.projection[9], 0, 0};
+                for (unsigned eye : {0u, 1u}) {
+                    Frame f{10 + eye, 5, eye, true, false, false, .006f, 3.f};
+                    f.headX = x;
+                    f.headY = -.8f * x;
+                    f.headScale = scale;
+                    const auto move = lens(f, source.projection[0]);
+                    auto c = source;
+                    Vec midpoint{};
+                    assert(offset(c, f, rebuild, move, &midpoint));
+                    assert(close(midpoint.x, x * f.convergence / -zoom));
+                    assert(close(c.position.x, midpoint.x + move.distance));
+                    assert(close(c.position.z, (1 - scale) * f.convergence));
+                    assert(c.reference.x == c.position.x && c.reference.y == c.position.y &&
+                           c.reference.z == c.position.z);
+                    assert(c.jitter.x == source.jitter.x && c.jitter.y == source.jitter.y);
+                    assert(close(c.projection[0], source.projection[0] * scale));
+                    assert(close(c.projection[5], source.projection[5] * scale));
+                    assert(close(c.projection[8], c.jitter.x + x + move.shift));
+                    assert(close(c.projection[9], c.jitter.y + f.headY));
+                    assert(close(c.otherProjection[8], x + move.shift));
+                    assert(close(c.otherProjection[9], f.headY));
+                    assert(close(c.otherProjection[0], c.projection[0]));
+                    assert(close(c.otherProjection[5], c.projection[5]));
+                    // A world point on the glass is invariant in both axes.
+                    for (const float *m : {c.worldToClip, c.worldToClipStable, c.otherWorldToClip}) {
+                        const bool jittered = m != c.otherWorldToClip;
+                        float depth = f.convergence + m[15];
+                        assert(close(depth, scale * f.convergence));
+                        const float u = (.14f*m[0] + f.convergence*m[8] + m[12]) / depth;
+                        const float v = (.17f*m[5] + f.convergence*m[9] + m[13]) / depth;
+                        assert(close(u, .14f*source.projection[0] / f.convergence +
+                                        (jittered ? c.jitter.x : 0)));
+                        assert(close(v, .17f*source.projection[5] / f.convergence +
+                                        (jittered ? c.jitter.y : 0)));
+                    }
+                    auto copy = c;
+                    copy.lensTransform = {1, 1, 0, 0};
+                    copy.jitter = {};
+                    assert(restoreWorldLens(copy, c, f));
+                    rebuild(&copy, &copy.position);
+                    for (int i : {0,5,8,9,12,13,15})
+                        assert(close(copy.worldToClip[i], c.otherWorldToClip[i]));
+                    // Preparation can rebuild an identity lens. Reapplying
+                    // the frozen projection twice must be idempotent.
+                    auto target = Frustum(c.otherProjection);
+                    for (int i = 0; i < 2; ++i) {
+                        assert(target.restore(copy.otherProjection, copy.otherWorldToClip,
+                                              copy.otherRelativeToClip));
+                        for (unsigned j = 0; j < 16; ++j) {
+                            assert(close(copy.otherWorldToClip[j], c.otherWorldToClip[j]));
+                            assert(close(copy.otherRelativeToClip[j], c.otherRelativeToClip[j]));
+                        }
+                    }
+                }
+            }
+}
 void worldLensTest() {
     for (float separation : {.003f, .006f, .02f, .08f})
         for (float zoom : {.75f, 1.14028f, 4.166667f})
@@ -210,6 +326,8 @@ void lensTest(float separation, float convergence, float zoom) {
 }
 }
 int main() {
+    panelPairTest();
+    panelProjectionTest();
     inputExtentTest();
     jitterTest();
     worldLensTest();

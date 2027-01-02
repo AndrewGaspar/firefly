@@ -22,6 +22,7 @@ struct History {
 struct Slot {
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;
     Microsoft::WRL::ComPtr<ID3D12Resource> output;
+    bool precise{};
 };
 
 bool enabled();

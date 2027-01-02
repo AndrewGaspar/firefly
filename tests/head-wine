@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Optional local integration test using a private Wine prefix and a synthetic shared page."""
+import mmap
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+
+
+def publish(path, stop, x):
+    with path.open('xb+') as writer:
+        writer.truncate(112)
+        os.fchmod(writer.fileno(), 0o400)
+        with mmap.mmap(writer.fileno(), 112) as page:
+            seq = 0
+            while not stop.wait(.01):
+                seq += 2
+                struct.pack_into('<I', page, 8, seq - 1)
+                struct.pack_into('<4Iq6f64s', page, 0, 0x53455948, 1, seq - 1, 1, time.monotonic_ns(),
+                                 x-.032, .025, .66, x+.032, .025, .66, b'synthetic')
+                struct.pack_into('<I', page, 8, seq)
+    path.unlink()
+
+
+def run(root):
+    path = root / 'hypxr-eyes'
+    directory = root / 'firefly-tracking'
+    directory.mkdir(mode=0o700)
+    request = directory / 'request'
+    request.write_bytes(b'untouched')
+    original = request.stat().st_mtime_ns
+    exe = root / 'tracker.exe'
+    subprocess.run(['x86_64-w64-mingw32-g++', '-std=c++20', '-O2', '-DNOMINMAX', '-static',
+                    '-Wall', '-Wextra', '-Werror', 'tests/head_wine.cpp', 'src/head.cpp', '-o', exe],
+                   cwd=Path(__file__).resolve().parents[1], check=True)
+    # Do not inherit a live sensor path, lab mount or display connection.
+    env = dict(os.environ, WINEPREFIX=str(root / 'prefix'), XDG_RUNTIME_DIR=str(root),
+               WINEDLLOVERRIDES='mscoree,mshtml=', WINEDEBUG='-all', DISPLAY='', WAYLAND_DISPLAY='',
+               VK_DRIVER_FILES='/dev/null')
+    for key in ('QUIVER_LAB', 'QUIVER_LAB_RUN_DIR', 'QUIVER_LAB_RUN', 'QUIVER_HEAD_RUN_PAGE'):
+        env.pop(key, None)
+    stop = threading.Event()
+    with subprocess.Popen(['wine', exe, root], env=env, stdout=subprocess.PIPE, text=True) as process:
+        worker = None
+        passed = False
+        try:
+            for line in process.stdout:
+                step = line.strip()
+                if step in ('START', 'RESTART'):
+                    if step == 'RESTART':
+                        if request.read_bytes():
+                            raise RuntimeError('Expected a new empty request')
+                        request.unlink()
+                        request.symlink_to(root / 'absent')
+                    stop.clear()
+                    worker = threading.Thread(target=publish, args=(path, stop, .06 if step=='START' else -.06))
+                    worker.start()
+                elif step == 'EXISTING':
+                    if request.read_bytes() != b'untouched' or request.stat().st_mtime_ns != original:
+                        raise RuntimeError('Existing marker modified')
+                    request.unlink()
+                elif step == 'STOP':
+                    if request.read_bytes():
+                        raise RuntimeError('Expected an empty request')
+                    request.unlink()
+                    stop.set()
+                    worker.join()
+                elif step == 'PASS':
+                    if not request.is_symlink() or (root / 'absent').exists():
+                        raise RuntimeError('Followed a marker symlink')
+                    passed = True
+            if process.wait() or not passed:
+                raise SystemExit(f'Wine tracking reader failed at step {process.returncode}')
+        finally:
+            stop.set()
+            if worker:
+                worker.join()
+    subprocess.run(['wineserver', '-w'], env=env, check=True)
+    print('Synthetic Wine tracking reader passed')
+
+
+with tempfile.TemporaryDirectory(prefix='head-reader-') as scratch:
+    run(Path(scratch))

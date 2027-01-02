@@ -3,6 +3,8 @@
 // frame tags because their callbacks may move between workers.
 #include "eyes.h"
 #include "eye_camera.h"
+#include "aim.h"
+#include "head.h"
 #include "world_lens.h"
 #include "ambient_clock.h"
 #include "settings.h"
@@ -144,6 +146,7 @@ struct Pose {
 };
 std::mutex cameraMutex;
 Pose center;
+PanelPair panel;
 std::array<Pose, capacity> poses{};
 // All consumers use the same prior pose for their eye. Requires cameraMutex.
 const Pose *previousPose(const Frame &f) {
@@ -209,18 +212,33 @@ void setCamera(unsigned slot, const Camera *source) {
             center = {number, f.pair, *source};
         wrong = center.pair != f.pair || (f.eye && cut);
         original = center.camera;
-        const auto *prev = cut ? nullptr : previousPose(f);
+        f.reset |= cut;
+        // Cut detection uses the unmodified source. Both views, even if
+        // a setting changes between setters, use one tracking sample.
+        if (!wrong)
+            wrong = !panel.latch(f, [&](bool reset) {
+                if (zeroPair || shiftOnly || pulse || !panelLens(original)) {
+                    const bool active = head::status() != head::Status::off;
+                    head::suspend();
+                    return head::Shift{0, 0, 1, active};
+                }
+                return head::sample(f.pair, reset, original.projection[5] / -original.projection[0],
+                                    aim::active());
+            });
+        const auto *prev = previousPose(f);
         pairJitter(original, prev ? &prev->camera : nullptr, f.number - f.eye);
     }
     if (wrong) {
         invalidate(number, "Camera cut between views");
         return setter(slot, source);
     }
-    if (cut && !f.reset) {
+    {
         std::lock_guard lock(mutex);
-        if (tags.last.pair == f.pair)
-            tags.last.reset = true;
-        tags.ring[number % capacity].reset = f.reset = true;
+        auto &tag = tags.ring[number % capacity];
+        if (tag.stereo && tag.number == number && tag.pair == f.pair)
+            tag = f;
+        if (tags.last.pair == f.pair && tags.last.number == number)
+            tags.last = f;
     }
     Camera shifted = original;
     auto m = lens(f, original.projection[0]);
@@ -228,7 +246,8 @@ void setCamera(unsigned slot, const Camera *source) {
         m.distance = 0;
     if (pulse)
         m = {number % 4 == 1 ? .032f : 0.f, 0.f};
-    if (!offset(shifted, f, rebuild, m)) {
+    Vec midpoint{};
+    if (!offset(shifted, f, rebuild, m, &midpoint)) {
         invalidate(number, "Waiting for a perspective camera.");
         return setter(slot, source);
     }
@@ -251,14 +270,19 @@ void setCamera(unsigned slot, const Camera *source) {
             previous = prev->number;
         poses[number % capacity] = {number, f.pair, shifted};
     }
-    if (trace || f.pair <= 3 || !(number % 600)) {
+    if (trace) {
         modLog("pair-camera frame=%llu pair=%llu eye=%u reset=%u center=%.8g,%.8g,%.8g "
                "origin=%.8g,%.8g,%.8g offset=%.8g p00=%.8g p20=%.8g p21=%.8g shift=%.8g prior=%llu "
-               "near=%.6g far=%.6g axis=%.8g,%.8g,%.8g",
+               "near=%.6g far=%.6g axis=%.8g,%.8g,%.8g "
+               "headX=%.8g headY=%.8g headScale=%.8g headCenter=%.8g,%.8g,%.8g p11=%.8g "
+               "axisX=%.8g,%.8g,%.8g up=%.8g,%.8g,%.8g convergence=%.8g separation=%.8g",
                number, f.pair, f.eye, unsigned(f.reset), original.position.x, original.position.y,
                original.position.z, shifted.position.x, shifted.position.y, shifted.position.z,
                m.distance, shifted.projection[0], shifted.projection[8], shifted.projection[9], m.shift,
-               previous, shifted.nearZ, shifted.farZ, shifted.axisZ.x, shifted.axisZ.y, shifted.axisZ.z);
+               previous, shifted.nearZ, shifted.farZ, shifted.axisZ.x, shifted.axisZ.y, shifted.axisZ.z,
+               f.headX, f.headY, f.headScale, midpoint.x, midpoint.y, midpoint.z, shifted.projection[5],
+               shifted.axisX.x, shifted.axisX.y, shifted.axisX.z, shifted.up.x, shifted.up.y, shifted.up.z,
+               f.convergence, f.separation);
     }
 }
 // The registration routine copies the camera synchronously. Intercept only
@@ -291,13 +315,9 @@ Camera *registerWorldView(void *dst, const Camera *source) {
     return registerView(dst, applied ? &copy : source);
 }
 
-void restoreUnjittered(Camera &camera, float target) {
-    const float delta = target - camera.otherProjection[8];
-    if (delta != 0) {
-        shear(camera.otherProjection, delta, 0);
-        shear(camera.otherWorldToClip, delta, 0);
-        shear(camera.otherRelativeToClip, delta, 0);
-    }
+bool restoreUnjittered(Camera &camera, const Camera &target) {
+    return Frustum(target.otherProjection).restore(
+        camera.otherProjection, camera.otherWorldToClip, camera.otherRelativeToClip);
 }
 // Part I computes a camera-speed blend using reciprocal auxiliary time.
 // A held right frame has zero elapsed ticks, so its target can become NaN
@@ -420,17 +440,13 @@ void prepareFrame(RenderFrame *record) {
                camera->reference.y, camera->reference.z);
     // Use the engine's private frame copy, preserving any non-matrix state
     // added by preparation. Restore the lens shift if a rebuild replaced it.
-    if (camera->projection[8] != pose.camera.projection[8] ||
-        camera->projection[9] != pose.camera.projection[9]) {
-        auto dx = pose.camera.projection[8] - camera->projection[8];
-        auto dy = pose.camera.projection[9] - camera->projection[9];
-        shear(camera->projection, dx, dy);
-        shear(camera->worldToClip, dx, dy);
-        shear(camera->relativeToClip, dx, dy);
+    if (!Frustum(pose.camera.projection).restore(camera->projection, camera->worldToClip,
+                                                camera->relativeToClip) ||
+        !Frustum(pose.camera.stableProjection).restore(camera->stableProjection, camera->worldToClipStable) ||
+        !restoreUnjittered(*camera, pose.camera)) {
+        invalidate(f.number, "Unsupported prepared camera lens");
+        return;
     }
-    // Preparation updates the reference origin and rebuilds the unjittered
-    // projection from an identity lens. Restore its off-axis component too.
-    restoreUnjittered(*camera, pose.camera.otherProjection[8]);
     pose.camera = *camera;
 }
 void setup(void *dst, const RenderFrame *record, void *a, void *b, void *c) {
@@ -443,7 +459,7 @@ void setup(void *dst, const RenderFrame *record, void *a, void *b, void *c) {
             std::lock_guard lock(cameraMutex);
             const auto &pose = poses[f.number % capacity];
             if (pose.number == f.number && pose.pair == f.pair)
-                restoreUnjittered(*record->camera[0], pose.camera.otherProjection[8]);
+                restoreUnjittered(*record->camera[0], pose.camera);
         }
         if (trace && record->number % 120 < 5 && record->camera[0])
             modLog("pair-setup frame=%llu p20=%.8g other=%.8g ref=%.8g,%.8g,%.8g", record->number,
@@ -582,9 +598,12 @@ bool available() { return installed; }
 const char *issue() { return problem.load(); }
 Frame begin(uint64_t number) {
     auto s = settings::get();
+    const bool active = enabled(s);
+    if (!active)
+        head::suspend();
     std::lock_guard lock(mutex);
     auto &record = tags.ring[number % capacity];
-    if (!enabled(s)) {
+    if (!active) {
         tags.disable();
         return record = Frame{number};
     }
@@ -661,6 +680,7 @@ Frame present() {
     return f;
 }
 void reset() {
+    head::suspend();
     std::lock_guard lock(mutex);
     tags.clear();
 }

@@ -6,13 +6,14 @@
 
 namespace motion {
 namespace {
-constexpr UINT words = 44;
+constexpr UINT words = 48;
 struct Constants {
     fg::RepairConstants current;
     float previous[4], precise[16];
 };
 static_assert(sizeof(Constants) == words * sizeof(UINT));
-static_assert(offsetof(Constants, previous) == 96 && offsetof(Constants, precise) == 112);
+static_assert(offsetof(fg::RepairConstants, previousConvergence) == 96);
+static_assert(offsetof(Constants, previous) == 112 && offsetof(Constants, precise) == 128);
 constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr auto rg = DXGI_FORMAT_R16G16_FLOAT;
@@ -97,11 +98,14 @@ bool Recorder::initialize(ID3D12Device* device) {
 ID3D12Resource* Recorder::record(ID3D12Device* device, ID3D12GraphicsCommandList* list, Slot& slot,
                                  const View& left, const View& right, UINT width, UINT height,
                                  const History* previous) {
+    slot.precise = false;
     if (!enabled() || unavailable || !device || !list || left.vectors == right.vectors ||
         left.depth == right.depth || !width || !height) return nullptr;
     Constants constants{};
     if (!fg::repairConstants(constants.current, left.eye, right.eye, left.camera, right.camera, width, height)) {
-        if (!cameraRejected && GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", nullptr, 0)) {
+        wchar_t trace[2]{};
+        if (!cameraRejected && GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", nullptr, 0) &&
+            GetEnvironmentVariableW(L"QUIVER_PAIR_TRACE", trace, 2) == 1 && trace[0] == L'1') {
             cameraRejected = true;
             for (const View* view : {&left, &right}) {
                 const auto& c = view->camera;
@@ -110,11 +114,13 @@ ID3D12Resource* Recorder::record(ID3D12Device* device, ID3D12GraphicsCommandList
                 const auto& prev = c.matrices[3];
                 modLog("Motion repair camera rejected frame=%llu pair=%llu eye=%u size=%ux%u "
                        "reset=%d,%u paused=%u ortho=%u 3D=%u motion=%u dilated=%u jittered=%u "
-                       "scale=%g,%g jitter=%g,%g stereo=%g,%g projection=%g,%g,%g,%g,%g prev=%g,%g,%g,%g",
+                       "scale=%g,%g jitter=%g,%g stereo=%g,%g projection=%g,%g,%g,%g,%g prev=%g,%g,%g,%g "
+                       "p21=%g head=%g,%g,%g previousHeadScale=%g",
                        f.number, f.pair, f.eye, width, height, int(f.reset), c.reset, c.paused,
                        c.ortho, c.is3D, c.motion, c.dilated, c.jittered, c.scale[0], c.scale[1],
                        c.jitter[0], c.jitter[1], f.separation, f.convergence, p[8], p[10], p[11],
-                       p[14], p[15], prev[12], prev[13], prev[14], prev[15]);
+                       p[14], p[15], prev[12], prev[13], prev[14], prev[15], p[9],
+                       f.headX, f.headY, f.headScale, f.previousHeadScale);
             }
         }
         return nullptr;
@@ -152,8 +158,8 @@ ID3D12Resource* Recorder::record(ID3D12Device* device, ID3D12GraphicsCommandList
         constants.previous[2] = previous->depthA;
         constants.previous[3] = previous->depthB;
         if (previous->oldLeft && previous->oldRight)
-            fg::pose::stable(constants.precise, left.camera, right.camera,
-                             *previous->oldLeft, *previous->oldRight, width, height);
+            slot.precise = fg::pose::stable(constants.precise, left.camera, right.camera,
+                                            *previous->oldLeft, *previous->oldRight, width, height);
     }
     auto handle = slot.heap->GetCPUDescriptorHandleForHeapStart();
     const auto stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);

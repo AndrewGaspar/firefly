@@ -16,6 +16,7 @@ cbuffer Repair : register(b0) {
     float separation, convergence;
     float2 jitter;
     row_major float4x4 clipToPrevious;
+    float previousConvergence, previousScaleRatio;
     float4 previousLens; // jitter XY, depth A,B. B=0 when previous pair unavailable.
     row_major float4x4 preciseClip; // [3][3]=0 when no validated SR pose is available
 };
@@ -46,10 +47,10 @@ bool axial(int2 q, float2 motion, float staticPrevious, out float delta) {
                        previousCoord(q.y, motion.y, extent.y, jitter.y, previousLens.y));
     float l = historyZ(previousLeft, at);
     if (l <= 0) return false;
-    at.x -= disparityUV(separation, convergence, l) * extent.x;
+    at.x -= disparityUV(separation, previousConvergence, l) * extent.x;
     float r = historyZ(previousRight, at);
-    if (!axialValid(separation * convergence, extent.x, staticPrevious, l, r)) return false;
-    delta = axialDeltaUV(separation * convergence, extent.x, staticPrevious, l, r);
+    if (!axialValid(separation * previousConvergence, extent.x, staticPrevious, l, r)) return false;
+    delta = axialDeltaUV(separation * previousConvergence, extent.x, staticPrevious, l, r);
     return true;
 }
 
@@ -104,7 +105,7 @@ float2 repair(uint2 p, float2 native) {
     float4 samplePrev = mul(sampleClip, clipToPrevious);
     if (!(samplePrev.w > 0) || !all(isfinite(samplePrev))) return native;
     float2 atSample = (samplePrev.xy / samplePrev.w - sampleClip.xy) * float2(0.5, -0.5);
-    atSample.x -= motionDeltaUV(separation, convergence, invLeft, samplePrev.w);
+    atSample.x -= motionDeltaUV(separation, convergence, invLeft, samplePrev.w, previousScaleRatio);
     float2 residual = motion - atSample;
     float2 pixels = residual * size;
     float2 repaired = camera + residual;
@@ -123,7 +124,7 @@ float2 repair(uint2 p, float2 native) {
         camera = (prev.xy / prev.w - clip.xy) * float2(0.5, -0.5);
         error = (native - camera) * size;
         atSample = (samplePrev.xy / samplePrev.w - sampleClip.xy) * float2(0.5, -0.5);
-        atSample.x -= motionDeltaUV(separation, convergence, invLeft, samplePrev.w);
+        atSample.x -= motionDeltaUV(separation, convergence, invLeft, samplePrev.w, previousScaleRatio);
         residual = motion - atSample;
         pixels = residual * size;
         if (objectMoved(norm2(pixels)) ||

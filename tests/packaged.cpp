@@ -6,6 +6,19 @@
 #include <cstdlib>
 #include <cstdio>
 
+static void checkHeadTracking() {
+    // Exercise the live protocol without opening a game or polling a sensor.
+    send(R"({"t":"set","seq":90,"values":{"head.mode":{"text":"miniature"},"head.aim":{"text":"move"}}})");
+    auto ack = receive();
+    assert(ack.find("\"seq\":90") != std::string::npos && ack.find("rejected") == std::string::npos);
+    send(R"({"t":"set","seq":91,"values":{"head.mode":{"text":"invalid"}}})");
+    ack = receive();
+    assert(ack.find("\"seq\":91") != std::string::npos && ack.find("\"rejected\":{\"head.mode\"") != std::string::npos);
+    send(R"({"t":"set","seq":92,"values":{"head.mode":{"text":"off"},"head.aim":{"text":"hold"}}})");
+    ack = receive();
+    assert(ack.find("\"seq\":92") != std::string::npos && ack.find("rejected") == std::string::npos);
+}
+
 static void checkStereoMode(const std::string& mod, decltype(&settings::reportPair) reportPair, bool stereoDisplay) {
     // A missing camera always produces mono output. Only a stereo request
     // should tell Quiver that the camera blocked it. Alternate active and
@@ -80,6 +93,10 @@ int main(int argc, char** argv) {
     }
     auto metrics = receive();
     assert(metrics.find(mod + ".output") != std::string::npos);
+    if (options.find("\"head.mode\"") != std::string::npos) {
+        assert(metrics.find(mod + ".head.eyes") != std::string::npos);
+        checkHeadTracking();
+    }
     if (autoStereo) {
         assert(reportPair);
         checkStereoMode(mod, reportPair, hint == "--auto-hsbs");

@@ -140,6 +140,16 @@ void continuity() {
     curr.number += 2;
     curr.pair++;
     assert(consecutive(prev, curr));
+    curr.headX = -.1f;
+    curr.headY = .12f;
+    curr.headScale = 1.15f;
+    assert(consecutive(prev, curr));
+    auto stale = curr;
+    stale.headX += .025f;
+    assert(!sameView(stale, curr));
+    curr.previousHeadScale = .99f;
+    assert(!consecutive(prev, curr));
+    curr.previousHeadScale = prev.headScale;
     for (auto field : {&eyes::Frame::reset, &eyes::Frame::suppress, &eyes::Frame::retired, &eyes::Frame::swap,
                        &eyes::Frame::stereo}) {
         curr.*field = !bool(curr.*field);
@@ -164,6 +174,11 @@ void continuity() {
     c.matrices[0][14] = -.24f;
     auto d = c;
     assert(stableLens(c, d));
+    d.matrices[0][0] *= curr.headScale;
+    d.matrices[0][5] *= curr.headScale;
+    assert(!stableLens(c, d));
+    assert(stableLens(c, d, prev.headScale, curr.headScale));
+    d = c;
     d.matrices[0][0] = -1.530f;
     assert(stableLens(c, d));
     d.matrices[0][14] = -.1f;

@@ -6,6 +6,7 @@
 #include "eyes.h"
 #include "fg.h"
 #include "graphics.h"
+#include "head.h"
 #include "log.h"
 #include "presentation_rates.h"
 #include "stereo.h"
@@ -14,6 +15,7 @@
 
 #include <atomic>
 #include <charconv>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -79,6 +81,7 @@ quiver_metric neural;
 constexpr auto options = [] {
     constexpr const char* basic[] = {
         "stereo.enabled", "stereo.method", "stereo.separation", "stereo.convergence", "stereo.max_crossed", "stereo.swap_eyes", "stereo.protect_hud",
+        "head.mode", "head.recentre", "head.motion", "head.aim", "head.screen_width", "head.distance", "head.reach", "head.centre",
         "graphics.film_grain", "graphics.chromatic_aberration", "graphics.lens_dirt",
         "dlss.dlaa", "dlss.scale", "dlss.model", "dlss.mfg", "dlss.prepare_mfg", "dlss.mfg_hz",
         "comfort.camera_shake", "comfort.fov_scale",
@@ -99,7 +102,7 @@ bool live(string_view id) {
     if (id == "dlss.neural" || id.starts_with("dlss.neural_")) return true;
 #endif
     return id.starts_with("stereo.") || id.starts_with("graphics.") || id.starts_with("comfort.") ||
-           id.starts_with("audio.") ||
+           id.starts_with("audio.") || id.starts_with("head.") ||
            (id == "dlss.mfg_hz" && latest) ||
            (id == "dlss.model" && (jackson || latest)) ||
            (id == "dlss.mfg" && (jackson || latest)) ||
@@ -107,7 +110,7 @@ bool live(string_view id) {
 }
 
 quiver_mod* sdk;
-quiver_metric packing, pairStatus, scaling, frameGeneration, renderSettings, presented;
+quiver_metric packing, pairStatus, headStatus, scaling, frameGeneration, renderSettings, presented;
 quiver_metric baseFps, generatedFps, fgRatio, fgActive, baseViews;
 SRWLOCK valueLock = SRWLOCK_INIT, pollLock = SRWLOCK_INIT;
 Settings active;
@@ -201,7 +204,35 @@ bool effect(string_view value, float& dest, float maximum = 1.f) {
 constexpr int nativeLimit = jackson ? (streamline214 ? 6 : 4) : 0;
 constexpr int multiplierLimit = latest ? 6 : nativeLimit;
 
-bool set(Settings& s, string_view id, string_view value) {
+string_view trim(string_view text);
+
+bool millimetres(string_view value, float lo, float hi, float& metres) {
+    float mm;
+    if (!number(value, lo, hi, mm)) return false;
+    metres = mm / 1000.f;
+    return true;
+}
+
+bool centre(string_view value, float (&xyz)[3]) {
+    float v[3];
+    for (int i = 0; i < 3; ++i) {
+        const auto comma = value.find(',');
+        if ((comma == string_view::npos) != (i == 2)) return false;
+        if (!millimetres(trim(value.substr(0, comma)), i == 2 ? 0.f : -1000.f,
+                         i == 2 ? 3000.f : 1000.f, v[i])) return false;
+        if (i != 2) value.remove_prefix(comma + 1);
+    }
+    if (v[2] != 0 && v[2] < 0.2f) return false;
+    for (int i = 0; i < 3; ++i) xyz[i] = v[i];
+    return true;
+}
+
+// A one-shot command, never part of a renderer snapshot. Both readers
+// deliver changes under pollLock, before processing the calibration result.
+enum class Calibration { Keep, Here, Middle };
+Calibration pending{};
+
+bool set(Settings& s, string_view id, string_view value, Calibration& action) {
     if (value.empty()) return false;
     if (id == "stereo.enabled") {
         // Boolean profiles normalize to true/false. Older INIs and SDK
@@ -223,6 +254,28 @@ bool set(Settings& s, string_view id, string_view value) {
     if (id == "stereo.max_crossed") return number(value, 0.005f, 0.05f, s.maxCrossed);
     if (id == "stereo.swap_eyes") return toggle(value, s.swapEyes);
     if (id == "stereo.protect_hud") return toggle(value, s.protectHud);
+    if (id == "head.mode") {
+        if (value != "off" && value != "miniature") return false;
+        s.headTracking = value == "miniature";
+        return true;
+    }
+    if (id == "head.recentre") {
+        if (value == "keep") action = Calibration::Keep;
+        else if (value == "here") action = Calibration::Here;
+        else if (value == "middle") action = Calibration::Middle;
+        else return false;
+        return true;
+    }
+    if (id == "head.aim") {
+        if (value != "hold" && value != "move") return false;
+        s.holdAim = value == "hold";
+        return true;
+    }
+    if (id == "head.motion") return number(value, 0.f, 2.f, s.headMotion);
+    if (id == "head.reach") return millimetres(value, 0.f, 300.f, s.headReach);
+    if (id == "head.screen_width") return millimetres(value, 200.f, 3000.f, s.panelWidth);
+    if (id == "head.distance") return millimetres(value, 200.f, 3000.f, s.seatDistance);
+    if (id == "head.centre") return centre(value, s.headCentre);
     if (id == "comfort.camera_shake") return number(value, 0.f, 1.f, s.cameraShake);
     if (id == "comfort.fov_scale") return number(value, 0.9f, 1.15f, s.fovScale);
     if (id == "audio.master") return number(value, 0.f, 1.f, s.audioMaster);
@@ -354,19 +407,26 @@ int onValues(void*, const quiver_value* data, int n) {
     Settings next = get();
     auto apply = [&](const quiver_value& v) {
         Settings candidate = next;
-        if (!live(v.id) || !v.text || !set(candidate, v.id, v.text))
+        auto action = pending;
+        if (!live(v.id) || !v.text || !set(candidate, v.id, v.text, action))
             quiver_reject(sdk, v.id, "This build cannot apply that value during play.");
+        else if (string_view(v.id) == "head.recentre" && action != Calibration::Keep &&
+                 !(candidate.headTracking && candidate.enabled && candidate.independent && candidate.separation > 0))
+            quiver_reject(sdk, v.id, "Enable Window view and Independent cameras to calibrate.");
         else if (auto reason = unavailable(v.id, candidate))
             quiver_reject(sdk, v.id, reason);
-        else
+        else {
             next = candidate;
+            pending = action;
+        }
     };
     // Set the stereo method before validating generation, and validate the
     // resolution against the final multiplier and Force DLAA state.
     for (int pass = 0; pass < 4; ++pass) {
         for (int i = 0; i < n; ++i) {
             const string_view id = data[i].id;
-            const int order = id == "dlss.neural" ? 3 : id == "dlss.scale" ? 2 : id == "dlss.mfg" ? 1 : 0;
+            const int order = id == "dlss.neural" || id == "head.recentre" ? 3 :
+                              id == "dlss.scale" ? 2 : id == "dlss.mfg" ? 1 : 0;
             if (order == pass) apply(data[i]);
         }
     }
@@ -380,7 +440,7 @@ string_view trim(string_view text) {
     return text.substr(start, text.find_last_not_of(" \t\r") - start + 1);
 }
 
-bool parseIni(string_view text, Settings& result) {
+bool parseIni(string_view text, Settings& result, Calibration& action) {
     string_view section;
     bool found = false;
     while (!text.empty()) {
@@ -399,7 +459,7 @@ bool parseIni(string_view text, Settings& result) {
         for (string_view id : options) {
             auto dot = id.find('.');
             if (section != id.substr(0, dot) || key != id.substr(dot + 1)) continue;
-            if (!set(result, id, trim(line.substr(eq + 1)))) return false;
+            if (!set(result, id, trim(line.substr(eq + 1)), action)) return false;
             found = true;
         }
     }
@@ -410,6 +470,7 @@ void readIni(bool startup) {
     static const auto path = modFile(L".ini");
     static FILETIME stamp{};
     static Settings previous;
+    static Calibration previousAction{};
     WIN32_FILE_ATTRIBUTE_DATA attr;
     if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attr) ||
         !CompareFileTime(&stamp, &attr.ftLastWriteTime)) return;
@@ -425,7 +486,8 @@ void readIni(bool startup) {
     if (!read) return;
     stamp = attr.ftLastWriteTime;
     Settings parsed;
-    if (!parseIni({data, len}, parsed)) {
+    Calibration action{};
+    if (!parseIni({data, len}, parsed, action)) {
         modLog("Invalid " MOD_ID ".ini, keeping previous settings");
         return;
     }
@@ -447,6 +509,15 @@ void readIni(bool startup) {
         if (parsed.maxCrossed != previous.maxCrossed) next.maxCrossed = parsed.maxCrossed;
         if (parsed.swapEyes != previous.swapEyes) next.swapEyes = parsed.swapEyes;
         if (parsed.protectHud != previous.protectHud) next.protectHud = parsed.protectHud;
+        if (parsed.headTracking != previous.headTracking) next.headTracking = parsed.headTracking;
+        if (parsed.holdAim != previous.holdAim) next.holdAim = parsed.holdAim;
+        if (parsed.headMotion != previous.headMotion) next.headMotion = parsed.headMotion;
+        if (parsed.headReach != previous.headReach) next.headReach = parsed.headReach;
+        if (parsed.panelWidth != previous.panelWidth) next.panelWidth = parsed.panelWidth;
+        if (parsed.seatDistance != previous.seatDistance) next.seatDistance = parsed.seatDistance;
+        if (std::memcmp(parsed.headCentre, previous.headCentre, sizeof parsed.headCentre))
+            std::memcpy(next.headCentre, parsed.headCentre, sizeof next.headCentre);
+        if (action != previousAction) pending = action;
         if (parsed.cameraShake != previous.cameraShake) next.cameraShake = parsed.cameraShake;
         if (parsed.fovScale != previous.fovScale) next.fovScale = parsed.fovScale;
         if (parsed.audioMaster != previous.audioMaster) next.audioMaster = parsed.audioMaster;
@@ -478,6 +549,8 @@ void readIni(bool startup) {
     }
     // Remember the raw value so an unsupported edit resets just the scale,
     // once. Later edits to other keys preserve session-only overrides.
+    // A stale command in a profile must not trigger a measurement on launch.
+    previousAction = action;
     previous = parsed;
     next.enabled = effectiveStereo(next.stereoMode);
     if (!jackson && !latest && (next.dlaa || next.scale == 6)) {
@@ -490,6 +563,61 @@ void readIni(bool startup) {
         next.scale = 0;
     }
     publish(next, startup ? "settings loaded" : "settings reloaded");
+}
+
+void calibrate() {
+    static bool down;
+    const auto action = pending;
+    pending = Calibration::Keep;
+    if (action != Calibration::Keep) quiver_changed(sdk, "head.recentre", "keep", 1);
+    const auto s = get();
+    if (!s.headTracking || !s.enabled || !s.independent || s.separation <= 0) {
+        down = false;
+        return;
+    }
+    const bool pressed = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
+    DWORD process{};
+    if (pressed && !down) GetWindowThreadProcessId(GetForegroundWindow(), &process);
+    down = pressed;
+    if (action == Calibration::Middle) head::clear();
+    else if (action == Calibration::Here || process == GetCurrentProcessId()) head::recenter();
+
+    // Only a deliberate calibration yields a centre. Keep raw eye samples
+    // out of telemetry, logs and files. The SDK saves whole millimetres.
+    float xyz[3];
+    if (!head::takeCentre(xyz)) return;
+    if (!(std::abs(xyz[0]) <= 1 && std::abs(xyz[1]) <= 1 &&
+          (xyz[2] == 0 || (xyz[2] >= .2f && xyz[2] <= 3)))) return;
+    long mm[3];
+    for (int i = 0; i < 3; ++i) {
+        mm[i] = std::lround(xyz[i] * 1000);
+        xyz[i] = mm[i] / 1000.f;
+    }
+    char text[64];
+    std::snprintf(text, sizeof text, "%ld,%ld,%ld", mm[0], mm[1], mm[2]);
+    // A "changed" notification need not echo back as a live edit. Publish
+    // the saved centre locally so the next manual edit can undo it.
+    AcquireSRWLockExclusive(&valueLock);
+    std::memcpy(active.headCentre, xyz, sizeof xyz);
+    ReleaseSRWLockExclusive(&valueLock);
+    if (quiver_connected(sdk)) quiver_changed(sdk, "head.centre", text, 1);
+}
+
+const char* trackingStatus(const Settings& s, bool showingPair) {
+    if (!s.headTracking) return "Off";
+    if (!s.enabled || s.separation <= 0) return "Enable Stereo 3D and eye separation";
+    if (!s.independent) return "Choose Independent cameras";
+    if (!showingPair) return "Waiting for both cameras";
+    switch (head::status()) {
+    case head::Status::off: return "Waiting for tracking";
+    case head::Status::centred: return "Centred, waiting for viewer";
+    case head::Status::tracked: return "Tracking eyes";
+    case head::Status::held: return "Tracking lost, holding view";
+    case head::Status::measuring: return "Measuring centre, hold still";
+    case head::Status::timedOut: return "No stable reading, press F8 to retry";
+    case head::Status::missing: return "Check hypxr-eyes on this display";
+    }
+    return "Unavailable";
 }
 }
 
@@ -504,6 +632,7 @@ void init() {
             if (live(id)) quiver_handle_option(sdk, id);
         packing = quiver_metric_declare(sdk, "output", QUIVER_TEXT, R"({"label":"Stereo output"})");
         pairStatus = quiver_metric_declare(sdk, "eyes", QUIVER_TEXT, R"({"label":"Eye pair"})");
+        headStatus = quiver_metric_declare(sdk, "head.eyes", QUIVER_TEXT, R"({"label":"Window view follows"})");
         scaling = quiver_metric_declare(sdk, "dlss", QUIVER_TEXT, R"({"label":"DLSS request"})");
         renderSettings = quiver_metric_declare(sdk, "graphics", QUIVER_TEXT, R"({"label":"Graphics hook"})");
         if constexpr (latest) {
@@ -548,6 +677,7 @@ void poll() {
         audio::report();
     }
     quiver_poll(sdk);
+    calibrate();
     ReleaseSRWLockExclusive(&pollLock);
 }
 
@@ -631,6 +761,7 @@ static void reportFrame(const eyes::Frame* frame, bool packed, const char* pairI
     auto now = GetTickCount64();
     if (now < nextUpdate || !quiver_connected(sdk)) return;
     nextUpdate = now + 100;
+    quiver_text(sdk, headStatus, trackingStatus(s, showingPair));
     quiver_text(sdk, renderSettings, graphics::available() ? "Render snapshot active" : "No render snapshot");
 #ifdef LOCAL_DLSSNR
     const char* neuralStatus = !s.neural ? "Off" : neuralBlocker(s);

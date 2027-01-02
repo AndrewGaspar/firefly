@@ -5,6 +5,7 @@
 #include "display.h"
 #include "dlss.h"
 #include "graphics.h"
+#include "head.h"
 #include "fg.h"
 #include "presentation_rates.h"
 
@@ -18,6 +19,23 @@
 namespace display {
 int monitor = -1;
 int stereo() { return monitor; }
+}
+
+namespace head {
+Status current = Status::off;
+unsigned requests{}, clears{};
+bool done{};
+Status status() { return current; }
+void recenter() { ++requests; current = Status::measuring; }
+void clear() { ++clears; current = Status::centred; done = true; }
+bool takeCentre(float (&xyz)[3]) {
+    if (!done) return false;
+    done = false;
+    xyz[0] = current == Status::tracked ? -0.0236f : 0;
+    xyz[1] = current == Status::tracked ? 0.0172f : 0;
+    xyz[2] = current == Status::tracked ? 0.6102f : 0;
+    return true;
+}
 }
 
 namespace dlss {
@@ -143,6 +161,62 @@ void rewrite(const char* text) {
     assert(f && std::fputs(text, f) >= 0 && !std::fclose(f));
     Sleep(300);
     settings::poll();
+}
+
+void checkWindowView() {
+    // One command can change method, restore separation and request
+    // calibration in any order. Do not store or replay the action itself.
+    send(R"({"t":"set","seq":120,"values":{"head.recentre":{"text":"here"},"head.mode":{"text":"miniature"},"head.aim":{"text":"move"},"head.motion":{"text":"0.45"},"head.reach":{"text":"70"},"head.distance":{"text":"830"},"head.screen_width":{"text":"735"},"head.centre":{"text":"-13, 23, 550"},"stereo.separation":{"text":"0.006"}}})");
+    expect({"\"seq\":120", "\"head.recentre\":\"keep\"", "\"persist\":true"});
+    auto c = settings::get();
+    assert(head::requests == 1 && c.headTracking && !c.holdAim && c.headMotion == .45f);
+    assert(c.headReach == .07f && c.panelWidth == .735f && c.seatDistance == .83f);
+    assert(c.headCentre[0] == -.013f && c.headCentre[1] == .023f && c.headCentre[2] == .55f);
+    send(R"({"t":"metrics_ok","ids":{")" MOD_ID R"(.head.eyes":7}})");
+    eyes::Frame eye{};
+    eye.stereo = true;
+    eye.eye = 1;
+    eye.pair = 25;
+    auto display = [&](const char* status) {
+        Sleep(120);
+        settings::reportPair(eye, true);
+        expect({status});
+    };
+    display("Measuring centre");
+    head::current = head::Status::tracked;
+    head::done = true;
+    expect({"\"head.centre\":\"-24,17,610\"", "\"persist\":true"});
+    c = settings::get();
+    assert(c.headCentre[0] == -.024f && c.headCentre[1] == .017f && c.headCentre[2] == .610f);
+    display("Tracking eyes");
+    head::current = head::Status::held;
+    display("Tracking lost");
+    head::current = head::Status::timedOut;
+    display("F8 to retry");
+    head::current = head::Status::missing;
+    display("Check hypxr-eyes");
+    send(R"({"t":"set","seq":121,"values":{"head.recentre":{"text":"middle"}}})");
+    expect({"\"seq\":121", "\"head.recentre\":\"keep\"", "\"head.centre\":\"0,0,0\""});
+    assert(head::clears == 1);
+    for (float value : settings::get().headCentre) assert(value == 0);
+    send(R"({"t":"set","seq":122,"values":{"head.mode":{"text":"life-size"},"head.aim":{"text":"free"},"head.motion":{"text":"nan"},"head.reach":{"text":"301"},"head.distance":{"text":"199"},"head.screen_width":{"text":"3001"},"head.centre":{"text":"0,0,0,0"},"head.recentre":{"text":"invalid"}}})");
+    expect({"\"rejected\"", "head.recentre", "head.centre", "head.mode", "head.motion", "head.aim",
+            "head.reach", "head.screen_width", "head.distance"});
+    assert(settings::get().headTracking && head::requests == 1 && head::clears == 1);
+    // Older INIs have no head section. A partial edit must leave unrelated
+    // live settings alone, and an invalid vector cancels the whole INI edit.
+    rewrite("[head]\nreach=270\ncentre=-1000,1000,200\nrecentre=here\n");
+    expect({"\"head.recentre\":\"keep\""});
+    c = settings::get();
+    assert(c.headTracking && c.headMotion == .45f && c.headReach == .27f && c.headCentre[0] == -1);
+    assert(head::requests == 2);
+    rewrite("[head]\nreach=200\ncentre=0,0,199\nrecentre=middle\n");
+    assert(settings::get().headReach == .27f && head::clears == 1);
+    rewrite("[head]\nmode=miniature\nreach=200\nrecentre=here\n");
+    assert(head::requests == 2 && settings::get().headReach == .2f);
+    rewrite("[head]\nmode=off\n");
+    assert(!settings::get().headTracking);
+    display("Off");
 }
 
 void checkPrepared() {
@@ -280,6 +354,9 @@ int main(int argc, char**) {
     assert(!initial.enabled && initial.independent && !initial.swapEyes && !initial.dlaa && !initial.mfg && !initial.model);
     assert(initial.separation == 0.006f && initial.convergence == 3.f);
     assert(initial.maxCrossed == 0.02f);
+    assert(!initial.headTracking && initial.holdAim && initial.headMotion == 1);
+    assert(initial.headReach == .2f && initial.panelWidth == .597f && initial.seatDistance == .6f);
+    for (float x : initial.headCentre) assert(x == 0);
     assert(!initial.neural && !initial.neuralOriginal && initial.neuralLook == 0 && initial.neuralStyle == 1);
     assert(initial.neuralBlend == 1.f && initial.neuralSkin == -1.f && initial.neuralTone == -1.f &&
            initial.neuralStructure == -1.f);
@@ -289,6 +366,8 @@ int main(int argc, char**) {
     auto ids = receive();
     assert(ids.find("stereo.enabled") != std::string::npos);
     assert(ids.find("stereo.method") != std::string::npos);
+    for (auto key : {"mode", "recentre", "motion", "aim", "screen_width", "distance", "reach", "centre"})
+        assert(ids.find(std::string("head.") + key) != std::string::npos);
     assert((ids.find("dlss.dlaa") != std::string::npos) == (jackson || latest));
     assert(ids.find("dlss.scale") != std::string::npos);
     assert((ids.find("dlss.model") != std::string::npos) == (jackson || latest));
@@ -307,7 +386,8 @@ int main(int argc, char**) {
     }
     unsigned count = 0;
     for (size_t pos = 0; (pos = metrics.find("\"kind\":", pos)) != std::string::npos; ++pos) ++count;
-    assert(count == (jackson || latest ? 6u : 4u) + neural + (latest ? 5u : 0u));
+    assert(count == (jackson || latest ? 7u : 5u) + neural + (latest ? 5u : 0u));
+    assert(metrics.find(MOD_ID ".head.eyes") != std::string::npos);
     for (const auto role : {"fps.base", "fps.generated", "fg.ratio", "fg.state", "frame.base.views"}) {
         const auto claim = std::string("\"roles\":[\"") + role + "\"]";
         auto pos = metrics.find(claim);
@@ -575,5 +655,6 @@ int main(int argc, char**) {
     expect({"\"seq\":64"});
     settings::report(false);
     expect({"\"layout\":\"mono\"", "\"1\":\"Mono\"", "\"2\":\"Off\""});
+    checkWindowView();
     std::puts(latest ? MOD_ID " latest settings passed" : MOD_ID " stock settings passed");
 }

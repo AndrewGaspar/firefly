@@ -182,7 +182,24 @@ def verify_options(schema):
             [(v["value"], v["label"]) for v in stereo["values"]] ==
             [("auto", "Auto"), ("true", "Enable"), ("false", "Disable")],
             "expected Stereo 3D with Auto and backward-compatible enable/disable choices")
-    require(stereo["stereo"] == {"off": "false", "hsbs": "true"}, "incorrect half-SBS hint")
+    require(stereo["stereo"] == {"off": "false", "hsbs": "true", "xr": {"eyes": "true"}},
+            "incorrect half-SBS or eye tracking hint")
+    head = {key[5:]: opt for key, opt in opts.items() if key.startswith("head.")}
+    require(head["mode"]["stereo"] == {"xr": {"eyes": "miniature"}},
+            "only the tracked monitor presentation should force Window view")
+    defaults = dict(mode="off", recentre="keep", motion=1, aim="hold", screen_width=597,
+                    distance=600, reach=200, centre="0,0,0")
+    require({k: v["default"] for k, v in head.items()} == defaults, "incorrect Window view defaults")
+    for key, option in head.items():
+        require(option.get("follows") == "display" and
+                option.get("when") == (None if key == "mode" else {"head.mode": "miniature"}),
+                f"incorrect visibility or display scope for head.{key}")
+    for key, values in dict(mode=["off", "miniature"], recentre=["keep", "here", "middle"],
+                            aim=["hold", "move"]).items():
+        require([v["value"] for v in head[key]["values"]] == values, f"incorrect head.{key} choices")
+    for key, bounds in dict(motion=(0, 2), reach=(0, 300), screen_width=(200, 3000),
+                            distance=(200, 3000)).items():
+        require((head[key]["min"], head[key]["max"]) == bounds, f"incorrect head.{key} bounds")
     method = opts["stereo.method"]
     require(method["type"] == "enum" and method["default"] == "cameras" and
             [v["value"] for v in method["values"]] == ["cameras", "depth"],
@@ -200,7 +217,7 @@ def verify_options(schema):
         apply = "restart" if key in restart else "live"
         require(option["apply"] == apply, f"{key} must declare apply = {apply!r}")
     metrics = schema["metric"]
-    for key in ("eyes", "output"):
+    for key in ("eyes", "output", "head.eyes"):
         require(metrics[key]["kind"] == "text", f"missing stereo status for {key}")
     for key, expected in (("presented", supports_mfg), ("generation", supports_mfg), ("neural", args.neural)):
         require((key in metrics) == expected, f"incorrect metric availability for {key}")

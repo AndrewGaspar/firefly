@@ -4,6 +4,45 @@
 #include <cstddef>
 
 namespace eyes {
+// The tracker is sampled at the first main camera setter, before the
+// renderer publishes either member of the pair. A second call for the
+// same frame and the held render must reuse that exact observation.
+struct PanelPair {
+    Frame left{};
+
+    template<class Observe> bool latch(Frame &f, Observe observe) {
+        if (!f.stereo || !f.pair || f.eye > 1)
+            return false;
+        if (left.pair != f.pair) {
+            if (f.eye || f.pair < left.pair)
+                return false;
+            const bool gap = !left.pair || left.number + 2 != f.number || left.pair + 1 != f.pair;
+            const auto sample = observe(f.reset || gap);
+            f.reset |= gap || sample.reset;
+            if (std::abs(sample.x) <= .9f && std::abs(sample.y) <= .9f &&
+                sample.scale >= .5f && sample.scale <= 1.5f) {
+                f.headX = sample.x;
+                f.headY = sample.y;
+                f.headScale = sample.scale;
+            } else {
+                f.reset = true;
+                f.headX = f.headY = 0;
+                f.headScale = 1;
+            }
+            f.previousHeadScale = f.reset ? f.headScale : left.headScale;
+            left = f;
+        }
+        if (f.number != left.number + f.eye)
+            return false;
+        f.headX = left.headX;
+        f.headY = left.headY;
+        f.headScale = left.headScale;
+        f.previousHeadScale = left.previousHeadScale;
+        f.reset |= left.reset;
+        return true;
+    }
+};
+
 // A mode change can occur while older cameras are still being recorded or
 // queued for Present. Keep their render identities intact (including the
 // eye used for DLSS history), but never reuse them in a later stereo session.
@@ -104,6 +143,47 @@ inline void shear(float (&m)[16], float dx, float dy) {
         m[i + 1] += m[i + 3] * dy;
     }
 }
+// The engine can rebuild the alternate projection from an identity lens.
+// Correct all X/Y columns, retaining the native depth and W of this pass.
+struct Frustum {
+    float px, py, sx, sy;
+    explicit Frustum(const float (&p)[16]) : px(p[0]), py(p[5]), sx(p[8]), sy(p[9]) {}
+    Frustum(const float (&p)[16], float k, float x, float y)
+        : px(p[0] * k), py(p[5] * k), sx(p[8] + x), sy(p[9] + y) {}
+
+    template<class... Matrices>
+    bool restore(float (&projection)[16], Matrices &...derived) const {
+        if (projection[0] == px && projection[5] == py &&
+            projection[8] == sx && projection[9] == sy)
+            return true;
+        if ((!projection[0] && px) || (!projection[5] && py))
+            return false;
+        const auto x = px == projection[0] ? 1.f : px / projection[0];
+        const auto y = py == projection[5] ? 1.f : py / projection[5];
+        const auto dx = sx - projection[8] * x, dy = sy - projection[9] * y;
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(dx) ||
+            !std::isfinite(dy) || !(x > 0 && y > 0))
+            return false;
+        auto adjust = [&](float (&m)[16]) {
+            if (x != 1 || y != 1) {
+                for (unsigned i = 0; i < 16; i += 4) {
+                    m[i] *= x;
+                    m[i + 1] *= y;
+                }
+            }
+            shear(m, dx, dy);
+        };
+        adjust(projection);
+        (adjust(derived), ...);
+        return true;
+    }
+};
+inline bool panelLens(const Camera &c) {
+    return c.projection[0] < -.001f && c.projection[5] > .001f &&
+           std::isfinite(c.projection[5]) && !(c.rest[0x10] & 0x40) &&
+           std::abs(c.projection[8] - c.jitter.x) < .000002f &&
+           std::abs(c.projection[9] - c.jitter.y) < .000002f;
+}
 inline bool valid(const Camera &c) {
     const auto &x = c.axisX;
     return std::isfinite(c.position.x) && std::isfinite(c.position.y) && std::isfinite(c.position.z) &&
@@ -157,16 +237,36 @@ inline void pairJitter(Camera &c, const Camera *prior, uint64_t number) {
     j.z = prior ? prior->jitter.x : j.x;
     j.w = prior ? prior->jitter.y : j.y;
 }
-inline bool offset(Camera &c, const Frame &f, Rebuild rebuild, Lens move) {
+inline bool offset(Camera &c, const Frame &f, Rebuild rebuild, Lens move, Vec *midpoint = nullptr) {
     if (!f.stereo || !valid(c) || !rebuild)
         return false;
     if (!std::isfinite(move.distance) || !std::isfinite(move.shift))
         return false;
-    const auto jitterX = c.projection[8], jitterY = c.projection[9];
-    const auto stableX = c.stableProjection[8], otherX = c.otherProjection[8];
+    const auto k = f.headScale, sx = move.shift + f.headX, sy = f.headY;
+    const Frustum primary(c.projection, k, sx, sy);
+    const Frustum stable(c.stableProjection, k, sx, sy);
+    const Frustum other(c.otherProjection, k, sx, sy);
+    if (f.headX || f.headY || k != 1) {
+        if (!panelLens(c) || !(k >= .5f && k <= 1.5f) ||
+            !(std::abs(f.headX) <= .9f && std::abs(f.headY) <= .9f))
+            return false;
+        // At the glass plane, perspective scale cancels the axial motion.
+        // Horizontal and vertical displacement cancel the two clip offsets.
+        const float x = f.headX * f.convergence / c.projection[0];
+        const float y = f.headY * f.convergence / c.projection[5];
+        const float z = (1 - k) * f.convergence;
+        c.position.x += x * c.axisX.x + y * c.up.x + z * c.axisZ.x;
+        c.position.y += x * c.axisX.y + y * c.up.y + z * c.axisZ.y;
+        c.position.z += x * c.axisX.z + y * c.up.z + z * c.axisZ.z;
+        c.lensTransform.x *= k;
+        c.lensTransform.y *= k;
+        c.lensTransform.w += sy;
+    }
+    if (midpoint)
+        *midpoint = c.position;
     // The engine uses a separate vec4 for per-view projection scale and
     // shift. Both its finite and infinite-far projections negate offset X.
-    c.lensTransform.z -= move.shift;
+    c.lensTransform.z -= sx;
     c.position.x += move.distance * c.axisX.x;
     c.position.y += move.distance * c.axisX.y;
     c.position.z += move.distance * c.axisX.z;
@@ -178,21 +278,8 @@ inline bool offset(Camera &c, const Frame &f, Rebuild rebuild, Lens move) {
         return false;
     // The native rebuild can pick a new temporal sample on the second
     // iteration. Retain the first eye's jitter in the jittered matrices.
-    float dx = jitterX + move.shift - c.projection[8], dy = jitterY - c.projection[9];
-    if (!std::isfinite(dx) || !std::isfinite(dy))
-        return false;
-    shear(c.projection, dx, dy);
-    shear(c.worldToClip, dx, dy);
-    shear(c.relativeToClip, dx, dy);
-    // The alternate depth projection can carry jitter, while the unjittered
-    // Streamline projection uses an identity lens. Match each independently.
-    const auto stable = stableX + move.shift - c.stableProjection[8];
-    const auto other = otherX + move.shift - c.otherProjection[8];
-    shear(c.stableProjection, stable, 0);
-    shear(c.worldToClipStable, stable, 0);
-    shear(c.otherProjection, other, 0);
-    shear(c.otherWorldToClip, other, 0);
-    shear(c.otherRelativeToClip, other, 0);
-    return true;
+    return primary.restore(c.projection, c.worldToClip, c.relativeToClip) &&
+           stable.restore(c.stableProjection, c.worldToClipStable) &&
+           other.restore(c.otherProjection, c.otherWorldToClip, c.otherRelativeToClip);
 }
 } // namespace eyes

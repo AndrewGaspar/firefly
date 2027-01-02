@@ -13,12 +13,14 @@
 #include <utility>
 
 #include "hooks.h"
+#include "aim.h"
 #include "comfort.h"
 #include "audio.h"
 #include "graphics.h"
 #include "dlss.h"
 #include "dlss_motion_gpu.h"
 #include "fg.h"
+#include "fg_camera.h"
 #include "fg_delivery.h"
 #include "presentation_meter.h"
 #include "flip.h"
@@ -66,7 +68,7 @@ struct Camera {
     unsigned char inverted, motion, motion3D, reset, flags[4];
 };
 struct Resource2 { Header header; Resource value; };
-// Include the tail fields when forwarding a reset through a local copy.
+// Include the tail fields when forwarding camera constants through a local copy.
 struct Constants1 { Camera value; const void* extension; };
 struct Constants2 { Header header; Camera value; float minRelativeLinearDepth; };
 struct Viewport { Header header; UINT id; };
@@ -138,13 +140,14 @@ void traceTag(UINT type, const Resource* resource, Extent extent, UINT viewport,
 void setCamera(const Camera* camera, UINT viewport, const eyes::Frame& frame, uintptr_t token) {
     if (!camera) return;
     std::lock_guard guard(frameLock);
-    if (frame.stereo && !viewport && labRun()) {
-        static unsigned samples;
-        if (pairTrace() || ++samples <= 12 || samples % 300 == 0)
-            modLog("SL eye frame=%llu pair=%llu eye=%u position=%g,%g,%g proj=%g,%g jitter=%g,%g reset=%u",
-                   frame.number, frame.pair, frame.eye, camera->basis[0][0], camera->basis[0][1],
-                   camera->basis[0][2], camera->transforms[0][8], camera->transforms[0][9],
-                   camera->jitter[0], camera->jitter[1], unsigned(camera->reset));
+    if (frame.stereo && !viewport && pairTrace()) {
+        modLog("SL eye frame=%llu pair=%llu eye=%u position=%g,%g,%g proj=%g,%g jitter=%g,%g reset=%u "
+               "headX=%g headY=%g headScale=%g p00=%g p11=%g fov=%g previousHeadScale=%g",
+               frame.number, frame.pair, frame.eye, camera->basis[0][0], camera->basis[0][1],
+               camera->basis[0][2], camera->transforms[0][8], camera->transforms[0][9],
+               camera->jitter[0], camera->jitter[1], unsigned(camera->reset),
+               frame.headX, frame.headY, frame.headScale, camera->transforms[0][0],
+               camera->transforms[0][5], camera->fov, frame.previousHeadScale);
     }
     static bool logged;
     if (!logged) {
@@ -154,7 +157,9 @@ void setCamera(const Camera* camera, UINT viewport, const eyes::Frame& frame, ui
                camera->transforms[0][14]);
         logged = true;
     }
-    const float shift = camera->transforms[0][8];
+    // Both optical centres can lie on the same side of screen centre.
+    // The eye marker measures projection relative to the common frustum.
+    const float shift = camera->transforms[0][8] - frame.headX;
     projection = {camera->nearZ, camera->farZ, camera->inverted == 1, viewport,
                   int(shift > 0) - int(shift < 0), frame, token};
     history[nextCamera++ % std::size(history)] = projection;
@@ -195,6 +200,19 @@ void setDepth(Depth d) {
 
 bool wantsStereo(const settings::Settings& s) {
     return s.enabled && s.separation > 0 && !graphics::fsrFrameGeneration() && dlss::stereoCompatible();
+}
+
+// The caller owns this complete ABI copy through the original SL call.
+// Guide consumers take their own snapshots before the stack frame ends.
+template<class T>
+const T* cameraOverrides(const T* camera, T& local, const eyes::Frame& eye) {
+    const bool reset = dlss::resetHistory(camera->value.reset == 1, eye);
+    const auto fov = fg::trackedFov(camera->value.fov, camera->value.transforms[0], eye);
+    if (!reset && !fov) return camera;
+    local = *camera;
+    if (reset) local.value.reset = 1;
+    if (fov) local.value.fov = *fov;
+    return &local;
 }
 
 void capture(ID3D12GraphicsCommandList* list, UINT viewport, const Depth* local,
@@ -263,11 +281,7 @@ bool camera1(const Constants1* camera, UINT frame, UINT viewport) {
     const auto eye = eyes::render();
     if (pairTrace()) modLog("SL legacy camera token=%u render=%llu", frame, eye.number);
     Constants1 local;
-    if (camera && !viewport && dlss::resetHistory(camera->value.reset == 1, eye)) {
-        local = *camera;
-        local.value.reset = 1;
-        camera = &local;
-    }
+    if (camera && !viewport) camera = cameraOverrides(camera, local, eye);
     if (camera) {
         setCamera(&camera->value, viewport, eye, frame);
         fg::camera(&camera->value, viewport, false, eye);
@@ -319,11 +333,7 @@ int tag2(const Viewport* view, const Tag* tags, UINT count, ID3D12GraphicsComman
 int camera2(const Constants2* camera, const void* frame, const Viewport* view) {
     const auto eye = eyes::render();
     Constants2 local;
-    if (camera && view && !view->id && dlss::resetHistory(camera->value.reset == 1, eye)) {
-        local = *camera;
-        local.value.reset = 1;
-        camera = &local;
-    }
+    if (camera && view && !view->id) camera = cameraOverrides(camera, local, eye);
     if (camera && view) {
         setCamera(&camera->value, view->id, eye, reinterpret_cast<uintptr_t>(frame));
         fg::camera(&camera->value, view->id, true, eye);
@@ -598,6 +608,7 @@ Display beforePresent(IDXGISwapChain* chain, UINT& interval, UINT flags, fg::Pre
     settings::poll();
     dlss::beforePresent();
     auto s = settings::get();
+    aim::poll(s);
     const bool expectsProxy = flip::requested();
     const bool virtualized = expectsProxy && flip::blit(chain, queue.Get());
     if (s.prepareMfg) {

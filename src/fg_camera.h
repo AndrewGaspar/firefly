@@ -6,6 +6,7 @@
 #include <limits>
 #include <cstddef>
 #include <cstring>
+#include <optional>
 
 namespace fg {
 // Streamline 1 camera payload, also the owned representation for SL 2.
@@ -51,6 +52,38 @@ struct CameraMetrics {
     float inverse, motion, shift;
 };
 
+// The tracked frustum is latched once for both eyes. A motion guide may
+// arrive later, but it must still describe that exact pair of projections.
+inline bool sameHead(const eyes::Frame& a, const eyes::Frame& b) {
+    return a.headX == b.headX && a.headY == b.headY && a.headScale == b.headScale &&
+           a.previousHeadScale == b.previousHeadScale;
+}
+
+inline float shiftError(const Camera& view, const eyes::Frame& frame) {
+    const float x = frame.headX + (frame.eye ? frame.separation : -frame.separation);
+    const auto& p = view.matrices[0];
+    return std::hypot(p[8] - x, p[9] - frame.headY);
+}
+
+// SL may supply the game's field of view before the tracker magnified
+// both projection axes. Correct only a provably stale scalar. Keep its
+// axis convention and leave the off-axis principal point in the matrix.
+inline std::optional<float> trackedFov(float supplied, const float (&p)[16], const eyes::Frame& frame) {
+    const float k = frame.headScale;
+    if (!frame.stereo || k == 1 || !(k >= .5f && k <= 1.5f) ||
+        !(supplied > 0 && supplied < 3.142f) || p[11] != 1 || p[15] != 0 ||
+        !(p[0] < -.01f && p[5] > .01f) || !std::isfinite(p[0]) || !std::isfinite(p[5]))
+        return {};
+    const float x = -p[0], y = p[5];
+    constexpr float tolerance = 1.e-4f;
+    const float currentX = 2 * std::atan(1.f / x), currentY = 2 * std::atan(1.f / y);
+    if (std::abs(currentX - supplied) < tolerance || std::abs(currentY - supplied) < tolerance)
+        return {};
+    if (std::abs(2 * std::atan(k / x) - supplied) < tolerance) return currentX;
+    if (std::abs(2 * std::atan(k / y) - supplied) < tolerance) return currentY;
+    return {};
+}
+
 // Check near-identity of forward/inverse pairs in double precision.
 // A numerical residual is more useful than exact equality with large
 // camera translations. Do not treat a reset as zero world motion.
@@ -70,9 +103,8 @@ inline float inverseError(const float (&a)[16], const float (&b)[16]) {
 
 inline CameraMetrics cameraMetrics(const Camera& view, const eyes::Frame& frame) {
     const auto& m = view.matrices;
-    const float expected = frame.eye ? frame.separation : -frame.separation;
     return {inverseError(m[0], m[1]), inverseError(m[3], m[4]),
-            frame.stereo ? std::abs(m[0][8] - expected) : 0.f};
+            frame.stereo ? shiftError(view, frame) : 0.f};
 }
 
 // Protected by the guide collection mutex. Streamline can submit the next
@@ -99,7 +131,8 @@ public:
         const auto& recorded = slot.frame;
         if (!slot.ready || slot.viewport != viewport || recorded.number != frame.number ||
             recorded.stereo != frame.stereo || recorded.pair != frame.pair ||
-            recorded.eye != frame.eye || (frame.stereo && (!frame.pair || frame.eye > 1)))
+            recorded.eye != frame.eye ||
+            (frame.stereo && (!frame.pair || frame.eye > 1 || !sameHead(recorded, frame))))
             return false;
         slot.ready = false;
         view = slot.camera;

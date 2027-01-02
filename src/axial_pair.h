@@ -9,11 +9,12 @@ inline bool matchingEyes(const eyes::Frame& a, const eyes::Frame& b) {
 }
 
 inline bool sameView(const eyes::Frame& a, const eyes::Frame& b) {
-    return matchingEyes(a, b) && a.pair == b.pair && a.number == b.number;
+    return matchingEyes(a, b) && a.pair == b.pair && a.number == b.number && fg::sameHead(a, b);
 }
 
 inline bool consecutive(const eyes::Frame& a, const eyes::Frame& b) {
-    return matchingEyes(a, b) && a.pair + 1 == b.pair && a.number + 2 == b.number;
+    return matchingEyes(a, b) && a.pair + 1 == b.pair && a.number + 2 == b.number &&
+           a.headScale == b.previousHeadScale;
 }
 
 // A historical read pins the prior slot until the current right completes.
@@ -63,11 +64,14 @@ struct Lease {
 
 // A change of near plane or a large zoom step can invalidate the
 // depth relationship even if the game did not set its reset flag.
-inline bool stableLens(const fg::Camera& a, const fg::Camera& b) {
+inline bool stableLens(const fg::Camera& a, const fg::Camera& b, float priorScale = 1.f, float scale = 1.f) {
     const auto& p = a.matrices[0];
     const auto& q = b.matrices[0];
+    // Compare the engine's zoom after removing known tracked magnification.
+    if (!(priorScale > 0 && scale > 0)) return false;
+    const float ratio = priorScale / scale;
     return a.inverted == b.inverted && p[14] != 0 && std::abs(p[10] - q[10]) <= .001f &&
            std::abs(q[14] / p[14] - 1.f) <= .01f && p[0] != 0 && p[5] != 0 &&
-           std::abs(q[0] / p[0] - 1.f) <= .08f && std::abs(q[5] / p[5] - 1.f) <= .08f;
+           std::abs(q[0] / p[0] * ratio - 1.f) <= .08f && std::abs(q[5] / p[5] * ratio - 1.f) <= .08f;
 }
 } // namespace dlss::motion

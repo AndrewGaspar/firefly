@@ -165,6 +165,9 @@ void motionOverrides() {
     attempt(input, {12, 7, 0, true}, false, false);
     attempt(input, {15, 8, 1, true}, false, false);
     attempt(input, {}, false, false);
+    auto changed = frame;
+    changed.previousHeadScale = 1.05f;
+    attempt(input, changed, false, false);
     auto tag = input;
     tag.width = 1200;
     attempt(tag, frame, false, false);
@@ -318,6 +321,11 @@ int main(int argc, char**) {
     independent = true;
     for (uint64_t pair = 3; pair < 10; ++pair) {
         scene.pair = pair;
+        // A continuously changing tracked projection keeps both histories.
+        scene.headX = .01f * (float(pair) - 6.f);
+        scene.headY = -.5f * scene.headX;
+        scene.previousHeadScale = scene.headScale;
+        scene.headScale = 1.f + scene.headX;
         for (scene.eye = 0; scene.eye < 2; ++scene.eye) {
             scene.reset = pair == 7 && !scene.eye;
             assert(resetHistory(pair == 5 && !scene.eye) == (pair == 5 || pair == 7));
