@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(firefly VERSION 0.8.0 LANGUAGES C CXX)
+project(firefly VERSION 0.8.1 LANGUAGES C CXX)
 
 option(LATEST_DLSS "Include the optional NVIDIA runtimes from scripts/fetch-dlss" OFF)
 option(STREAMLINE_214 "Package Jackson with the optional Streamline 2.14 runtime" OFF)
@@ -40,21 +40,20 @@ add_library(minhook STATIC
 target_include_directories(minhook PUBLIC ${minhook}/include PRIVATE ${minhook}/src)
 
 # Generate once, even if both DLLs are being built in parallel.
+function(shader_header output symbol shader stage entry)
+  set(header "${CMAKE_CURRENT_BINARY_DIR}/${output}.h")
+  set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.hlsl")
+  add_custom_command(OUTPUT ${header}
+    COMMAND ${dxc} -T ${stage}_6_0 -E ${entry} -Vn ${symbol} -Fh ${header} ${source}
+    DEPENDS ${source} ${ARGN} ${dxc} VERBATIM)
+  set(shader_headers ${shader_headers} "${header}" PARENT_SCOPE)
+endfunction()
 foreach(stage vs ps)
-  set(header "${CMAKE_CURRENT_BINARY_DIR}/stereo_${stage}.h")
-  set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/stereo.hlsl")
-  add_custom_command(OUTPUT ${header}
-    COMMAND ${dxc} -T ${stage}_6_0 -E ${stage} -Vn stereo_${stage} -Fh ${header} ${source}
-    DEPENDS ${source} shaders/reproject.hlsli ${dxc} VERBATIM)
-  list(APPEND shader_headers ${header})
+  shader_header(stereo_${stage} stereo_${stage} stereo ${stage} ${stage} shaders/reproject.hlsli)
 endforeach()
+shader_header(motion_cs g_motionCS motion_repair cs main shaders/motion_repair.hlsli)
 if(LOCAL_DLSSNR)
-  set(header "${CMAKE_CURRENT_BINARY_DIR}/neural_cs.h")
-  set(source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/neural.hlsl")
-  add_custom_command(OUTPUT ${header}
-    COMMAND ${dxc} -T cs_6_0 -E cs -Vn neural_cs -Fh ${header} ${source}
-    DEPENDS ${source} shaders/neural_blend.hlsli ${dxc} VERBATIM)
-  list(APPEND shader_headers ${header})
+  shader_header(neural_cs neural_cs neural cs cs shaders/neural_blend.hlsli)
 endif()
 add_custom_target(shaders DEPENDS ${shader_headers})
 

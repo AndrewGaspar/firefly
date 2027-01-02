@@ -47,7 +47,7 @@ public:
     }
 
     // Called only after the frame's submission fence has completed.
-    void report() {
+    void report(const char* label = "FG") {
         if (!sample.stereo) return;
         sample.stereo = false;
         unsigned short* values{};
@@ -73,17 +73,17 @@ public:
         D3D12_RANGE none{};
         patches.readback->Unmap(0, &none);
         const auto n = std::max(1u, valid);
-        modLog("FG motion frame=%llu pair=%llu eye=%u valid=%u moving=%u mean=%.5g,%.5g abs=%.5g",
-               sample.number, sample.pair, sample.eye, valid, moving, x/n, y/n, absolute/n);
+        modLog("%s motion frame=%llu pair=%llu eye=%u valid=%u moving=%u mean=%.5g,%.5g abs=%.5g",
+               label, sample.number, sample.pair, sample.eye, valid, moving, x/n, y/n, absolute/n);
         if (!(sample.pair % 100)) {
             for (auto& tile : grid) {
                 const auto count = std::max(1u, tile.valid);
                 tile.x /= count;
                 tile.y /= count;
             }
-            modLog("FG grid frame=%llu pair=%llu eye=%u x=%.3g,%.3g,%.3g,%.3g,%.3g,%.3g,%.3g,%.3g,%.3g "
+            modLog("%s grid frame=%llu pair=%llu eye=%u x=%.3g,%.3g,%.3g,%.3g,%.3g,%.3g,%.3g,%.3g,%.3g "
                    "y=%.3g,%.3g,%.3g,%.3g,%.3g,%.3g,%.3g,%.3g,%.3g",
-                   sample.number, sample.pair, sample.eye, grid[0].x, grid[1].x, grid[2].x, grid[3].x,
+                   label, sample.number, sample.pair, sample.eye, grid[0].x, grid[1].x, grid[2].x, grid[3].x,
                    grid[4].x, grid[5].x, grid[6].x, grid[7].x, grid[8].x, grid[0].y, grid[1].y,
                    grid[2].y, grid[3].y, grid[4].y, grid[5].y, grid[6].y, grid[7].y, grid[8].y);
         }

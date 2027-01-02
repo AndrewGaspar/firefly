@@ -5,6 +5,10 @@
 #include <map>
 
 void modLog(const char*, ...) {}
+namespace motion {
+ID3D12Resource* Recorder::record(ID3D12Device*, ID3D12GraphicsCommandList*, Slot&,
+                                const View&, const View&, UINT, UINT) { return nullptr; }
+}
 namespace settings {
 Settings config;
 Settings get() { return config; }
@@ -45,13 +49,50 @@ struct NeuralParameters {
     static void put(void* object, const char* key, T value) {
         static_cast<NeuralParameters*>(object)->values[key] = float(value);
     }
+    static void pointer(void*, const char*, void*) {}
     NeuralParameters() {
-        static void* table[]{nullptr, reinterpret_cast<void*>(image), nullptr,
+        static void* table[]{reinterpret_cast<void*>(pointer), reinterpret_cast<void*>(image), nullptr,
             reinterpret_cast<void*>(put<int>), reinterpret_cast<void*>(put<UINT>),
-            nullptr, reinterpret_cast<void*>(put<float>)};
+            nullptr, reinterpret_cast<void*>(put<float>), reinterpret_cast<void*>(put<UINT64>)};
         vtable = table;
     }
 };
+
+void checkMotionBinding() {
+    Generator g;
+    NeuralParameters params;
+    g.params = {&params};
+    g.previous.width = 3840;
+    g.previous.height = 2160;
+    auto& f = g.frames[1];
+    auto* raw = reinterpret_cast<ID3D12Resource*>(1);
+    auto* result = reinterpret_cast<ID3D12Resource*>(2);
+    auto* foreign = reinterpret_cast<ID3D12Resource*>(3);
+    f.motion.Attach(raw);
+    f.repair.output.Attach(result);
+    const eyes::Frame right{42, 21, 1, true};
+    const auto expect = [&](eyes::Frame eye, ID3D12Resource* input, ID3D12Resource* expected) {
+        f.eye = eye;
+        g.inputs(f, 3, nullptr, input);
+        assert(params.resources.at("DLSSG.MVecs") == expected);
+        neural::parameters(g.params, 3840, 2160, 2560, 1440, nullptr, nullptr, nullptr,
+                           f.motionInput(input), f.camera.scale, f.camera.jitter, true, false, {});
+        assert(params.resources.at("DLSSNR.MVec") == expected);
+    };
+    expect(right, result, result);
+    expect(right, nullptr, raw); // output from a prior submission remains allocated
+    expect(right, foreign, raw);
+    expect({}, result, raw);
+    expect({41, 21, 0, true}, result, raw);
+    expect({42, 0, 1, true}, result, raw);
+    for (auto flag : {&eyes::Frame::reset, &eyes::Frame::suppress, &eyes::Frame::retired}) {
+        auto stale = right;
+        stale.*flag = true;
+        expect(stale, result, raw);
+    }
+    f.motion.Detach();
+    f.repair.output.Detach();
+}
 
 void checkNeuralInputs() {
     NeuralParameters state;
@@ -373,5 +414,6 @@ void check(const std::string_view scenario) {
 
 int main(int argc, char** argv) {
     assert(argc == 2);
+    fg::checkMotionBinding();
     fg::check(argv[1]);
 }

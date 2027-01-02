@@ -41,11 +41,11 @@ def verify_runtime(script, *paths):
 
 def verify_shaders(image):
     """Reject a proxy built with stale shaders or without the requested neural compositor."""
-    shaders = ["stereo_vs", "stereo_ps"]
+    shaders = {"stereo_vs": "stereo_vs", "stereo_ps": "stereo_ps", "motion_cs": "g_motionCS"}
     if args.neural:
-        shaders.append("neural_cs")
-    for symbol in shaders:
-        header = (build / f"{symbol}.h").read_text()
+        shaders["neural_cs"] = "neural_cs"
+    for stem, symbol in shaders.items():
+        header = (build / f"{stem}.h").read_text()
         array = re.search(rf"\b{symbol}\[\]\s*=\s*\{{([^}}]+)\}}", header)
         require(array, f"missing DXC output for {symbol}")
         code = bytes.fromhex("".join(re.findall(r"0x([0-9a-fA-F]{2})", array[1])))

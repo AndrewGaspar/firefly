@@ -4,6 +4,7 @@
 #include "fg_metrics.h"
 #include "fg_pacer.h"
 #include "fg_motion.h"
+#include "motion_gpu.h"
 #include "dlss.h"
 
 #include "log.h"
@@ -145,7 +146,8 @@ struct Frame {
     neural::Timer inference;
     UINT64 measuredEpoch{};
     metrics::Patches neuralPatches;
-    MotionSamples motionSamples;
+    MotionSamples motionSamples, repairedSamples;
+    motion::Slot repair;
     neural::Timer timer;
     UINT timedCount{};
     UINT64 timedPair{};
@@ -157,6 +159,14 @@ struct Frame {
     // id runs from recording until the present thread has signalled reuse.
     UINT64 id{}, order{};
     ComPtr<ID3D12CommandQueue> owner;
+
+    // The corrected texture belongs to the current right slot. Allocation
+    // alone says nothing about whether this submission actually wrote it.
+    ID3D12Resource* motionInput(ID3D12Resource* corrected) const {
+        if (!eye.stereo || eye.eye != 1 || !eye.pair || eye.reset || eye.retired || eye.suppress ||
+            !corrected || corrected != repair.output.Get()) return motion.Get();
+        return corrected;
+    }
 
     void trimOutputs(unsigned keep) {
         for (unsigned i = keep; i < std::size(generated); ++i) generated[i].Reset();
@@ -189,6 +199,8 @@ struct Generator {
     ComPtr<ID3D12Fence> fence;
     ComPtr<ID3D12CommandQueue> timeline;
     Frame frames[6]; // three in-flight pairs of guide captures
+    motion::Recorder repair;
+    bool repairAnnounced{};
     UINT64 packedFence[3]{}, pairId{};
     unsigned nextDescriptor{};
     void* companion{};
@@ -372,11 +384,11 @@ struct Generator {
         return true;
     }
 
-    void inputs(Frame& f, UINT count, ID3D12Resource* color) {
+    void inputs(Frame& f, UINT count, ID3D12Resource* color, ID3D12Resource* corrected) {
         auto& c = f.camera;
         const auto& p = params;
         p.resource("DLSSG.Backbuffer", color);
-        p.resource("DLSSG.MVecs", f.motion.Get());
+        p.resource("DLSSG.MVecs", f.motionInput(corrected));
         p.resource("DLSSG.Depth", f.depth.Get());
         p.number("DLSSG.MultiFrameCount", count);
         p.serial("DLSSG.BackbufferFrameID", realCount);
@@ -436,7 +448,8 @@ struct Generator {
 
     // Process the two full-resolution camera images before generating
     // intermediate views. Only the complete, matched pair reaches the screen.
-    bool infer(Frame& f, Frame* left, ID3D12CommandQueue* q, const neural::Look& look) {
+    bool infer(Frame& f, Frame* left, ID3D12CommandQueue* q, const neural::Look& look,
+               ID3D12Resource* corrected) {
         auto* list = f.list.Get();
         const bool timed = f.inference.init(device.Get(), q);
         if (timed) {
@@ -462,7 +475,7 @@ struct Generator {
             // selects this frame's native colour if the tap did not fire.
             auto* scene = stereo::neuralScene(view.eye, &view.scene) ? view.scene.Get() : input;
             neural::parameters(nrParams, previous.width, previous.height, view.rw, view.rh, scene, output,
-                               view.depth.Get(), view.motion.Get(), view.camera.scale, view.camera.jitter,
+                               view.depth.Get(), view.motionInput(corrected), view.camera.scale, view.camera.jitter,
                                view.camera.inverted == 1, reset, look);
             UINT result = api.evaluate(list, nrHandles[eye], nrParams.object, nullptr);
             static const bool trace = [] {
@@ -611,7 +624,24 @@ struct Generator {
         transition(list, back.Get(), source, display);
         transition(list, f.real.Get(), dest, read);
 
-        if (runNR && !infer(f, left, q, look)) return;
+        // Both guide copies have been submitted on q. Record only on our
+        // own list, once per matched pair, before either NGX feature reads.
+        // The slot, heap and both input views retire on the same fence.
+        ID3D12Resource* corrected{};
+        if (left && !reset) {
+            corrected = repair.record(device.Get(), list, f.repair,
+                {left->eye, left->camera, left->depth.Get(), left->motion.Get()},
+                {f.eye, f.camera, f.depth.Get(), f.motion.Get()}, f.rw, f.rh);
+            if (corrected) {
+                f.repairedSamples.record(list, corrected, f.eye, f.rw, f.rh);
+                if (!repairAnnounced) {
+                    modLog("FG motion repair recorded pair=%llu size=%ux%u nr=%d mfg=%d",
+                           f.eye.pair, f.rw, f.rh, int(runNR), int(count != 0));
+                    repairAnnounced = true;
+                }
+            }
+        }
+        if (runNR && !infer(f, left, q, look, corrected)) return;
         const bool showNR = runNR && neuralMode() == 2;
         const auto restoreNeural = [&] {
             if (runNR) {
@@ -653,7 +683,7 @@ struct Generator {
             Frame& view = left && !eye ? *left : f;
             auto* color = showNR ? view.blended.Get() : left ? colors[eye].Get() : f.real.Get();
             if (left && !showNR) transition(list, color, dest, read);
-            inputs(view, count, color);
+            inputs(view, count, color, corrected);
             void* feature = eye ? companion : handle;
             for (UINT i = 1; i <= count; ++i) {
                 params.number("DLSSG.MultiFrameIndex", i);
@@ -984,6 +1014,7 @@ void capture(List* list, UINT viewport, const eyes::Frame& frame) {
     if (!slot) return;
     Frame& f = *slot;
     f.motionSamples.report();
+    f.repairedSamples.report("FG repaired");
     if (f.timedCount) {
         const double ms = f.timer.milliseconds();
         if (ms >= 0) modLog("MFG timing pair=%llu count=%u gpuMs=%.3f", f.timedPair, f.timedCount, ms);
