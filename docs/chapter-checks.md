@@ -41,6 +41,31 @@ The treeline stayed visible across the valley. A few frames of white
 water looked more speckled in the right eye. The short burst showed no
 consistent delay between eyes.
 
+### Fast motion in Underpass
+
+Repeat the Pittsburgh fight from the counter. Vault it at the start
+and try a melee swing on a separate attempt. Review the sleeve and
+backpack at full size, comparing each generated image with the real
+pair on either side. At 4×, the right view repeatedly lost detail on
+the moving character. A static wall stayed sharp. The arm remained
+recognizable even when its texture smeared.
+
+In one 16-frame vault burst, the ratio of right to left fine detail in
+a fixed arm crop was 0.89–0.92 on all four real frames and 0.54–0.63
+on all twelve generated frames. The wall measured 0.98–1.01.
+These are ratios of mean absolute luminance Laplacians over the crops.
+The [one-eye image check](stereo-test-plan.md#finding-one-eye-artifacts)
+is less sensitive to blur on dark clothing than to the missing hand
+in [Part II](#fast-arm-motion-in-streets).
+
+We repeated the vault with generation off, keeping independent cameras
+and Subtle B active. All 16 frames were real. The alternating smear
+disappeared, but the backpack still looked slightly softer in the right
+eye. Its detail ratio averaged 0.89 on real frames both with generation
+off and in a similar 4× vault. The same crop in the
+interpolated frames measured 0.57–0.63. The timing of the movement
+varied between attempts.
+
 ### Frame pacing
 
 These shorter windows overlap the checks above. We measured Vulkan
