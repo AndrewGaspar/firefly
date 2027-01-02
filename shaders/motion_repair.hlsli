@@ -16,7 +16,7 @@ bool cameraOnly(float errorSquaredPixels) {
 }
 
 bool objectMoved(float residualSquaredPixels) {
-    // Leave ambiguous subpixel motion untouched, even after rounding.
+    // Smaller adjustments require stricter historical and local checks.
     return residualSquaredPixels > 1.0f;
 }
 
@@ -38,14 +38,29 @@ bool smoothHistory(float least, float greatest) {
     return least > 0.0f && greatest - least <= .02f * least;
 }
 
-float axialDeltaUV(float scale, float width, float staticPrevious, float priorL, float priorR) {
+bool axialValid(float scale, float width, float staticPrevious, float priorL, float priorR) {
     // Both previous views must see the same surface. Also limit the
     // magnitude in case the object was occluded in both views last frame.
     float delta = scale * (staticPrevious - priorL);
     float mismatch = abs(priorL - priorR);
-    if (!(staticPrevious > 0.0f && priorL > 0.0f && priorR > 0.0f &&
+    return staticPrevious > 0.0f && priorL > 0.0f && priorR > 0.0f &&
           mismatch <= .01f * priorL && scale * mismatch * width <= .5f &&
           abs(staticPrevious - priorL) <= .125f * staticPrevious &&
-          abs(delta) * width <= 2.0f)) return 0.0f;
-    return delta;
+          abs(delta) * width <= 2.0f;
+}
+
+float axialDeltaUV(float scale, float width, float staticPrevious, float priorL, float priorR) {
+    return axialValid(scale, width, staticPrevious, priorL, priorR) ?
+           scale * (staticPrevious - priorL) : 0.0f;
+}
+
+// SR only. At low speed look for disagreement well beyond motion texture
+// precision and demand near-exact camera flow in the held view.
+bool slowCandidate(float cameraError2, float residual2, float disagreement2, float speed2) {
+    return cameraError2 <= .03f * .03f && residual2 > .08f * .08f &&
+           disagreement2 > .08f * .08f && speed2 <= 9.0f;
+}
+
+bool coherentNeighbor(float change2, float disagreement2) {
+    return change2 <= .04f * .04f && disagreement2 > .06f * .06f;
 }

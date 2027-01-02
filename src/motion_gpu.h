@@ -16,6 +16,7 @@ struct View {
 struct History {
     ID3D12Resource* depth[2]{};
     float jitterX{}, jitterY{}, depthA{}, depthB{};
+    const fg::Camera *oldLeft{}, *oldRight{};
 };
 
 struct Slot {

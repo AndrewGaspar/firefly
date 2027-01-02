@@ -17,6 +17,7 @@ cbuffer Repair : register(b0) {
     float2 jitter;
     row_major float4x4 clipToPrevious;
     float4 previousLens; // jitter XY, depth A,B. B=0 when previous pair unavailable.
+    row_major float4x4 preciseClip; // [3][3]=0 when no validated SR pose is available
 };
 
 bool validMotion(float2 v) {
@@ -39,14 +40,35 @@ float historyZ(Texture2D<float> field, float2 at) {
     return lerp(row.x, row.y, f.y);
 }
 
-float axial(int2 q, float2 motion, float staticPrevious) {
+bool axial(int2 q, float2 motion, float staticPrevious, out float delta) {
+    delta = 0;
     float2 at = float2(previousCoord(q.x, motion.x, extent.x, jitter.x, previousLens.x),
                        previousCoord(q.y, motion.y, extent.y, jitter.y, previousLens.y));
     float l = historyZ(previousLeft, at);
-    if (l <= 0) return 0;
+    if (l <= 0) return false;
     at.x -= disparityUV(separation, convergence, l) * extent.x;
     float r = historyZ(previousRight, at);
-    return axialDeltaUV(separation * convergence, extent.x, staticPrevious, l, r);
+    if (!axialValid(separation * convergence, extent.x, staticPrevious, l, r)) return false;
+    delta = axialDeltaUV(separation * convergence, extent.x, staticPrevious, l, r);
+    return true;
+}
+
+float norm2(float2 v) { return dot(v, v); }
+
+// Confirm the discrepancy on both axes and exclude silhouettes. A single
+// bad sample or an isolated feature should never move its neighbors.
+bool coherentFlow(int2 p, int2 q, float2 expected, float inverseZ) {
+    if (any(p < 1) || any(q < 1) || any(p >= int2(extent)-1) || any(q >= int2(extent)-1))
+        return false;
+    const int2 offsets[4] = {int2(1,0), int2(-1,0), int2(0,1), int2(0,-1)};
+    [unroll] for (int i = 0; i < 4; ++i) {
+        int2 t = offsets[i];
+        float z = (leftDepth.Load(int3(q+t, 0)) - depthA) / depthB;
+        if (!(abs(z - inverseZ) <= .02 * inverseZ)) return false;
+        float2 diff = (leftMotion.Load(int3(q+t, 0)) - rightMotion.Load(int3(p+t, 0))) * extent;
+        if (!coherentNeighbor(norm2(diff - expected), norm2(diff))) return false;
+    }
+    return true;
 }
 
 float2 repair(uint2 p, float2 native) {
@@ -86,15 +108,41 @@ float2 repair(uint2 p, float2 native) {
     float2 residual = motion - atSample;
     float2 pixels = residual * size;
     float2 repaired = camera + residual;
-    if (!validMotion(repaired) || !objectMoved(dot(pixels, pixels))) return native;
-    // Replace the inferred previous disparity with the actual one only
-    // after the ordinary motion repair has accepted this pixel.
-    if (previousLens.w != 0) {
-        float2 candidate = repaired;
-        candidate.x += axial(q, motion, invLeft / samplePrev.w);
-        if (validMotion(candidate)) return candidate;
+    if (!validMotion(repaired)) return native;
+    bool slow = !objectMoved(norm2(pixels));
+    float2 difference = (motion - native) * size;
+    [branch] if (slow) {
+        // Small motions can be below the precision of the supplied clip
+        // transform. Use the camera-relative pose for both projections
+        // or keep the original motion. Large repairs retain the game matrix.
+        if (previousLens.w == 0 || preciseClip[3][3] == 0) return native;
+        prev = mul(clip, preciseClip);
+        samplePrev = mul(sampleClip, preciseClip);
+        if (!(prev.w > 0 && samplePrev.w > 0) ||
+            !all(isfinite(prev)) || !all(isfinite(samplePrev))) return native;
+        camera = (prev.xy / prev.w - clip.xy) * float2(0.5, -0.5);
+        error = (native - camera) * size;
+        atSample = (samplePrev.xy / samplePrev.w - sampleClip.xy) * float2(0.5, -0.5);
+        atSample.x -= motionDeltaUV(separation, convergence, invLeft, samplePrev.w);
+        residual = motion - atSample;
+        pixels = residual * size;
+        if (objectMoved(norm2(pixels)) ||
+            !slowCandidate(norm2(error), norm2(pixels), norm2(difference),
+                           max(norm2(motion * size), norm2(native * size)))) return native;
+        repaired = camera + residual;
     }
-    return repaired;
+    if (previousLens.w != 0) {
+        float delta;
+        if (axial(q, motion, invLeft / samplePrev.w, delta)) {
+            float2 candidate = repaired + float2(delta, 0);
+            [branch] if (slow) {
+                if (norm2((candidate - motion) * size) > .04 * .04) return native;
+                if (!coherentFlow(p, q, difference, invLeft)) return native;
+            }
+            if (validMotion(candidate)) return candidate;
+        }
+    }
+    return slow ? native : repaired;
 }
 
 [numthreads(8, 8, 1)]

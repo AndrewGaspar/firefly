@@ -1,5 +1,6 @@
 // Compare the shader's scalar transfer against independent pinhole projections.
 #include "../src/motion_repair.h"
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 
@@ -102,6 +103,58 @@ void axialTest() {
     assert(previousCoord(85, -1 / width, width, -.25f, .25f) == 84.5f);
 }
 
+void subpixelTest() {
+    auto square = [](double a) { return a * a; };
+    constexpr double width = 2560;
+    // A slow dolly towards a stationary surface can itself cause a
+    // coherent subpixel left/right difference. The motion must also
+    // depart from the left camera's own prediction.
+    for (double z : {.6, 2., 10.}) {
+        for (double ratio : {.993, 1., 1.007}) {
+            auto velocity = [&](int eye, double displacement) {
+                return width * (project(displacement, z * ratio, eye) - project(0, z, eye));
+            };
+            const double right = velocity(1, 0);
+            const double inferredLeft = right -
+                width * motionDeltaUV(separation, convergence, 1 / z, ratio);
+            if (z == .6 && ratio != 1) assert(abs(velocity(-1, 0) - right) > .5);
+            for (double noise : {-.02, 0., .02}) {
+                const double left = velocity(-1, 0) + noise;
+                assert(!slowCandidate(0, square(left - inferredLeft), square(left - right),
+                                      std::max(square(left), square(right))));
+            }
+            // A lateral object motion gives the same extra flow to
+            // both eyes. The held eye contains just its camera term.
+            if (ratio == 1) {
+                for (double pixels : {-.24, -.12, .12, .24}) {
+                    const double dx = 2 * z * pixels / (width * p00);
+                    const double left = velocity(-1, dx);
+                    assert(slowCandidate(0, square(left - inferredLeft), square(left - right),
+                                         square(left)));
+                    assert(abs(right + left - inferredLeft - velocity(1, dx)) < 1.e-5);
+                }
+            }
+        }
+    }
+    assert(axialValid(.018f, width, .2f, .2f, .2f));
+    assert(!axialValid(.018f, width, .2f, .2f, 0));
+    assert(!axialValid(.018f, width, .2f, .2f, .23f));
+    assert(!slowCandidate(0, std::numeric_limits<float>::quiet_NaN(), .1f, .1f));
+    // Leave the native data untouched if one test fails, even when
+    // the other image has >.08 px of motion.
+    assert(!slowCandidate(0, square(.003f), square(.2f), 1));
+    assert(!slowCandidate(0, square(.2f), square(.02f), 1));
+    assert(!slowCandidate(square(.031f), square(.2f), square(.2f), 1));
+    assert(!slowCandidate(0, square(.2f), square(.2f), square(3.1f)));
+    assert(coherentNeighbor(square(.005f), square(.125f)));
+    assert(!coherentNeighbor(square(.05f), square(.125f)));
+    assert(!coherentNeighbor(square(.003f), square(.01f)));
+    for (unsigned i = 0; i <= 20; ++i) {
+        const float mismatch = .001f * i;
+        assert(!slowCandidate(0, square(.5f), square(mismatch), 1));
+    }
+}
+
 void guards() {
     assert(cameraOnly(0) && cameraOnly(.25f) && !cameraOnly(.26f));
     assert(!objectMoved(.25f) && !objectMoved(1.f) && objectMoved(10000.f));
@@ -164,5 +217,6 @@ int main() {
     transfer();
     slantedSurface();
     axialTest();
+    subpixelTest();
     guards();
 }

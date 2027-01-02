@@ -1,17 +1,18 @@
 #include "motion_gpu.h"
 #include "motion_repair.h"
+#include "motion_pose.h"
 #include "motion_cs.h"
 #include "log.h"
 
 namespace motion {
 namespace {
-constexpr UINT words = 28;
+constexpr UINT words = 44;
 struct Constants {
     fg::RepairConstants current;
-    float previous[4];
+    float previous[4], precise[16];
 };
 static_assert(sizeof(Constants) == words * sizeof(UINT));
-static_assert(offsetof(Constants, previous) == 96);
+static_assert(offsetof(Constants, previous) == 96 && offsetof(Constants, precise) == 112);
 constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr auto rg = DXGI_FORMAT_R16G16_FLOAT;
@@ -150,6 +151,9 @@ ID3D12Resource* Recorder::record(ID3D12Device* device, ID3D12GraphicsCommandList
         constants.previous[1] = previous->jitterY;
         constants.previous[2] = previous->depthA;
         constants.previous[3] = previous->depthB;
+        if (previous->oldLeft && previous->oldRight)
+            fg::pose::stable(constants.precise, left.camera, right.camera,
+                             *previous->oldLeft, *previous->oldRight, width, height);
     }
     auto handle = slot.heap->GetCPUDescriptorHandleForHeapStart();
     const auto stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);

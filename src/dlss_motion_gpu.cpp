@@ -151,7 +151,7 @@ ID3D12Resource* record(UINT64 token, List* list) {
         if (use) {
             const auto& c = old.camera;
             prev = {{old.depth.Get(), prior.eye[1].depth.Get()}, c.jitter[0], c.jitter[1],
-                    c.matrices[0][10], c.matrices[0][14]};
+                    c.matrices[0][10], c.matrices[0][14], &old.camera, &prior.eye[1].camera};
         }
         auto* output = s.recorder.record(s.device.Get(), list, pair.descriptors, current.inputs(),
             pair.eye[1].inputs(), UINT(size.Width), size.Height, use ? &prev : nullptr);
