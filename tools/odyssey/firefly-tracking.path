@@ -1,0 +1,11 @@
+[Unit]
+Description=Listen for Firefly or Jackson head tracking requests
+
+[Path]
+PathChanged=%t/firefly-tracking
+PathExists=%t/firefly-tracking/request
+MakeDirectory=yes
+DirectoryMode=0700
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Supply Odyssey head positions during tracked Firefly or Jackson play
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -I %h/.local/lib/firefly/tracking.py
+UMask=0077
+NoNewPrivileges=true
+LimitCORE=0
+TimeoutStopSec=5
