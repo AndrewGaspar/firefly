@@ -250,6 +250,34 @@ python3 tests/lab_pacing.py TIMING --quality-log game.log --multiplier 4 --neura
 
 To check a release build during a pan, use `python3 tests/mfg_output.py OUT --untagged`. This checks stereo geometry and flags any repeated eye without assuming a multiplier. A passing release burst cannot identify which frames were generated. Pair it with the tagged test above and a separate timing run.
 
+### Finding one-eye artifacts
+
+For a local SDR half-SBS burst with moving objects, rank the frames for
+visual inspection. Start with the whole image or restrict the search to
+an area of interest. The rectangle below covers the forearm in the
+[Streets test](chapter-checks.md#fast-arm-motion-in-streets).
+
+```sh
+python3 -B tests/eye_outliers.py OUT
+python3 -B tests/eye_outliers.py --box 370 220 190 180 OUT
+python3 -B tests/test_eye_outliers.py -v
+```
+
+The tool scales each eye to 960×540 and checks whether each pixel is
+brighter or darker than the entire search area in the opposite eye.
+It allows horizontal disparity (left minus right) from −10 to +21
+pixels and up to two rows of vertical error. Use `--swap` if the right
+eye is packed first.
+
+Each row gives the zero-based frame index, score, unmatched pixel
+counts above 30 luminance levels per eye, and center of the strongest
+20×20 region. The score averages the excess beyond 15 levels in that
+region. The eye label indicates where the unmatched detail **appears**.
+Check the other eye for missing detail. Genuine occlusion, specular
+highlights and larger separations can also score highly. Low-contrast
+or matching errors in both eyes can escape detection. Review the frames
+in motion and use separate evidence to identify generated frames.
+
 ### Private neural builds
 
 Enable `QUIVER_PAIR_TRACE=1` in the lab and select a steady stretch of
