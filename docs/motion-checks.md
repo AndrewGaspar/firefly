@@ -93,7 +93,7 @@ Downstairs, both cameras showed the kitchen counter, cabinets and
 patio. We inspected [the phone clock](native-stereo.md#lens-calibration)
 in five views. Its horizontal offset stayed within 0.20 packed pixels
 of the rest of the screen. The Read and Put Back prompts stayed at
-zero horizontal disparity. The phone burst had separate histories
+zero horizontal disparity. The approach to the phone had separate histories
 and successful 4× generation on all five contributing pairs.
 
 ## Jackson · 2425 Constance
