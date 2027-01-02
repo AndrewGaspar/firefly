@@ -1,5 +1,7 @@
 # Verifying camera pairs
 
+For measured gameplay results beyond the opening chapters, see the [chapter checks](chapter-checks.md).
+
 These checks apply to independent camera rendering. For a comparison with the earlier depth path, use the [legacy stereo checks](legacy-stereo-test-plan.md). Raw back-buffer captures require a separate lab build compiled with `-DQUIVER_PAIR_BURST` in the C++ flags.
 
 Run these checks separately for each game, executable and rendering mode. They use private Quiver Lab logs and lossless captures. Keep raw game images, logs and saves outside the repository. The image checks use Python 3, NumPy and Pillow. The trace checker needs only Python 3.
