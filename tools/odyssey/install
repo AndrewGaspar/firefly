@@ -7,21 +7,21 @@ lib="$HOME/.local/lib/firefly"
 units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 name=firefly-tracking
 if [ "${1:-}" = "--uninstall" ]; then
-    systemctl --user disable --now "$name.path"
+    systemctl --user disable --now "$name.path" "$name-page.service"
     systemctl --user stop "$name.service"
-    rm -f "$units/$name.path" "$units/$name.service" "$lib/tracking.py" "$lib/hypxr-eyes"
+    rm -f "$units/$name.path" "$units/$name.service" "$units/$name-page.service" "$lib/tracking.py" "$lib/hypxr-eyes"
     systemctl --user daemon-reload
     exit 0
 fi
 publisher=$(realpath -- "${1:-$(command -v hypxr-eyes || true)}")
 test -f "$publisher" && test -x "$publisher" || { echo 'Pass the path to hypxr-eyes' >&2; exit 1; }
 test "$publisher" != "$lib/hypxr-eyes"
-for f in "$units/$name.path" "$units/$name.service" "$lib/tracking.py" "$lib/hypxr-eyes"; do
+for f in "$units/$name.path" "$units/$name.service" "$units/$name-page.service" "$lib/tracking.py" "$lib/hypxr-eyes"; do
     if test -e "$f" || test -L "$f"; then echo "Already exists: $f" >&2; exit 1; fi
 done
 mkdir -p "$lib" "$units"
 ln -s "$publisher" "$lib/hypxr-eyes"
 install -m600 tracking.py "$lib/"
-install -m600 "$name.path" "$name.service" "$units/"
+install -m600 "$name.path" "$name.service" "$name-page.service" "$units/"
 systemctl --user daemon-reload
-systemctl --user enable --now "$name.path"
+systemctl --user enable --now "$name-page.service" "$name.path"

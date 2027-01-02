@@ -1,0 +1,12 @@
+[Unit]
+Description=Provide the Odyssey page mount point before Steam starts a tracked game
+Before=firefly-tracking.path
+ConditionPathExists=!%t/hypxr-eyes
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/touch %t/hypxr-eyes
+
+[Install]
+WantedBy=default.target

@@ -29,6 +29,8 @@ def run(root):
     path = root / 'hypxr-eyes'
     directory = root / 'firefly-tracking'
     directory.mkdir(mode=0o700)
+    diverted = root / 'diverted'
+    diverted.mkdir(mode=0o700)
     request = directory / 'request'
     request.write_bytes(b'untouched')
     original = request.stat().st_mtime_ns
@@ -51,9 +53,10 @@ def run(root):
                 step = line.strip()
                 if step in ('START', 'RESTART'):
                     if step == 'RESTART':
-                        if request.read_bytes():
-                            raise RuntimeError('Expected a new empty request')
-                        request.unlink()
+                        if not directory.is_symlink() or (diverted / 'request').exists():
+                            raise RuntimeError('Followed a directory symlink')
+                        directory.unlink()
+                        directory.mkdir(mode=0o700)
                         request.symlink_to(root / 'absent')
                     stop.clear()
                     worker = threading.Thread(target=publish, args=(path, stop, .06 if step=='START' else -.06))
@@ -68,6 +71,12 @@ def run(root):
                     request.unlink()
                     stop.set()
                     worker.join()
+                elif step == 'HELD':
+                    if request.read_bytes():
+                        raise RuntimeError('Expected a new empty request')
+                    request.unlink()
+                    directory.rmdir()
+                    directory.symlink_to(diverted, target_is_directory=True)
                 elif step == 'PASS':
                     if not request.is_symlink() or (root / 'absent').exists():
                         raise RuntimeError('Followed a marker symlink')

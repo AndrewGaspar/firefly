@@ -52,6 +52,7 @@ int main(int argc, char** argv) {
     signal("STOP");
     view = poll(1100);
     if (head::status() != head::Status::held || std::abs(view.x - .12f / .597f) > .001f) return 13;
+    signal("HELD");
     view = poll(2600);
     if (head::status() != head::Status::missing || view.x != 0 || view.scale != 1) return 14;
     signal("RESTART");

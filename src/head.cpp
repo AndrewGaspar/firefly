@@ -73,9 +73,15 @@ Source source() {
 // request. Never create a directory, open an existing marker or send data.
 void request(const std::string& directory) {
     if (directory.empty()) return;
-    const auto attr = GetFileAttributesA(directory.c_str());
-    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY) ||
-        (attr & FILE_ATTRIBUTE_REPARSE_POINT))
+    // Wine also marks pressure-vessel bind mounts as reparse points.
+    // Accept only a directory or an explicit mount tag, never a symlink.
+    WIN32_FIND_DATAA entry{};
+    const HANDLE search = FindFirstFileA(directory.c_str(), &entry);
+    if (search == INVALID_HANDLE_VALUE) return;
+    FindClose(search);
+    const auto attr = entry.dwFileAttributes;
+    if (!(attr & FILE_ATTRIBUTE_DIRECTORY) ||
+        ((attr & FILE_ATTRIBUTE_REPARSE_POINT) && entry.dwReserved0 != IO_REPARSE_TAG_MOUNT_POINT))
         return;
     HANDLE file = CreateFileA((directory + "\\request").c_str(), GENERIC_WRITE,
                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_NEW,
