@@ -230,8 +230,8 @@ equal its current one. Its motion vector then describes only camera
 movement. Both mods use a [compute shader](../shaders/motion_repair.hlsl)
 to recover the object's contribution from the matching left surface.
 DLSS Super Resolution and DLAA receive the corrected guide during the
-right-eye evaluation. Frame generation and neural rendering use the same
-calculation on their own guide copies. The shader writes to a private
+right-eye evaluation. Frame generation and neural rendering use the
+single-pair calculation on their own guide copies. The shader writes to a private
 texture and leaves the game's motion vectors and both cameras intact.
 
 Motion points from the current image to the previous image in normalized
@@ -262,7 +262,8 @@ pair, matching projection and jitter, compatible input sizes and
 unjittered motion including camera movement. A reset, missing guide,
 invalid projection or failed correspondence keeps the native vectors.
 The right vector must agree with camera motion within half a render
-pixel and the recovered object motion must exceed one render pixel.
+pixel. With only the current pair, the recovered object motion must
+exceed one render pixel.
 Motion along the viewing axis can still change an object's previous
 depth independently of the camera. Fine silhouettes, disoccluded
 regions and transparent surfaces can also lack a reliable match.
@@ -273,6 +274,59 @@ disable it for Super Resolution and DLAA while retaining correction
 for frame generation and neural rendering. Relaunch without either
 variable to restore the defaults. See the [projection tests](../tests/motion_repair.cpp)
 and [motion checks](motion-checks.md) for verification.
+
+### Previous depth in Super Resolution and DLAA
+
+On a vehicle moving with the camera, the floor can stay at nearly
+constant depth. Projecting a stationary point predicts a different
+previous distance. The prediction can shift the right history by a
+fraction of a pixel on every frame and soften texture in just that eye.
+
+Starting with 0.8.2, the reconstruction pass can use the preceding
+pair’s actual depth. From the matched left texel, follow its unjittered
+motion and add the change in jitter to find its previous left position.
+Interpolate inverse depth at that position. Then project into the
+previous right image and check the surface again. The extra horizontal
+offset in normalized coordinates is
+
+```text
+separation × convergence × (predicted previous inverse depth − measured previous inverse depth)
+```
+
+Both 2×2 neighborhoods must have smooth inverse depth. The views
+must agree to within 1% and half a pixel of disparity. Changes over
+12.5% of predicted inverse depth or two render pixels are rejected.
+If the checks fail, moving objects keep the single-pair correction.
+
+The [history checks](../src/axial_pair.h) require continuous pairs,
+stable lens settings and a successful DLSS evaluation for each prior
+eye with the expected motion and depth bindings. The two depth textures
+remain in the existing three-pair ring. The current command list pins
+the previous textures until its fence completes. After a cut, a gap
+over 80 ms or a backlog of more than two eye submissions, reconstruction
+can proceed without the extra depth read. The [lifetime tests](../tests/axial_pair.cpp)
+exercise slot reuse, stale evaluations, queue lag and interrupted pairs.
+
+### Small movements
+
+Even a boat at rest can bob by less than one input pixel. For small
+movements, the supplied clip transform can be less precise than the
+motion being measured. With a confirmed prior pair, [the pose
+helper](../src/motion_pose.h) computes relative camera motion in
+double precision. The eye positions determine camera handedness.
+At four points on each of three depth planes (1, 4 and 40 game units),
+both projected coordinates must agree with the supplied transform
+to within half a render pixel. A failed check disables the small
+adjustment.
+
+The shader checks both views again with that transform. It can recover
+object motion above 0.08 pixels if the right vector matches camera
+motion within 0.03 pixels and both native speeds are at most three
+pixels per frame. The four neighboring samples must support the same
+difference within 0.04 pixels, and the previous depth and corrected
+motion must agree with the matched surface. Smaller discrepancies and
+ambiguous edges keep their original motion. See the [pose tests](../tests/motion_pose.cpp)
+and [moving and idle comparisons](motion-depth.md).
 
 ## Verifying a lab build
 

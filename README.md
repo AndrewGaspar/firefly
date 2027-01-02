@@ -9,7 +9,9 @@ Two experimental [Quiver](https://github.com/AndrewGaspar/quiver) mods for the S
 
 ## Trying the mods
 
-**0.8.1** corrects missing right-eye motion on moving characters and objects. This reduces smearing between rendered frames, particularly with Multi Frame Generation. See the [replay comparisons and remaining issues](docs/motion-checks.md) and [upgrade instructions](docs/install.md).
+**0.8.2** improves right-eye detail on moving surfaces, including the motorboat in Part II. Super Resolution and DLAA use the previous stereo pair’s depth to account for movement toward or away from the camera. See the [moving and idle comparisons](docs/motion-depth.md) and [upgrade instructions](docs/install.md).
+
+Both mods also correct missing right-eye motion on characters and objects during Multi Frame Generation. The [combat and traversal checks](docs/motion-checks.md) cover the original 0.8.1 fix and remaining artifacts.
 
 In Quiver **Options**, use the live [Stereo 3D](docs/settings.md#stereo-3d) selector. Leave **Auto** on to follow the display, choose **Enable** for half side-by-side output, or choose **Disable** for mono. You can switch during play without changing eye separation. On **0.7.0** use the live **Half side-by-side 3D** toggle.
 

@@ -13,7 +13,7 @@ For Part II, substitute `steam:2531310`, `jackson` and `"Jackson Stereo"`. Omit 
 
 ## Stereo 3D
 
-With **0.8.1** builds of Firefly or Jackson, open **Options → Stereo 3D**. Turn off frame generation in the game before switching to stereo. You can change this option during play while keeping your stereo method, separation and convergence.
+With **0.8.2** builds of Firefly or Jackson, open **Options → Stereo 3D**. Turn off frame generation in the game before switching to stereo. You can change this option during play while keeping your stereo method, separation and convergence.
 
 | Selection | `stereo.enabled` | Output |
 | --- | --- | --- |

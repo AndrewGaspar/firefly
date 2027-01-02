@@ -1,5 +1,8 @@
 # Right-eye motion checks in 0.8.1
 
+For the follow-up on boat texture and movement smaller than a pixel,
+see [right-eye detail in 0.8.2](motion-depth.md).
+
 In the [0.8.0 baseline](chapter-checks.md), characters sometimes lost
 detail or parts of a limb in generated right-eye views. The left view,
 HUD and background could look correct in the same presentation. The
