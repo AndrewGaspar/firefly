@@ -3,9 +3,10 @@
 These spot checks used the private 0.8.0 builds from `c6491ea` on an RTX 5090
 under Proton. The lab ran at 3840×2160 SDR, 165 Hz, half side by side, with
 independent cameras, separation 0.006, convergence 3, and VSync off. DLSS 5
-used Subtle, model B, blend 1.0. The mod supplied 4× frame generation.
+used Subtle, model B, blend 1.0. The mod supplied 4× frame generation
+except in the comparison runs noted below.
 
-The counts below cover selected uninterrupted gameplay intervals. Each real
+The 4× pair counts cover selected uninterrupted gameplay intervals. Each real
 pair passed the [camera and GPU checks](stereo-test-plan.md#time-and-history)
 and the [neural and generation checks](stereo-test-plan.md#private-neural-builds).
 That includes two eye histories, two successful neural evaluations and three
@@ -61,3 +62,81 @@ Outside these windows, gaps of 65 and 68 ms between present calls
 coincided with the first bow aim and draw. A 77 ms gap occurred as
 the dam loaded. In each case, generation reset for one pair and
 resumed immediately. The cause of the stalls remains open.
+
+## Part II Remastered · Jackson
+
+DLSS Quality, preset K, 2560×1440 input per eye. DLL SHA-256 prefix
+`2ca530f0ab4d`. The table uses the same Vulkan timing method as Part I.
+The stock overlay can count two camera renders as two base frames.
+We counted one complete stereo pair per simulation update.
+
+| Sample | Seconds | Real pairs checked | Real pairs/s | Presentations/s | p99 interval (ms) | Longest (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| The Flooded City · steer the motorboat | 12 | 438 | 36.46 | 145.84 | 8.94 | 27.71 |
+| 2425 Constance · walk to a fence and pan | 30 | 1,088 | 36.25 | 145.01 | 9.05 | 10.31 |
+| 2425 Constance · move and turn through 436° | 30 | 1,079 | 35.96 | 143.85 | 9.29 | 22.15 |
+| Streets · crouch through grass | 9 | 233 | 25.92 | 103.75 | 15.64 | 27.34 |
+| The Tunnels · aim the flashlight | 9 | 277 | 30.77 | 123.11 | 15.05 | 21.13 |
+| The Tunnels · look down and move | 10 | 326 | 32.56 | 130.25 | 13.80 | 18.46 |
+
+In 2425 Constance, the far clip plane returned from 180 in the cinematic
+to 5,000 in gameplay. The street, yard and houses stayed visible during
+the turn. In close crops, the braid looked grainier in the right eye.
+
+Streets was the most demanding of these areas. During the crouch, 82 of
+933 Vulkan intervals were shorter than half the mean. The mod submitted
+frames more evenly at the DXGI boundary. These measurements do not show
+how evenly the monitor displayed them.
+
+Two additional samples included generation resets. A gap of about 65 ms
+straddled the start of a Streets gunfight. Generation skipped one pair
+and succeeded on the next 210. During a crouch in The Tunnels, three
+successive intervals lasted 38, 36 and 34 ms. The game delivered both
+real eyes throughout. One pair lost its three generated presentations.
+The flashlight remained visible in both eyes in the captured sweep.
+
+### Moving boat
+
+The boat floor looked softer in the right eye. To isolate it, restart
+The Flooded City and steer from the same checkpoint. Compare the moving
+floor, a static panel and the water in 16 consecutive presentations.
+Keep DLSS Quality K active. Toggle **Show original** to bypass neural
+rendering and compare 4× with generation off. Neither switch removed
+the difference.
+
+| Setting | Boat floor | Static panel | Water |
+| --- | ---: | ---: | ---: |
+| 4×, Subtle B | 0.84 | 1.01 | 0.97 |
+| 4×, Show original | 0.80 | 1.00 | 0.98 |
+| Off, Subtle B | 0.81 | 1.00 | 0.99 |
+| Off, Show original | 0.77 | 1.00 | 0.99 |
+
+Each value divides the right eye's mean absolute luminance Laplacian
+by the left eye's on matched patches of real frames. We averaged
+adjacent rows to get 1920×1080 per eye and retained matches with
+normalized correlation above 0.75 and vertical offset at most one
+pixel. A ratio of 1 means equal response. Viewing angle and occlusion
+can affect this measure. In the original steering pass,
+the moving floor tracked closely between the two images. Nearby samples
+of the motion vectors differed by up to 14 input pixels vertically on
+the boat. The right vector was consistent with a stationary object as
+the camera moved. This suggests a problem with [previous object
+poses](native-stereo.md#animated-object-motion). We haven't isolated the
+specific engine update.
+
+### Fast arm motion in Streets
+
+At 4× in tall grass, a rapid arm swing exposed a more conspicuous defect.
+In the left view the outstretched forearm remained visible. In the
+right view it disappeared past the elbow or doubled in several
+interpolated images. All four real pairs in the 16-frame burst
+showed the arm. We matched the 16 consecutive Vulkan timestamps
+to the mod's logged presentation slots within 4 ms. This release
+build had no embedded frame tags.
+
+The original run included a vault input under gunfire. The capture
+doesn't establish which animation caused the arm to swing.
+For a retest, start recording just before the character extends an
+arm. Step through both halves together and compare the outline from
+elbow to hand against the grass. A clean camera trace and intact HUD
+can coexist with a defect on a moving limb.
