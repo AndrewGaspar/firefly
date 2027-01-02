@@ -95,6 +95,23 @@ successive intervals lasted 38, 36 and 34 ms. The game delivered both
 real eyes throughout. One pair lost its three generated presentations.
 The flashlight remained visible in both eyes in the captured sweep.
 
+### Comparing generation settings in Seattle
+
+We repeated a 12-second pan through the same view of the grass in
+Houses. At 50 ms sampling intervals, camera directions were within
+0.5° across runs. A short interval is less than half the mean for
+that run. None exceeded twice the mean.
+
+| Generation | Real pairs/s | Presentations/s | Short intervals | p99 interval (ms) | Longest (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4× | 26.23 | 104.98 | 113 of 1,259 | 15.42 | 17.51 |
+| 3× | 28.43 | 85.28 | 16 of 1,023 | 17.42 | 21.41 |
+| Off | 34.45 | 34.45 | 0 of 412 | 37.19 | 38.70 |
+
+At 3×, submissions bunched up less often and the game advanced more
+frequently. The longest gap increased by about 4 ms. A pan alone
+doesn't establish how well the same settings handle fast animation.
+
 ### Moving boat
 
 The boat floor looked softer in the right eye. To isolate it, restart
@@ -140,3 +157,23 @@ For a retest, start recording just before the character extends an
 arm. Step through both halves together and compare the outline from
 elbow to hand against the grass. A clean camera trace and intact HUD
 can coexist with a defect on a moving limb.
+
+The [one-eye image check](stereo-test-plan.md#finding-one-eye-artifacts)
+ranked all 12 generated frames in this burst above the four real frames.
+With the search restricted to the forearm, the two highest ranked frames
+were indices 1 and 0. Both show a missing right-eye forearm.
+
+* At 3×, the shoulder blurred and the hand disappeared again in
+  generated right-eye views during a second rapid arm movement.
+* With generation off and Subtle B still active, the arm and pistol
+  stayed visible in both eyes for all 16 samples of a similar swing.
+* At 4×, a different close-range grapple produced severe right-eye
+  smearing across the hand and face in interpolated frames. The four
+  real pairs showed these features. Two real pairs also exceeded the
+  vertical disparity check. The close-up has large occlusions, so the
+  automatic scores alone are inconclusive there.
+
+These runs began from the same checkpoint. Combat reactions and camera
+positions varied. Turning generation off avoids the faulty interpolated
+images while retaining independent cameras. It leaves the boat detail
+issue and substantially reduces the presentation rate.
