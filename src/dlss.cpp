@@ -432,6 +432,7 @@ U evaluate(void* list, void* handle, void* params, void* callback) {
     {
         motion::Override guide(p, list, f, reset || !dual);
         result = evaluateOriginal(list, selected, params, callback);
+        guide.complete(result == 1);
         if (guide.applied) {
             static unsigned samples;
             if (motion::trace() || ++samples <= 3 || result != 1)

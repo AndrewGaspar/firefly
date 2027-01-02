@@ -179,6 +179,61 @@ void motionOverrides() {
     tag.token = 12;
     attempt(tag, frame, false, false);
     assert(recorded == 2 && !motion::current);
+
+    // A successful eye outside a scoped call must not arm the next pair.
+    static unsigned receipts{};
+    auto right = input;
+    right.confirm = [](UINT64 token, ID3D12GraphicsCommandList* l, const eyes::Frame& f) {
+        assert(static_cast<void*>(l) == &list && token == f.number);
+        ++receipts;
+    };
+    auto left = right;
+    left.eye.eye = 0;
+    left.token = left.eye.number = 12;
+    left.record = nullptr;
+    for (auto sample : {left, right}) {
+        receipts = 0;
+        {
+            motion::Override noScope({&params}, &list, sample.eye, false);
+            noScope.complete(true);
+        }
+        auto evaluate = [&](const motion::Input& tag, bool reset, bool success,
+                            const char* changed = nullptr) {
+            motion::Scope scope(tag);
+            {
+                motion::Override guide({&params}, &list, sample.eye, reset);
+                if (changed) params.resources[changed] = &list;
+                guide.complete(success);
+                guide.complete(true); // cannot convert failure to success
+            }
+            params.resources = original;
+            motion::Override duplicate({&params}, &list, sample.eye, false);
+            duplicate.complete(true);
+        };
+        evaluate({}, false, true);
+        evaluate(sample, true, true);
+        evaluate(sample, false, false);
+        evaluate(sample, false, true, "MotionVectors");
+        evaluate(sample, false, true, "Depth");
+        auto stale = sample;
+        ++stale.eye.pair;
+        evaluate(stale, false, true);
+        stale = sample;
+        stale.token = 0;
+        evaluate(stale, false, true);
+        stale = sample;
+        stale.depth = sample.vectors;
+        evaluate(stale, false, true);
+        stale = sample;
+        stale.height++;
+        evaluate(stale, false, true);
+        stale = sample;
+        stale.record = sample.eye.eye ? nullptr : input.record;
+        evaluate(stale, false, true);
+        assert(!receipts);
+        evaluate(sample, false, true);
+        assert(receipts == 1);
+    }
 }
 
 void eyeFeatures() {

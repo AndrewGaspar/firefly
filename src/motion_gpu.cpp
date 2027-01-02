@@ -5,8 +5,13 @@
 
 namespace motion {
 namespace {
-constexpr UINT words = 24;
-static_assert(sizeof(fg::RepairConstants) == words * sizeof(UINT));
+constexpr UINT words = 28;
+struct Constants {
+    fg::RepairConstants current;
+    float previous[4];
+};
+static_assert(sizeof(Constants) == words * sizeof(UINT));
+static_assert(offsetof(Constants, previous) == 96);
 constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr auto rg = DXGI_FORMAT_R16G16_FLOAT;
@@ -31,7 +36,7 @@ bool allocate(ID3D12Device* device, Slot& slot, UINT width, UINT height) {
     if (!slot.heap) {
         D3D12_DESCRIPTOR_HEAP_DESC heap{};
         heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        heap.NumDescriptors = 5;
+        heap.NumDescriptors = 7;
         heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         if (FAILED(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&slot.heap)))) return false;
     }
@@ -69,8 +74,8 @@ bool Recorder::initialize(ID3D12Device* device) {
         !(support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE)) return false;
 
     D3D12_DESCRIPTOR_RANGE ranges[] = {
-        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0, 0, 0},
-        {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 4}
+        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 6, 0, 0, 0},
+        {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 6}
     };
     D3D12_ROOT_PARAMETER params[2]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -89,11 +94,12 @@ bool Recorder::initialize(ID3D12Device* device) {
 }
 
 ID3D12Resource* Recorder::record(ID3D12Device* device, ID3D12GraphicsCommandList* list, Slot& slot,
-                                 const View& left, const View& right, UINT width, UINT height) {
+                                 const View& left, const View& right, UINT width, UINT height,
+                                 const History* previous) {
     if (!enabled() || unavailable || !device || !list || left.vectors == right.vectors ||
         left.depth == right.depth || !width || !height) return nullptr;
-    fg::RepairConstants constants{};
-    if (!fg::repairConstants(constants, left.eye, right.eye, left.camera, right.camera, width, height)) {
+    Constants constants{};
+    if (!fg::repairConstants(constants.current, left.eye, right.eye, left.camera, right.camera, width, height)) {
         if (!cameraRejected && GetEnvironmentVariableW(L"QUIVER_LAB_RUN_DIR", nullptr, 0)) {
             cameraRejected = true;
             for (const View* view : {&left, &right}) {
@@ -134,15 +140,25 @@ ID3D12Resource* Recorder::record(ID3D12Device* device, ID3D12GraphicsCommandList
         return nullptr;
     }
 
-    ID3D12Resource* inputs[] = {left.depth, right.depth, left.vectors, right.vectors};
+    ID3D12Resource* inputs[] = {left.depth, right.depth, left.vectors, right.vectors, left.depth, right.depth};
+    // All descriptors must be valid, even when the shader sees previous.w=0.
+    if (previous && depthView(format(previous->depth[0], width, height)) == depth &&
+        depthView(format(previous->depth[1], width, height)) == depth) {
+        inputs[4] = previous->depth[0];
+        inputs[5] = previous->depth[1];
+        constants.previous[0] = previous->jitterX;
+        constants.previous[1] = previous->jitterY;
+        constants.previous[2] = previous->depthA;
+        constants.previous[3] = previous->depthB;
+    }
     auto handle = slot.heap->GetCPUDescriptorHandleForHeapStart();
     const auto stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
     srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srv.Texture2D.MipLevels = 1;
-    for (unsigned i = 0; i < 4; ++i) {
-        srv.Format = i < 2 ? depth : rg;
+    for (unsigned i = 0; i < 6; ++i) {
+        srv.Format = i == 2 || i == 3 ? rg : depth;
         device->CreateShaderResourceView(inputs[i], &srv, handle);
         handle.ptr += stride;
     }

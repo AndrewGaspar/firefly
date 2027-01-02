@@ -6,6 +6,8 @@ Texture2D<float> leftDepth : register(t0);
 Texture2D<float> rightDepth : register(t1);
 Texture2D<float2> leftMotion : register(t2);
 Texture2D<float2> rightMotion : register(t3);
+Texture2D<float> previousLeft : register(t4);
+Texture2D<float> previousRight : register(t5);
 RWTexture2D<float2> result : register(u0);
 
 cbuffer Repair : register(b0) {
@@ -14,10 +16,37 @@ cbuffer Repair : register(b0) {
     float separation, convergence;
     float2 jitter;
     row_major float4x4 clipToPrevious;
+    float4 previousLens; // jitter XY, depth A,B. B=0 when previous pair unavailable.
 };
 
 bool validMotion(float2 v) {
     return all(isfinite(v)) && all(abs(v) < 1.0);
+}
+
+// Interpolate inverse depth, which is affine on a projected plane.
+// Reject clipped points and 2x2 footprints crossing a depth discontinuity.
+float historyZ(Texture2D<float> field, float2 at) {
+    if (!(all(at >= 0) && all(at < float2(extent) - 1))) return 0;
+    int2 q = int2(floor(at));
+    float4 d = float4(field.Load(int3(q, 0)), field.Load(int3(q + int2(1,0), 0)),
+                      field.Load(int3(q + int2(0,1), 0)), field.Load(int3(q + int2(1,1), 0)));
+    if (!(all(d > 0) && all(d < 1))) return 0;
+    float4 iz = (d - previousLens.z) / previousLens.w;
+    if (!smoothHistory(min(min(iz.x, iz.y), min(iz.z, iz.w)),
+                       max(max(iz.x, iz.y), max(iz.z, iz.w)))) return 0;
+    float2 f = frac(at);
+    float2 row = lerp(iz.xz, iz.yw, f.x);
+    return lerp(row.x, row.y, f.y);
+}
+
+float axial(int2 q, float2 motion, float staticPrevious) {
+    float2 at = float2(previousCoord(q.x, motion.x, extent.x, jitter.x, previousLens.x),
+                       previousCoord(q.y, motion.y, extent.y, jitter.y, previousLens.y));
+    float l = historyZ(previousLeft, at);
+    if (l <= 0) return 0;
+    at.x -= disparityUV(separation, convergence, l) * extent.x;
+    float r = historyZ(previousRight, at);
+    return axialDeltaUV(separation * convergence, extent.x, staticPrevious, l, r);
 }
 
 float2 repair(uint2 p, float2 native) {
@@ -58,6 +87,13 @@ float2 repair(uint2 p, float2 native) {
     float2 pixels = residual * size;
     float2 repaired = camera + residual;
     if (!validMotion(repaired) || !objectMoved(dot(pixels, pixels))) return native;
+    // Replace the inferred previous disparity with the actual one only
+    // after the ordinary motion repair has accepted this pixel.
+    if (previousLens.w != 0) {
+        float2 candidate = repaired;
+        candidate.x += axial(q, motion, invLeft / samplePrev.w);
+        if (validMotion(candidate)) return candidate;
+    }
     return repaired;
 }
 

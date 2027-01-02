@@ -1,5 +1,5 @@
 #pragma once
-#include "eyes.h"
+#include "axial_pair.h"
 #include "ngx.h"
 #include "log.h"
 #include <atomic>
@@ -27,6 +27,7 @@ struct Input {
     ID3D12Resource *depth{}, *vectors{};
     UINT width{}, height{};
     ID3D12Resource* (*record)(UINT64, ID3D12GraphicsCommandList*){};
+    void (*confirm)(UINT64, ID3D12GraphicsCommandList*, const eyes::Frame&){};
 };
 
 // Streamline calls the driver synchronously, but can skip evaluation or
@@ -50,14 +51,16 @@ struct Override {
     static constexpr auto key = "MotionVectors";
     ngx::Params params;
     void* original{};
+    void* expected{};
+    const Input* candidate{};
+    ID3D12GraphicsCommandList* command{};
     bool applied{};
     Override(ngx::Params p, void* list, const eyes::Frame& eye, bool reset) : params(p) {
         auto* input = std::exchange(current, nullptr);
-        if (!input || !input->record) return;
-        if (reset || !list || !eye.stereo || eye.eye != 1 || eye.suppress || eye.retired ||
-            !input->eye.stereo || input->eye.eye != 1 || eye.reset || input->eye.reset ||
-            eye.number != input->eye.number || eye.pair != input->eye.pair) {
-            skipped(input->eye.pair, "history");
+        if (!input || !input->token) return;
+        if (reset || !list || !p.object || !sameView(input->eye, eye) ||
+            bool(input->record) != bool(eye.eye) || !input->width || !input->height) {
+            if (input->eye.eye) skipped(input->eye.pair, "history");
             return;
         }
         void* depth{};
@@ -78,13 +81,34 @@ struct Override {
                    dResult, depth, input->depth, wResult, hResult, width, height, input->width, input->height);
             return;
         }
-        auto* corrected = input->record(input->token, static_cast<ID3D12GraphicsCommandList*>(list));
+        command = static_cast<ID3D12GraphicsCommandList*>(list);
+        if (!eye.eye) {
+            // A left view contributes depth only. It must have a matching
+            // NGX evaluation but must never replace its own motion guide.
+            expected = original;
+            candidate = input;
+            return;
+        }
+        auto* corrected = input->record(input->token, command);
         if (!corrected || corrected == original) {
             skipped(eye.pair, "recorder");
             return;
         }
         p.ptr(key, corrected);
         applied = true;
+        expected = corrected;
+        candidate = input;
+    }
+
+    // Success counts once, within the consuming SL scope. Do not grant a
+    // receipt to an unrelated evaluation or a silently rejected binding.
+    void complete(bool success) {
+        const auto* input = std::exchange(candidate, nullptr);
+        if (!success || !input || !input->confirm) return;
+        void *actual{}, *depth{};
+        if (params.call<UINT>(8, key, &actual) == 1 && actual == expected &&
+            params.call<UINT>(8, "Depth", &depth) == 1 && depth == input->depth)
+            input->confirm(input->token, command, input->eye);
     }
     ~Override() { if (applied) params.ptr(key, original); }
     Override(const Override&) = delete;

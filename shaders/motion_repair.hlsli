@@ -26,3 +26,26 @@ float motionDeltaUV(float separation, float convergence, float inverseZ, float p
     // depth we can account for the camera component of the depth change.
     return separation * convergence * inverseZ * (1.0f - 1.0f / previousW);
 }
+
+// Row q has already been rasterized with the current jitter. The game's
+// unjittered UV offset alone does not locate the historical depth texel.
+float previousCoord(float q, float motion, float extent, float jitter, float previousJitter) {
+    return q + motion * extent + previousJitter - jitter;
+}
+
+bool smoothHistory(float least, float greatest) {
+    // The 2x2 inverse-depth interpolation must not span a silhouette.
+    return least > 0.0f && greatest - least <= .02f * least;
+}
+
+float axialDeltaUV(float scale, float width, float staticPrevious, float priorL, float priorR) {
+    // Both previous views must see the same surface. Also limit the
+    // magnitude in case the object was occluded in both views last frame.
+    float delta = scale * (staticPrevious - priorL);
+    float mismatch = abs(priorL - priorR);
+    if (!(staticPrevious > 0.0f && priorL > 0.0f && priorR > 0.0f &&
+          mismatch <= .01f * priorL && scale * mismatch * width <= .5f &&
+          abs(staticPrevious - priorL) <= .125f * staticPrevious &&
+          abs(delta) * width <= 2.0f)) return 0.0f;
+    return delta;
+}

@@ -73,6 +73,35 @@ void slantedSurface() {
     }
 }
 
+void axialTest() {
+    constexpr float width = 2560.f, scale = separation * convergence;
+    for (const float z : {1.f, 3.f, 6.f, 20.f}) {
+        // Previous world depth differs from previous object depth. Verify
+        // the reconstructed displacement against two independent cameras.
+        for (const float dz : {-.025f, .025f}) {
+            const float oldWorldZ = z + dz, oldObjectZ = z;
+            const float leftMove = project(.28, oldObjectZ, -1) - project(.3, z, -1);
+            const float rightMove = project(.28, oldObjectZ, 1) - project(.3, z, 1);
+            const float cameraDelta = motionDeltaUV(separation, convergence, 1 / z, oldWorldZ / z);
+            const float correction = axialDeltaUV(scale, width, 1 / oldWorldZ, 1 / oldObjectZ, 1 / oldObjectZ);
+            assert(correction * dz < 0);
+            assert(abs(leftMove + cameraDelta + correction - rightMove) < 1.e-7f);
+        }
+    }
+    // A camera-followed subject stays at Z=6, while the camera moves
+    // forward 15 cm. The inferred 0.187 px bias must cancel exactly.
+    const float bias = motionDeltaUV(separation, convergence, 1 / 6.f, 6.15f / 6.f);
+    assert(abs(bias * width - .18732f) < .001f);
+    assert(abs(bias + axialDeltaUV(scale, width, 1 / 6.15f, 1 / 6.f, 1 / 6.f)) < 1.e-7f);
+    assert(axialDeltaUV(scale, width, 1 / 6.15f, 1 / 6.f, 0) == 0);
+    assert(axialDeltaUV(scale, width, 1 / 6.15f, 1 / 6.f, 1 / 5.f) == 0);
+    assert(axialDeltaUV(scale, width, 1 / 6.15f, .4f, .4f) == 0);
+    assert(axialDeltaUV(scale, width, 1.f, 1.06f, 1.06f) == 0);
+    assert(smoothHistory(1, 1.01f) && !smoothHistory(1, 1.2f) && !smoothHistory(0, 0));
+    assert(previousCoord(110, 2 / width, width, .25f, -.25f) == 111.5f);
+    assert(previousCoord(85, -1 / width, width, -.25f, .25f) == 84.5f);
+}
+
 void guards() {
     assert(cameraOnly(0) && cameraOnly(.25f) && !cameraOnly(.26f));
     assert(!objectMoved(.25f) && !objectMoved(1.f) && objectMoved(10000.f));
@@ -134,5 +163,6 @@ void guards() {
 int main() {
     transfer();
     slantedSurface();
+    axialTest();
     guards();
 }

@@ -3,6 +3,7 @@
 // already restores the descriptor heaps and compute bindings on return.
 #include "dlss_motion_gpu.h"
 #include "motion_gpu.h"
+#include "axial_pair.h"
 #include "log.h"
 #include <array>
 #include <atomic>
@@ -84,11 +85,9 @@ struct View {
     fg::Camera camera{};
     ::motion::View inputs() const { return {eye, camera, depth.Get(), mv.Get()}; }
 };
-struct Pair {
+struct Pair : Lease {
     ::motion::Slot descriptors;
     View eye[2];
-    UINT64 pending{}, fence{}, epoch{};
-    bool left{};
 };
 struct State {
     std::mutex mutex;
@@ -126,17 +125,54 @@ ID3D12Resource* record(UINT64 token, List* list) {
     std::lock_guard lock(s.mutex);
     UINT64 id{};
     UINT size = sizeof id;
-    if (s.stopped || FAILED(list->GetPrivateData(marker, &size, &id)) || id != token) {
+    if (s.stopped || FAILED(list->GetPrivateData(marker, &size, &id)) || size != sizeof id || id != token) {
         if (trace()) modLog("DLSS motion skipped=list-marker pending=%llu seen=%llu", token, id);
         return nullptr;
     }
     for (auto& pair : s.pairs) {
         if (pair.pending != id || pair.epoch != s.epoch || pair.left) continue;
         const auto& mv = pair.eye[1].mv;
-        return s.recorder.record(s.device.Get(), list, pair.descriptors, pair.eye[0].inputs(),
-                                 pair.eye[1].inputs(), UINT(mv->GetDesc().Width), mv->GetDesc().Height);
+        const auto size = mv->GetDesc();
+        const auto number = pair.eye[0].eye.pair;
+        auto& prior = s.pairs[(number - 1) % std::size(s.pairs)];
+        const auto& old = prior.eye[0];
+        const auto& current = pair.eye[0];
+        // No frame arithmetic substitutes for queue completion. A prior
+        // pair must have been accepted by both NGX handles and submitted
+        // successfully on this same queue, without a pause, resize or gap.
+        const auto done = s.fence->GetCompletedValue();
+        if (done == UINT64_MAX) { s.stop("device removed"); return nullptr; }
+        const bool use = historyHeadroom(s.signal, done) && pair.accepted == 1 &&
+            prior.usable(s.epoch, GetTickCount64()) &&
+            consecutive(old.eye, current.eye) && consecutive(prior.eye[1].eye, pair.eye[1].eye) &&
+            stableLens(old.camera, current.camera) && old.depth && prior.eye[1].depth &&
+            old.depth->GetDesc().Width == size.Width && old.depth->GetDesc().Height == size.Height;
+        ::motion::History prev{};
+        if (use) {
+            const auto& c = old.camera;
+            prev = {{old.depth.Get(), prior.eye[1].depth.Get()}, c.jitter[0], c.jitter[1],
+                    c.matrices[0][10], c.matrices[0][14]};
+        }
+        auto* output = s.recorder.record(s.device.Get(), list, pair.descriptors, current.inputs(),
+            pair.eye[1].inputs(), UINT(size.Width), size.Height, use ? &prev : nullptr);
+        if (output && use) prior.borrower = id;
+        if (trace()) modLog("SR axial pair=%llu prior=%llu bound=%d id=%llu priorFence=%llu lag=%llu",
+                            number, old.eye.pair, int(use && output), id, prior.fence, s.signal - done);
+        return output;
     }
     return nullptr;
+}
+
+void evaluated(UINT64 token, List* list, const eyes::Frame& frame) {
+    if (!token || !list || frame.eye > 1) return;
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    UINT64 listToken{};
+    UINT size = sizeof listToken;
+    if (s.stopped || FAILED(list->GetPrivateData(marker, &size, &listToken)) ||
+        size != sizeof listToken) return;
+    auto& pair = s.pairs[frame.pair % std::size(s.pairs)];
+    pair.accept(token, listToken, s.epoch, pair.eye[frame.eye].eye, frame, GetTickCount64());
 }
 } // namespace
 
@@ -151,7 +187,9 @@ void track(Queue* queue) {
         s.clear();
         auto done = s.fence ? s.fence->GetCompletedValue() : 0;
         for (auto& pair : s.pairs)
-            if (done != UINT64_MAX && (pair.pending || pair.fence > done))
+            // A removed device cannot finish work or block a replacement
+            // queue. Never reuse any resources from the removed device.
+            if (done != UINT64_MAX && !pair.idle(done))
                 return s.stop("queue changed with pending work");
         for (auto& pair : s.pairs) pair = {};
         s.recorder = {};
@@ -179,9 +217,10 @@ void resize() {
     // keeps at most its own bounded private slot.
     const auto done = s.fence->GetCompletedValue();
     if (done == UINT64_MAX) { s.stop("device removed"); return; }
+    s.recorder.retryAllocation();
     s.dirty = false;
     for (auto& pair : s.pairs) {
-        if (pair.pending || pair.fence > done) s.dirty = true;
+        if (!pair.idle(done)) s.dirty = true;
         else pair = {};
     }
 }
@@ -223,7 +262,7 @@ Input capture(List* list, UINT viewport, const eyes::Frame& frame) {
     if (g.number != frame.number || !g.depth.valid(false) || !g.mv.valid(true) ||
         g.depth.width != g.mv.width || g.depth.height != g.mv.height) return skip("tags");
     auto& pair = s.pairs[frame.pair % std::size(s.pairs)];
-    if (pair.pending) return skip("pending-list");
+    if (pair.pending || pair.borrower) return skip("pending-list");
     auto done = s.fence->GetCompletedValue();
     if (done == UINT64_MAX) { s.stop("device removed"); return {}; }
     if (frame.eye) {
@@ -234,8 +273,10 @@ Input capture(List* list, UINT viewport, const eyes::Frame& frame) {
             left.eye.number + 1 != frame.number || left.mv->GetDesc().Width != g.mv.width ||
             left.mv->GetDesc().Height != g.mv.height) return skip("left");
     } else {
-        if (pair.fence > done || pair.eye[0].eye.pair == frame.pair) return {};
+        if (!pair.idle(done) || pair.eye[0].eye.pair == frame.pair) return {};
         pair.left = false;
+        pair.accepted = 0;
+        pair.acceptedAt = 0;
     }
     auto& dst = pair.eye[frame.eye];
     if (!g.depth.allocate(s.device.Get(), dst.depth, false) ||
@@ -250,8 +291,8 @@ Input capture(List* list, UINT viewport, const eyes::Frame& frame) {
     pair.epoch = s.epoch;
     pair.pending = id;
     ++s.waiting;
-    if (!frame.eye) return {};
-    return {id, frame, g.depth.texture.Get(), g.mv.texture.Get(), g.mv.width, g.mv.height, record};
+    return {id, frame, g.depth.texture.Get(), g.mv.texture.Get(), g.mv.width, g.mv.height,
+            frame.eye ? record : nullptr, evaluated};
 }
 
 void submitted(Queue* queue, UINT count, ID3D12CommandList* const* lists) {
@@ -261,15 +302,18 @@ void submitted(Queue* queue, UINT count, ID3D12CommandList* const* lists) {
     for (UINT i = 0; i < count; ++i) {
         UINT64 id{};
         UINT size = sizeof id;
-        if (!lists[i] || FAILED(lists[i]->GetPrivateData(marker, &size, &id)) || !id) continue;
+        if (!lists[i] || FAILED(lists[i]->GetPrivateData(marker, &size, &id)) || size != sizeof id || !id)
+            continue;
         std::lock_guard lock(s.mutex);
         if (s.stopped) return;
         for (auto& pair : s.pairs) {
             if (pair.pending != id) continue;
             if (!queue || queue != s.queue.Get() || FAILED(queue->Signal(s.fence.Get(), ++s.signal)))
                 return s.stop("unexpected queue or failed fence");
-            pair.fence = s.signal;
-            pair.pending = 0;
+            // Retire every texture read in this list at the same fence,
+            // including the previous pair's two depth resources. On any
+            // failed or abandoned submission both slots remain pinned.
+            for (auto& slot : s.pairs) slot.submitted(id, s.signal);
             --s.waiting;
             break;
         }

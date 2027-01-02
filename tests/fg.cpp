@@ -7,7 +7,7 @@
 void modLog(const char*, ...) {}
 namespace motion {
 ID3D12Resource* Recorder::record(ID3D12Device*, ID3D12GraphicsCommandList*, Slot&,
-                                const View&, const View&, UINT, UINT) { return nullptr; }
+                                const View&, const View&, UINT, UINT, const History*) { return nullptr; }
 }
 namespace settings {
 Settings config;
