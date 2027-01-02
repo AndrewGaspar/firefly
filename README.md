@@ -9,6 +9,8 @@ Two experimental [Quiver](https://github.com/AndrewGaspar/quiver) mods for the S
 
 ## Trying the mods
 
+**0.9.0** adds [Odyssey 3D head tracking](docs/head-tracking.md) to both games. Choose **Window view → Miniature world** with independent cameras. When Quiver reports **Tracking eyes**, sit normally and press **F8** to center the view.
+
 **0.8.2** improves right-eye detail on moving surfaces, including the motorboat in Part II. Super Resolution and DLAA use the previous stereo pair’s depth to account for movement toward or away from the camera. See the [moving and idle comparisons](docs/motion-depth.md) and [upgrade instructions](docs/install.md).
 
 Both mods also correct missing right-eye motion on characters and objects during Multi Frame Generation. The [combat and traversal checks](docs/motion-checks.md) cover the original 0.8.1 fix and remaining artifacts.
@@ -71,7 +73,7 @@ Quiver Tweaks can supply the DLSS model, quality mode and frame multiplier on su
 
 Each [camera pair](docs/native-stereo.md) requires two game renders. Without preparation the previous pair stays on screen while the game draws the left eye. A counter showing 100 presentations per second then means 50 new pairs per second. With 4× generation, 100 presentations per second means 25 rendered pairs and 75 generated pairs. Use DLSS or DLAA for separate temporal histories. The game's built-in TAA can mix the eyes. Viewing comfort on physical stereo hardware still needs testing.
 
-The [stereo test plan](docs/stereo-test-plan.md) covers timing, disparity, eye order and HUD placement. See the game-specific notes for additional native settings in [Part I](docs/options-part1.md) and [Part II](docs/options-part2.md). The [head tracking prototype](docs/head-tracking.md) uses synthetic positions offline. Neither mod reads a tracker in gameplay.
+The [stereo test plan](docs/stereo-test-plan.md) covers timing, disparity, eye order and HUD placement. See the game-specific notes for additional native settings in [Part I](docs/options-part1.md) and [Part II](docs/options-part2.md).
 
 ## Tests
 

@@ -13,7 +13,7 @@ For Part II, substitute `steam:2531310`, `jackson` and `"Jackson Stereo"`. Omit 
 
 ## Stereo 3D
 
-With **0.8.2** builds of Firefly or Jackson, open **Options → Stereo 3D**. Turn off frame generation in the game before switching to stereo. You can change this option during play while keeping your stereo method, separation and convergence.
+With **0.9.0** builds of Firefly or Jackson, open **Options → Stereo 3D**. Turn off frame generation in the game before switching to stereo. You can change this option during play while keeping your stereo method, separation and convergence.
 
 | Selection | `stereo.enabled` | Output |
 | --- | --- | --- |
@@ -38,6 +38,10 @@ quiver mods steam:1888930 options set firefly stereo.enabled=auto --profile "Fir
 For Part II use `steam:2531310`, `jackson` and `"Jackson Stereo"`. To keep a selection, omit `--live-only`. Leave **Stereo 3D frames** in Quiver Tweaks on **Auto**. That separate setting lets Quiver follow the layout the mod reports.
 
 **Upgrading from 0.7.0.** The previous **Half side-by-side 3D** toggle still works live on that version. Use the first two commands above for on and off. From 0.8.0 onward, saved on and off values select **Enable** and **Disable** respectively. A profile without a saved choice starts on **Auto**. Choose **Auto** explicitly to switch an existing profile to display detection.
+
+## Window view
+
+Use **Miniature world** with independent cameras for [Odyssey 3D head tracking](head-tracking.md). Press **F8** when **Window view follows** shows **Tracking eyes**. Choose **Off** to stop head movement while retaining stereo. Calibration follows the display.
 
 ## Stereo method
 

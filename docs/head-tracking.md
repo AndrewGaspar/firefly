@@ -1,118 +1,121 @@
-# Head tracking for Firefly and Jackson
+# Odyssey 3D head tracking
 
-**Research only.** The [offline prototype](../research/head-tracking/window.h)
-takes synthetic eye positions. Neither released mod reads a tracker or
-offers the controls described here. The first target is the stationary
-Odyssey 3D G90XF on DP-1 at 3840×2160, 164.97 Hz, with SR stereo view
-scale 0.5. The separate G9 G93SC is on HDMI. Use the width of the image
-on the physical 3D panel for calibration even when the packed image
-allocates half the horizontal pixels to each eye.
+Firefly and Jackson 0.9.0 support the **Miniature world** view from Pharos.
+Sit in your usual position and press **F8** once the game shows **Tracking
+eyes**. Keep still for about half a second. Lean a little to look around a
+doorframe. A nearby object should move against the background while the
+picture stays fixed at the convergence plane. Looking to the side with your
+eyes alone does not steer the camera.
 
-Leaning right should reveal the scene to the right
-of a near obstruction while the screen frame stays still. The game retains
-control of aim, movement, camera rotation and cutscenes.
+## Start playing
 
-## What Pharos established
+1. Use a [stereo profile](install.md) for the game and select **Independent
+   cameras**. Fill the 3840×2160 Odyssey panel. Keep the normal half
+   side-by-side packing and a nonzero eye separation.
+2. In Quiver **Play on**, choose the Odyssey's **XR** entry with display eye
+   tracking. This selects Miniature world for the session. You can also
+   keep the monitor's **3D** entry and select **Options → Window view →
+   Miniature world** for this display. Ordinary installs default to Off.
+3. Check **Window view follows**. With the [publisher](#odyssey-publisher)
+   active, look for **Tracking eyes**. Press **F8** with the game focused,
+   or select **Middle of the window view → Where I sit now** in Quiver.
+   If tracking is lost, wait for the viewer to return and try again.
+4. To compare during play, select **Window view → Off**. This keeps
+   independent stereo enabled. **In front of the display** clears the
+   saved seat. The recenter menu returns to **Leave it as it is**.
 
-Reference points in the Origins mod in the `ac-dlss` repository are
-`docs/HEAD_WINDOW.md`, `docs/OPENXR.md`, `src/head/{window.h,camera.cpp,viewer.cpp}`
-and `src/xr/{eye_page.h,eye_source.cpp}`. The findings below are from
-Origins. Their applicability to either Last of Us game needs a lab check.
+These settings work with the regular, MFG and private DLSS 5 builds.
+A separate OpenXR headset session is outside the scope of this panel mode.
 
-* `3461954`, `9ea6be1`, `efd7a17`, `21df828` and `f40430f` document the display
-  reader, stale writers and unreliable measured distance between eyes. A pair
-  only 5 mm apart can still have a useful midpoint. A single repeated point
-  can be a placeholder from a sleeping display. Pharos keeps the midpoint
-  responsive and limits the rate of change of plausible eye distances.
-* `c84573b` and `a8a8976` corrected culling, tiled lighting and temporal
-  reprojection for displaced frusta. Light edges, fog, repeating cloud
-  bands and missing geometry were visible with just a camera correction.
-  A later fault in lighting constants involved transient buffer ownership.
-  Keep the existing engine frame identities and immutable snapshots here.
-* `b780d62`, `2925627`, `8f0e1b6` and `47f350f` cover aiming, recentring,
-  focus and HUD. A seated viewer off centre could lose the reticle.
-  Moving the camera backwards could throw a face out of focus. Flat text
-  needs a stable screen position and world markers need the drawn view.
-  Leaning through nearby walls remained possible.
-* `0c30fdf` made frame generation with the window a separate experiment.
-  Generated marker text is a particular regression risk. A correct
-  real stereo pair does not establish correct interpolation.
+## Live controls
 
-The panel path does not need a runtime session. Pharos also supports a
-headset through a separate OpenXR session and a virtual screen in the room.
-A headset would require a D3D12/runtime handoff, predicted views, recentering,
-swapchain synchronization and explicit session lifetime handling here.
-A movable window in a headset and a game built for six-degree-of-freedom
-VR are distinct targets. Neither is part of the panel prototype.
+| Quiver option | Default | Effect |
+| --- | --- | --- |
+| Head movement | 1× | Reduce this if small movements feel exaggerated. |
+| Movement limit | 200 mm | Each axis eases toward the limit after half that travel. Reduce it if you can lean through close scenery. |
+| While aiming | Hold still | Fade horizontal and vertical lean out over 0.3 seconds while holding right mouse or XInput left trigger. Forward and backward movement remains active. Keep moving leaves all three axes active. |
+| Picture width | 597 mm | The full width of the visible image on the panel, before accounting for half-SBS packing. |
+| Viewing distance | 600 mm | The nominal distance to the screen before calibration. |
+| Your place | 0,0,0 | Saved seat in whole millimetres, right, up and distance from the screen. All zeros use the nominal seat. |
 
-## Tracking source and controls
+Aim hold follows the default physical inputs. Toggle aim, remapped bindings
+and controllers that bypass XInput can behave differently. Use **Keep
+moving** if you prefer manual control. The stereo separation and convergence
+remain the profile's own values. The measured distance between the eyes
+never changes stereo strength.
 
-HypXRland's `tools/displayxr/eyes/EyePage.h` on its `displayxr-eyes-fix`
-branch agrees with the Pharos reader. The existing `hypxr-eyes` service
-publishes two positions in metres from the display centre. Positive X
-points right, Y up and Z toward the viewer. This supplies head translation
-through the midpoint. It does not require directing the camera with gaze.
+To save the setting for a particular display from the CLI, substitute the
+display profile name from `quiver displays list` and the game's profile name.
 
-A future reader can map `$XDG_RUNTIME_DIR/hypxr-eyes` read-only through
-Wine's Unix path support. Isolated lab runs should use a synthetic page at
-`/lab/hypxr-eyes` only. The game should never start a camera or tracker.
-Open and retry away from render callbacks. Publish a bounded snapshot,
-without persisting the sample stream or source strings.
+```sh
+quiver mods steam:1888930 options set firefly head.mode=miniature --profile "Firefly Stereo" --display "Samsung Odyssey G90XF · 3D"
+quiver mods steam:2531310 options set jackson head.mode=miniature --profile "Jackson Stereo" --display "Samsung Odyssey G90XF · 3D"
+```
 
-* Version 1 is 112 bytes. Check magic `0x53455948`, version, size and a
-  stable even sequence across the copy with acquire ordering. A busy
-  page must not stall the renderer. Check both eye coordinates for finite,
-  plausible values. Bit 0 of flags means a viewer is currently tracked.
-* Measure sequence progress with a local monotonic timer. The page's
-  `target_ns` uses Linux `CLOCK_MONOTONIC` and can already be predicted.
-  Do not subtract a raw Windows performance counter or predict twice.
-  Verify a fresh sequence change on attachment before accepting a
-  potentially abandoned page.
-* A live writer reporting tracking loss holds the last pose. A sequence
-  stalled for 0.5 s counts as missing. With no new sample for 3 s, ease
-  back to the nominal viewer over 0.4 s. Ease into reacquisition too.
-  A missing tracker should leave ordinary independent stereo usable.
+When checking a saved setting from a different display, Quiver can still
+show the factory default at the top level. Use `quiver displays show` with
+the chosen display profile name to check its own values for the game.
 
-Proposed Quiver controls would be shared across both games and sampled
-once per real pair. The names follow Pharos where applicable.
+## Odyssey publisher
 
-| Control | Intended behavior |
-| --- | --- |
-| `head.mode` | Off by default. Start with miniature, preserving the game's framing at the nominal seat. |
-| `head.viewer` | `eyes` for the display, `fixed` for calibration and lab tests. Report tracked, held, centred or unavailable. |
-| `head.screen_width`, `head.distance` | Physical image width and nominal viewing distance in millimetres. Account for letterboxing and the active monitor. |
-| `head.motion`, `head.reach` | Gain and maximum movement in millimetres after gain. Ease near the limit. |
-| `head.aim` | Hold fades horizontal and vertical movement out over 0.3 s during aiming. Move permits it. Preserve distance in both cases. |
-| `head.recentre` | Here takes at least ten fresh measurements over 0.5 s of uninterrupted tracking, with a 5 s timeout. Middle restores the panel centre. |
-| `stereo.separation`, `stereo.convergence` | Keep the existing stereo strength and glass distance. Avoid two controls for each quantity. |
+The mods use the same local `hypxr-eyes` v1 page as Pharos. An existing
+publisher is sufficient. If you run it manually, use `hypxr-eyes --source leia`
+with a working LeiaSR service and the panel's USB connection. The default
+simulated viewer cannot follow you.
 
-The prototype uses a 597 mm picture, 600 mm distance, 0.25 gain and 40 mm
-reach as test inputs. They are not a measured calibration. The conservative
-gain and reach limit intrusion into close third-person geometry. At this
-width, full strength from a 63 mm eye distance would give about 0.106
-separation. Even Pharos's 0.38 depth factor would give 0.040, substantially
-above the current 0.006. Keeping separation independent of tracker IPD
-also avoids depth fluctuations. Life-size mode would require reliable
-world units, a reference field of view and zoom calibration in each game.
+For automatic startup, this repository includes an optional **per-user**
+systemd watcher. Run the installer once on the desktop account with Python 3
+and an existing LeiaSR-capable build of HypXRland's `hypxr-eyes`.
 
-## Camera integration plan
+```sh
+tools/odyssey/install /absolute/path/to/hypxr-eyes
+systemctl --user status firefly-tracking.path
+```
 
-Both games already render separate views from one simulation state.
-See [the engine map](native-stereo.md) and [shared lens math](../src/eye_camera.h).
-At `eyes::setCamera` for slot 0, preserve the original unshifted camera for
-cut detection. Apply `pairJitter` before adding any head offsets. Sample
-the viewer once on the left and retain both resulting transforms with the
-pair ID and frame numbers. Never poll again on the right, in a Streamline
-callback, at Present or while generating frames. Reject a mismatched
-partner. Keep gameplay's source camera unchanged and verify that consumers
-of the published render camera do not feed aiming or interaction rays.
+Steam Linux Runtime can hide the desktop runtime directory. Give only
+the selected stereo profiles access to the request folder and the read-only
+eye page. The installer creates an empty private page at login if one
+does not exist, so Steam can bind it before the publisher starts. The
+following examples assume no existing extra paths in either variable.
+If you already use these variables, append the new entries with a colon.
 
-For a centred perspective lens, let `px = projection[0] < 0`,
-`py = projection[5] > 0`, `C` be the existing convergence and `s` the
-signed stereo shift, negative on the left. `W` is the active physical
-picture width, `D` the calibrated viewing distance and `(x,y,z)` the
-limited movement from that seat, all in metres. Assume square pixels
-and matching game and display aspect. The candidate transform is
+```sh
+quiver profiles steam:1888930 set "Firefly Stereo" "env.PRESSURE_VESSEL_FILESYSTEMS_RW=$XDG_RUNTIME_DIR/firefly-tracking" "env.PRESSURE_VESSEL_FILESYSTEMS_RO=$XDG_RUNTIME_DIR/hypxr-eyes"
+quiver profiles steam:2531310 set "Jackson Stereo" "env.PRESSURE_VESSEL_FILESYSTEMS_RW=$XDG_RUNTIME_DIR/firefly-tracking" "env.PRESSURE_VESSEL_FILESYSTEMS_RO=$XDG_RUNTIME_DIR/hypxr-eyes"
+```
+
+Only the path watcher stays active. In tracked gameplay the mod creates
+an empty request in a private runtime directory every two seconds. The
+helper starts the publisher if the page is free and stops its own process
+about seven seconds after requests cease. A busy publisher keeps its own
+lifetime. The mod never starts a camera process directly. The watcher
+discards the publisher's text output, which can include coordinates. The
+mods save a rounded seat only after a recenter command. To uninstall the
+watcher, remove those two paths from the relevant profiles, then run
+`tools/odyssey/install --uninstall`.
+
+If the picture stays still, check the display is awake, the USB connection,
+`leiasr.service` and `systemctl --user status firefly-tracking.service`
+while playing. Check that another publisher is not feeding a fixed viewer.
+The reader waits for an advancing sequence before accepting a position.
+If updates stop, it holds the last view and eases back to centre after three
+seconds. Fresh tracking eases in over 0.4 seconds. A live source reporting
+loss with an advancing sequence holds the last pose. Stereo remains usable.
+
+## Camera and motion history
+
+The [reader](../src/head.cpp) maps `$XDG_RUNTIME_DIR/hypxr-eyes` read-only.
+The [tracker](../src/head_tracker.h) uses the midpoint of the eye pair.
+It ignores inconsistent writes and coincident placeholder eyes and uses
+elapsed time on the game side to detect stale data. The LeiaSR publisher
+already predicts the viewing position. No additional prediction is applied.
+
+The [camera integration](../src/eye_camera.h) takes one sample at left-eye
+setup and retains the same shift, scale and reset state for both cameras.
+The original game pose drives cut detection. For projection scales
+`px < 0`, `py > 0`, signed stereo offset `s`, convergence `C`, picture
+width `W`, seat distance `D` and bounded motion `(x,y,z)` in metres, the
+ordinary perspective transform before safety clamps is
 
 ```text
 k = 1 + z / D
@@ -123,63 +126,86 @@ projection scales = (px*k, py*k)
 new convergence = C*k
 ```
 
-Displacement is along the camera's `axisX`, `up` and `axisZ` respectively.
-The signed horizontal scale explains the negative translation for a
-rightward lean. At depth `C`, each point stays at the same screen
-coordinate. Away from that plane the viewpoint changes. The tests assume
-the forward and vertical conventions of the native pinhole projection.
-Confirm each sign with fixed-offset lab captures before using a tracker.
+The engine rebuilds the view at the shifted origin. World-space text uses
+the matching unjittered lens. The temporal paths subtract the shared
+horizontal and vertical shift when identifying eyes, preserve each eye's
+previous transform, and use current and previous magnification for motion
+repair. Streamline receives an updated field of view when its scalar still
+describes the original lens. Generated frames interpolate complete pairs.
+The tracking sample rate is limited by the rendered pair rate.
 
-The following work still requires engine integration.
+## Verification
 
-1. Use a private camera copy and its own reference position. Apply the
-   scale and offsets through the native lens vector at `+380` before
-   rebuilding. Validate X and Y after preparation and constant setup,
-   including the alternate projection that can be rebuilt with an
-   identity lens. Match all world and camera-relative transforms and
-   culling planes. Preserve separate TAA jitter and unjittered offsets.
-2. Keep previous transforms per eye. Recentring, cuts, mode changes and
-   missing pairs must reset both histories. Continuous head movement
-   must preserve them. Keep the original engine pose and tracked centre
-   separately for debugging. Extend the trace and jitter checkers to
-   subtract common X **and** Y shifts before testing symmetry and jitter.
-3. Carry the actual projection, inverse, field of view and previous
-   transform through both Streamline versions and both DLSS-G features.
-   Validate motion on stationary world geometry while the viewer moves.
-   Keep screen UI on the glass and test world markers at their target
-   depths. Find a reliable aiming signal in each game. The prototype
-   receives this signal explicitly.
-4. Preserve the existing mono, depth-reprojection and unsupported-build
-   paths. Skip unverified cameras, video and flat UI. Check close-up
-   focus and near-wall clipping before increasing the movement range.
+Run `tests/stereo`, `tests/head-wine` and `python3 -B tests/test_odyssey.py`
+from the repository root. The Wine test uses a temporary prefix and a
+synthetic page. Quiver labs read only `/lab/hypxr-eyes` or, with
+`QUIVER_HEAD_RUN_PAGE=1`, the current lab run's own page. They never request
+the desktop publisher. [Trace checks](../tests/head_trace.py) compare
+per-eye geometry and history. [Image checks](../tests/head_views.py)
+measure parallax independently in each half of a packed capture.
 
-## Offline checks and future lab gates
+The original [offline prototype](../research/head-tracking/window.h) and
+the Origins mod's `docs/HEAD_WINDOW.md` and `docs/OPENXR.md` in `ac-dlss`
+explain the design. The live tests below use simulated viewer movement.
+They cannot establish physical alignment, comfort or end-to-end latency.
 
-Run from the repository root. The optional trace prints synthetic
-projections only. No runtime, game, sensor or external files are used.
+### Gameplay checks on 0.9.0
 
-```sh
-mkdir -p build/head
-c++ -std=c++20 -O2 -Wall -Wextra -Werror research/head-tracking/check.cpp -o build/head/check
-build/head/check
-build/head/check --trace
-```
+We tested 4K half-SBS at 165 Hz in disposable Quiver instances on an RTX
+5090. The tracker supplied known positions, including 40 mm sideways,
+20 mm vertically, 50 mm toward and away from the panel, and combined
+80/40 mm offsets. Positions and eye identity were checked on consecutive
+rendered pairs, separately from the generated displays.
 
-The [checker](../research/head-tracking/check.cpp) uses representative
-Hometown, close-up and Patrol projection scales. It covers the unchanged
-centred baseline, glass-plane invariance, disparity and vertical alignment,
-jitter separation, an input change between eyes, stalled and restarted
-tracking, a collapsed IPD, recentering, aim transitions and reset signals.
-The prototype takes already consistent synthetic samples and does not
-exercise page mapping, engine writes or actual tracker latency.
+* **Hometown, Part I.** The DLAA K 4× test covered 1,587 pairs and 3,174
+  matching eye markers with no history resets. The bedroom mirror changed
+  with the viewpoint. Matching the radial movement of 408 image features
+  recovered both 50 mm depth changes within 0.7 mm per eye. The view held
+  when the signal stopped, returned to centre by 3.47 seconds, and resumed
+  smoothly when the signal returned.
+* **Pittsburgh, Part I.** With the right mouse button held, horizontal and
+  vertical motion faded to zero for 167 consecutive pairs. The forward
+  scale stayed at 1.0833. With Keep moving selected the same input preserved
+  all three offsets through the weapon zoom. The ring stayed centred in
+  both eyes. The reticle's location alone cannot establish where every
+  weapon will hit with lateral movement enabled.
+* **Houses, Part II.** DLSS Quality K, Subtle B and 4× generation covered
+  1,513 pairs with all 3,026 eye markers present and no history resets.
+  In the packed 4K images, a distant house shifted 57–59 pixels horizontally
+  and 26–28 vertically with the respective test offsets. The HUD remained
+  fixed. The view returned to within one pixel of neutral. Both aiming
+  settings and both forms of recentering worked.
 
-Future validation should begin with a synthetic fixed viewer in isolated
-lab runs. Compare off versus centred, then left/right, up/down and near/far
-with a stationary scene. Repeat with continuous motion, aim, shoulder swap,
-menus, loading, cuts, focus changes and narrow doorways. Check inter-eye
-clock agreement, held pose, jitter, actual rasterized motion and marker
-alignment. Exercise lost tracking, dead writer, wrong page version, resize
-and live settings. Check DLAA first, then generation at 2× and 3× with
-marked real and generated frames. A physical G90XF test still needs alignment,
-comfort and motion-to-display latency checks. Higher generated frame rates
-do not increase the number of independently sampled head poses.
+These runs identified a stale field-of-view scalar in Streamline on the
+first Part I test build. The corrected Part II build agreed with its
+projection to within 0.000008 radians on all 584 zoomed views in the test.
+A repeat of the Part I mirror scene on the final DLSS Quality K, Subtle B,
+4× package covered 1,568 consecutive pairs without a history reset.
+The field of view changed from 1.4399 radians at neutral to 1.52655 and
+1.36103 at the two test distances. All 518 zoomed views agreed with their
+projections within 0.00001 radians.
+During a separate 20-second movement test with the same settings, the
+RTX 5090 presented 126.8 frames per second including generation. The 99th
+percentile display interval was 9.6 ms. At the largest sideways offset the
+camera could see a close edge of the room in both eyes. Reduce **Movement
+limit** if this happens during normal play.
+
+In **The Flooded City**, the final Part II DLAA K 3× build passed 1,468
+tracked pairs with no history resets. During 9.67 seconds of head motion
+and motorboat travel, we measured 402 rendered pairs and 804 generated
+frames, or 41.5 pairs and 124.4 displayed frames per second. All 16
+consecutive 4K display captures passed the stereo motion checks. Over the
+longer segment, eight presentation intervals exceeded twice the average.
+The longest was 24.8 ms. No rendered-pair interval exceeded twice its mean.
+These measurements include lab tracing and capture overhead.
+
+### Steam startup
+
+The desktop test used GE-Proton 11-19 in Steam Linux Runtime 4 and Sniper.
+With the mounts above, the production reader started the installed LeiaSR
+publisher, which exited after the test stopped requesting tracking. The
+physical display was asleep. In a separate isolated test inside each
+runtime, a synthetic publisher filled an initially empty read-only mount
+from the host. Each test verified 291 consecutive nonzero samples and
+returned to neutral after tracking was disabled. These tests exercised
+the reader and publisher separately from the lab games.
