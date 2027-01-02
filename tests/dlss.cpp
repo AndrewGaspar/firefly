@@ -93,11 +93,20 @@ bool oldFree(U feature, U viewport) {
 }
 
 #ifdef _WIN32
-// Simulate the proprietary parameter ABI using only the four scalar methods
-// the history hooks call. No GPU, NVIDIA DLL or game process is needed.
+// Simulate the parameter ABI without a GPU, NVIDIA DLL or game process.
 struct FakeParameters {
     void** table;
     std::map<std::string, int> values;
+    std::map<std::string, void*> resources;
+    static void bind(void* p, const char* key, void* value) {
+        static_cast<FakeParameters*>(p)->resources[key] = value;
+    }
+    static U resource(void* p, const char* key, void** value) {
+        auto& map = static_cast<FakeParameters*>(p)->resources;
+        if (!map.count(key)) return 0;
+        *value = map.at(key);
+        return 1;
+    }
     static void put(void* p, const char* key, int value) {
         static_cast<FakeParameters*>(p)->values[key] = value;
     }
@@ -115,12 +124,62 @@ struct FakeParameters {
         return result;
     }
     FakeParameters() {
-        static void* entries[]{nullptr, nullptr, nullptr, reinterpret_cast<void*>(put),
-            reinterpret_cast<void*>(putUnsigned), nullptr, nullptr, nullptr, nullptr, nullptr,
+        static void* entries[]{reinterpret_cast<void*>(bind), nullptr, nullptr, reinterpret_cast<void*>(put),
+            reinterpret_cast<void*>(putUnsigned), nullptr, nullptr, nullptr, reinterpret_cast<void*>(resource), nullptr,
             nullptr, reinterpret_cast<void*>(query), reinterpret_cast<void*>(queryUnsigned)};
         table = entries;
     }
 };
+
+void motionOverrides() {
+    FakeParameters params;
+    static int mv, depth, out, recorded, list;
+    params.resources = {{"MotionVectors", &mv}, {"Depth", &depth}};
+    params.values = {{"DLSS.Render.Subrect.Dimensions.Width", 1280}, {"DLSS.Render.Subrect.Dimensions.Height", 720}};
+    const auto original = params.resources;
+    const eyes::Frame frame{13, 7, 1, true};
+    const motion::Input input{13, frame, reinterpret_cast<ID3D12Resource*>(&depth),
+                              reinterpret_cast<ID3D12Resource*>(&mv), 1280, 720,
+        [](UINT64 token, ID3D12GraphicsCommandList* command) {
+            assert(static_cast<void*>(command) == &list);
+            ++recorded;
+            return token == 13 ? reinterpret_cast<ID3D12Resource*>(&out) : nullptr;
+        }};
+    auto attempt = [&](motion::Input tag, eyes::Frame eye, bool reset, bool expected) {
+        motion::Scope scope(tag);
+        auto simulateFailure = [&]() {
+            motion::Override guard({&params}, &list, eye, reset);
+            assert(guard.applied == expected);
+            assert(params.resources["MotionVectors"] == (expected ? &out : &mv));
+            return false;
+        };
+        assert(!simulateFailure());
+        assert(params.resources == original);
+        motion::Override duplicate({&params}, &list, eye, reset);
+        assert(!duplicate.applied && !motion::current);
+    };
+    { motion::Scope skipped(input); }
+    assert(!motion::current);
+    attempt(input, frame, false, true);
+    attempt(input, frame, true, false);
+    attempt(input, {12, 7, 0, true}, false, false);
+    attempt(input, {15, 8, 1, true}, false, false);
+    attempt(input, {}, false, false);
+    auto tag = input;
+    tag.width = 1200;
+    attempt(tag, frame, false, false);
+    tag = input;
+    tag.depth = input.vectors;
+    attempt(tag, frame, false, false);
+    tag = input;
+    tag.vectors = input.depth;
+    attempt(tag, frame, false, false);
+    assert(recorded == 1);
+    tag = input;
+    tag.token = 12;
+    attempt(tag, frame, false, false);
+    assert(recorded == 2 && !motion::current);
+}
 
 void eyeFeatures() {
     static FakeParameters params;
@@ -188,6 +247,7 @@ int main(int argc, char**) {
         }
     }
 #ifdef _WIN32
+    motionOverrides();
     eyeFeatures();
 #endif
     // A shared history must reset every eye. Independent histories

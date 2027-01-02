@@ -42,6 +42,37 @@ void transfer() {
     }
 }
 
+void slantedSurface() {
+    // A 10 cm camera pan beside a steep slope. A valid correspondence
+    // rounds to 31 pixels from the right point, one cm farther in Z.
+    constexpr float width = 2560, z = 1.f, sampledZ = 1.01f;
+    const float disparity = width * disparityUV(separation, convergence, 1 / z);
+    const float backError = std::round(disparity) -
+                            width * disparityUV(separation, convergence, 1 / sampledZ);
+    assert(abs(disparity - 30.72f) < .001f && sameSurface(1 / z, 1 / sampledZ, backError));
+    const double x = .1;
+    const double baseline = separation * convergence / p00;
+    const double sampleX = baseline + sampledZ * ((x - baseline) / z + backError * 2 / (width * p00));
+    assert(abs((project(sampleX, sampledZ, -1) - project(x, z, 1)) * width - 31) < .001);
+    for (double dz : {0., .03}) {
+        auto flow = [&](double point, double depth, int eye, double object = 0.) {
+            return project(point - .1 + object, depth + dz, eye) - project(point, depth, eye);
+        };
+        const double camera = flow(x, z, 1);
+        const double sourceCamera = flow(sampleX, sampledZ, 1) -
+            motionDeltaUV(separation, convergence, 1 / sampledZ, (sampledZ + dz) / sampledZ);
+        for (double object : {0., .01}) {
+            const double left = flow(sampleX, sampledZ, -1, object);
+            const double residual = (left - sourceCamera) * width;
+            assert(objectMoved(residual * residual) == (object != 0));
+            if (object == 0 && dz == 0) {
+                assert(abs(camera * width - 198.4) < .001);
+                assert(abs((camera - left) * width - 1.964) < .001);
+            }
+        }
+    }
+}
+
 void guards() {
     assert(cameraOnly(0) && cameraOnly(.25f) && !cameraOnly(.26f));
     assert(!objectMoved(.25f) && !objectMoved(1.f) && objectMoved(10000.f));
@@ -102,5 +133,6 @@ void guards() {
 
 int main() {
     transfer();
+    slantedSurface();
     guards();
 }

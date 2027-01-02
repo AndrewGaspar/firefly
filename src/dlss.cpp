@@ -17,6 +17,7 @@
 #include <windows.h>
 #include <MinHook.h>
 #include "ngx.h"
+#include "dlss_motion.h"
 #endif
 
 namespace dlss {
@@ -311,8 +312,8 @@ std::atomic<bool> independent;
 thread_local eyes::Frame evaluationFrame;
 thread_local bool haveEvaluationFrame;
 // Both games own a single Streamline viewport. Preserve all resource tags,
-// frame tokens and evaluation parameters. The NGX feature handle owns the
-// temporal history and is the only object substituted on the right eye.
+// frame tokens and the game's parameter bindings across the call. The NGX
+// feature handle owns the temporal history for each eye.
 using Create = U(*)(void*, U, void*, void**);
 using Evaluate = U(*)(void*, void*, void*, void*);
 using Release = U(*)(void*);
@@ -427,7 +428,16 @@ U evaluate(void* list, void* handle, void* params, void* callback) {
     if (f.stereo || transition) p.call<U>(11, "Reset", &previous);
     const bool reset = entry->history.reset(f, previous != 0, dual);
     if (reset && !previous) p.integer("Reset", 1);
-    U result = evaluateOriginal(list, selected, params, callback);
+    U result;
+    {
+        motion::Override guide(p, list, f, reset || !dual);
+        result = evaluateOriginal(list, selected, params, callback);
+        if (guide.applied) {
+            static unsigned samples;
+            if (motion::trace() || ++samples <= 3 || result != 1)
+                modLog("DLSS motion frame=%llu pair=%llu corrected=1 result=%#x", f.number, f.pair, result);
+        }
+    }
     if (reset && !previous) p.integer("Reset", previous);
     if (result != 1 && f.stereo) entry->failed = true;
     independent = f.stereo && dual && !entry->failed;

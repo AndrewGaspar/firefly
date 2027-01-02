@@ -46,10 +46,19 @@ float2 repair(uint2 p, float2 native) {
 
     float2 motion = leftMotion.Load(int3(q, 0));
     if (!validMotion(motion)) return native;
-    motion.x += motionDeltaUV(separation, convergence, invZ, prev.w);
-    float2 residual = (motion - camera) * size;
-    if (!validMotion(motion) || !objectMoved(dot(residual, residual))) return native;
-    return motion;
+    // The matched left texel is a rounded sample. On a slanted surface
+    // even a small difference in depth can change static motion by several
+    // pixels. Reproject that exact sample using its right-eye coordinates.
+    float4 sampleClip = float4(clip.x + 2 * (back - p.x) / size.x, clip.y, other, 1);
+    float4 samplePrev = mul(sampleClip, clipToPrevious);
+    if (!(samplePrev.w > 0) || !all(isfinite(samplePrev))) return native;
+    float2 atSample = (samplePrev.xy / samplePrev.w - sampleClip.xy) * float2(0.5, -0.5);
+    atSample.x -= motionDeltaUV(separation, convergence, invLeft, samplePrev.w);
+    float2 residual = motion - atSample;
+    float2 pixels = residual * size;
+    float2 repaired = camera + residual;
+    if (!validMotion(repaired) || !objectMoved(dot(pixels, pixels))) return native;
+    return repaired;
 }
 
 [numthreads(8, 8, 1)]

@@ -17,6 +17,7 @@
 #include "audio.h"
 #include "graphics.h"
 #include "dlss.h"
+#include "dlss_motion_gpu.h"
 #include "fg.h"
 #include "fg_delivery.h"
 #include "presentation_meter.h"
@@ -252,7 +253,9 @@ bool tag1(const Resource* resource, UINT type, UINT viewport, const Extent* exte
     if (type <= 1) {
         auto d = ok ? depthOf(resource, extent ? *extent : Extent{}, viewport) : Depth{};
         if (type == depthTag) setDepth(d);
-        fg::tag(type, d.texture, d.state, d.extent.width, d.extent.height, viewport, eyes::render());
+        const auto eye = eyes::render();
+        fg::tag(type, d.texture, d.state, d.extent.width, d.extent.height, viewport, eye);
+        dlss::motion::tag(type, d.texture, d.state, d.extent.width, d.extent.height, viewport, eye);
     }
     return ok;
 }
@@ -268,6 +271,7 @@ bool camera1(const Constants1* camera, UINT frame, UINT viewport) {
     if (camera) {
         setCamera(&camera->value, viewport, eye, frame);
         fg::camera(&camera->value, viewport, false, eye);
+        dlss::motion::camera(&camera->value, viewport, false, eye);
     }
     return originalCamera1(camera, frame, viewport);
 }
@@ -277,7 +281,11 @@ bool eval1(ID3D12GraphicsCommandList* list, UINT feature, UINT frame, UINT viewp
         if (pairTrace()) modLog("SL legacy eval token=%u render=%llu", frame, p.camera.number);
         dlss::beforeEvaluate(p.camera);
         capture(list, viewport, nullptr, &p);
-        if (p.viewport == viewport) fg::capture(list, viewport, p.camera);
+        if (p.viewport == viewport) {
+            fg::capture(list, viewport, p.camera);
+            dlss::motion::Scope scope(dlss::motion::capture(list, viewport, p.camera));
+            return originalEval1(list, feature, frame, viewport);
+        }
     }
     return originalEval1(list, feature, frame, viewport);
 }
@@ -319,6 +327,7 @@ int camera2(const Constants2* camera, const void* frame, const Viewport* view) {
     if (camera && view) {
         setCamera(&camera->value, view->id, eye, reinterpret_cast<uintptr_t>(frame));
         fg::camera(&camera->value, view->id, true, eye);
+        dlss::motion::camera(&camera->value, view->id, true, eye);
     }
     return originalCamera2(camera, frame, view);
 }
@@ -351,6 +360,10 @@ int eval2(UINT feature, const void* frame, const Header** inputs, UINT count,
             fg::tag(0, d.texture, d.state, d.extent.width, d.extent.height, viewport, p.camera);
             fg::tag(1, mv.texture, mv.state, mv.extent.width, mv.extent.height, viewport, p.camera);
             fg::capture(list, viewport, p.camera);
+            dlss::motion::tag(0, d.texture, d.state, d.extent.width, d.extent.height, viewport, p.camera);
+            dlss::motion::tag(1, mv.texture, mv.state, mv.extent.width, mv.extent.height, viewport, p.camera);
+            dlss::motion::Scope scope(dlss::motion::capture(list, viewport, p.camera));
+            return originalEval2(feature, frame, inputs, count, list);
         }
     }
     return originalEval2(feature, frame, inputs, count, list);
@@ -429,6 +442,7 @@ void STDMETHODCALLTYPE execute(ID3D12CommandQueue* queue, UINT count, ID3D12Comm
     }
     originalExecute(queue, count, lists);
     fg::submitted(queue, count, lists);
+    dlss::motion::submitted(queue, count, lists);
 }
 
 ComPtr<ID3D12CommandQueue> presentingQueue(IDXGISwapChain* chain) {
@@ -597,6 +611,7 @@ Display beforePresent(IDXGISwapChain* chain, UINT& interval, UINT flags, fg::Pre
         if (overrideSync) interval = 0;
     }
     const bool packed = wantsStereo(s);
+    if (!packed || !s.independent) dlss::motion::resize();
     const auto frame = eyes::present();
     // Advance the game's logical buffer even for a held left
     // eye. Never skip a flip while the game renders to physical buffers.
@@ -670,6 +685,7 @@ void beforeResize(IDXGISwapChain* chain) {
         nextCamera = 0;
     }
     fg::resize();
+    dlss::motion::resize();
     if (flip::requested()) flip::resize(chain);
     stereo::resize();
 }
@@ -739,7 +755,12 @@ void track(IUnknown* device, IDXGISwapChain* chain, HWND hwnd) {
     stereo::colorSpace(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
     fg::initialize(queue.Get());
     fg::colorSpace(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
-    if (labRun() || fg::tracking()) patch(queue.Get(), 10, originalExecute, execute);
+    if (labRun() || fg::tracking() || dlss::motion::tracking())
+        patch(queue.Get(), 10, originalExecute, execute);
+    // An unobserved queue cannot retire the private SR guide ring.
+    if (dlss::motion::tracking() && originalExecute &&
+        (*reinterpret_cast<void***>(queue.Get()))[10] == reinterpret_cast<void*>(execute))
+        dlss::motion::track(queue.Get());
     patch(sc.Get(), 8, originalPresent, present);
     patch(sc.Get(), 22, originalPresent1, present1);
     patch(sc.Get(), 13, originalResize, resize);
