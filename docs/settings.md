@@ -37,7 +37,7 @@ quiver mods steam:1888930 options set firefly stereo.enabled=auto --profile "Fir
 
 For Part II use `steam:2531310`, `jackson` and `"Jackson Stereo"`. To keep a selection, omit `--live-only`. Leave **Stereo 3D frames** in Quiver Tweaks on **Auto**. That separate setting lets Quiver follow the layout the mod reports.
 
-**Upgrading from 0.7.0.** The previous **Half side-by-side 3D** toggle still works live on that version. Use the first two commands above for on and off. In 0.8.0, saved on and off values select **Enable** and **Disable** respectively. A profile without a saved choice starts on **Auto**. Choose **Auto** explicitly to switch an existing profile to display detection.
+**Upgrading from 0.7.0.** The previous **Half side-by-side 3D** toggle still works live on that version. Use the first two commands above for on and off. From 0.8.0 onward, saved on and off values select **Enable** and **Disable** respectively. A profile without a saved choice starts on **Auto**. Choose **Auto** explicitly to switch an existing profile to display detection.
 
 ## Stereo method
 

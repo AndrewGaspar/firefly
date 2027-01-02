@@ -38,19 +38,63 @@ around the action. Record timing separately with capture off.
 ## Firefly · Pittsburgh
 
 Use Balanced M. Vault the counter in Underpass and repeat with a melee
-swing. Review the sleeve, backpack, shelf and ammo display. In an
-initial development build, we matched the vault using the two real
-left frames. The sleeve measurements follow one complete 4× interval.
+swing. Review the sleeve, backpack, shelf and ammo display. We matched
+the vault using the two real left frames. The sleeve measurements
+follow one complete 4× interval. The left sleeve moved four pixels
+across and three up in the baseline, three across and three up in the
+release build. The intervals lasted 36.53 and 37.26 ms respectively.
 
 | Build | First real | Generated 1 | Generated 2 | Generated 3 | Next real |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 0.8.0 | 0.89 | 0.60 | 0.55 | 0.63 | 0.89 |
-| Initial correction | 0.95 | 0.94 | 0.96 | 0.95 | 0.96 |
+| 0.8.1 | 0.93 | 0.95 | 0.94 | 0.95 | 0.94 |
+
+Across the entire 16-frame capture, the sleeve ratio rose from 0.58
+to 0.89 on the 12 generated frames and from 0.90 to 0.94 on the four
+rendered frames. Some softness remains. The three generated frames
+at the start of the new capture measured 0.79, 0.68 and 0.74.
 
 In a separate vault, the backpack's average generated detail ratio
-rose from 0.60 to 0.94. The nearby shelf measured 1.00 and 0.99.
-With generation off the corrected build measured 0.94 on the backpack.
-The melee replays differed enough in pose to preclude a direct comparison.
+rose from 0.60 to 0.91. The rendered frames measured 0.93. The melee
+replays differed enough in pose to preclude a direct comparison.
+Across three vaults and two strikes, all 80 presentations had at least
+289 reciprocal patch matches. The 95th percentile of absolute vertical
+disparity stayed within one pixel in every presentation. Both cameras
+advanced together and every captured pair used the corrected guide.
+
+During 20 seconds of combat without image capture, 4× generation
+averaged 113.9 Vulkan presentations per second. The 99th-percentile
+interval was 10.82 ms and the longest was 12.71 ms. Switching generation
+off and back on during play restored the 4× cadence.
+
+Switching from M to K caused a 9.7-second gap while the game recreated
+the DLSS feature. The queued change to Quality applied when rendering
+resumed. On Quality K the first uninterrupted 25 seconds covered 718
+rendered pairs, 28.6 rendered pairs and 114.6 presentations per second.
+The 99th-percentile interval was 10.98 ms. The rest of the minute
+included a transition and pause and is excluded from those figures.
+
+## Firefly · Hometown
+
+Use the standard build with DLAA K, 4× generation and neural rendering
+off. Face the mirror beside the laundry basket in Sarah’s bedroom.
+At three angles, both eyes showed Sarah in the mirror. The reflection
+appeared farther away than the wall, with zero median vertical offset
+between the two views. At the bathroom sink the lamp and reflected
+face stayed visible for 19 seconds. On pickup both eyes showed the
+lit newspaper, hands and prompts. Fine print still looked a little
+softer in the right eye on both rendered and generated frames.
+
+These observations cover specific camera positions. The [lighting
+check](render-scheduling.md#script-requests-on-held-frames) also describes dimming in an unmodified
+game session. The motion changes leave the game's lighting alone.
+
+Downstairs, both cameras showed the kitchen counter, cabinets and
+patio. We inspected [the phone clock](native-stereo.md#lens-calibration)
+in five views. Its horizontal offset stayed within 0.20 packed pixels
+of the rest of the screen. The Read and Put Back prompts stayed at
+zero horizontal disparity. The phone burst had separate histories
+and successful 4× generation on all five contributing pairs.
 
 ## Jackson · 2425 Constance
 

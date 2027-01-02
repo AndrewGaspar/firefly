@@ -45,7 +45,7 @@ If Part II exits with `DXGI_ERROR_DEVICE_REMOVED` on an RTX 5090 under Proton, s
 
 Try **Film grain** and **Motion blur quality** at zero for better agreement between moving views. Choose the game setting in Quiver to undo each override.
 
-In Part I, change models at the title screen or in ordinary gameplay. The first model switch can take several seconds. During a paused cinematic, rebuilding the render buffers can leave text at scene depth until the next scene begins.
+In Part I, change models at the title screen or in ordinary gameplay. The first model switch can take several seconds. We measured a [9.7-second pause](docs/motion-checks.md#firefly--pittsburgh) when switching from M to K. During a paused cinematic, rebuilding the render buffers can leave text at scene depth until the next scene begins.
 
 ## Features and lab checks
 

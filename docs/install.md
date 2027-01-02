@@ -38,7 +38,7 @@ Under **Options**, confirm **Independent cameras**, separation `0.006` and conve
 
 In the desktop app, open the game's **Mods** page and choose **New profile**. Start from **Blank**, name it **Firefly Stereo** or **Jackson Stereo**, and tick just the corresponding mod. Leave **Its own game settings** unchecked to keep using the game's existing settings files. Choose **Create profile**. In **Options**, leave [Stereo 3D](settings.md#stereo-3d) on **Auto** to follow the display. Choose **Enable** for a viewer that needs a half side-by-side signal even when Quiver cannot detect it. Choose **Disable** for mono. All three choices work during play.
 
-On **0.7.0** use the live **Half side-by-side 3D** toggle. Replace `stereo.enabled=auto` in the commands below with `stereo.enabled=true` on that version. An explicit on or off choice carries over when upgrading to 0.8.0.
+On **0.7.0** use the live **Half side-by-side 3D** toggle. Replace `stereo.enabled=auto` in the commands below with `stereo.enabled=true` on that version. An explicit on or off choice carries over when upgrading to 0.8.1.
 
 The equivalent commands for Part I are
 
