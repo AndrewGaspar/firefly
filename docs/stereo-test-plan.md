@@ -255,7 +255,7 @@ To check a release build during a pan, use `python3 tests/mfg_output.py OUT --un
 For a local SDR half-SBS burst with moving objects, rank the frames for
 visual inspection. Start with the whole image or restrict the search to
 an area of interest. The rectangle below covers the forearm in the
-[Streets test](chapter-checks.md#fast-arm-motion-in-streets).
+[Houses test](chapter-checks.md#fast-arm-motion-in-houses).
 
 ```sh
 python3 -B tests/eye_outliers.py OUT

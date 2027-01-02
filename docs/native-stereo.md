@@ -193,7 +193,7 @@ right-eye corrections and skipped 209 paused renders and five resets.
 The viewpoint differed from the 2× test, so these samples verify the
 correction without measuring a change in visible quality between runs.
 
-### Animated object motion
+### Animated object motion before guide correction
 
 The camera and jitter correction does not restore all of the engine's
 previous object poses. In a stationary Hometown bedroom test at 4K with
@@ -206,9 +206,9 @@ background patch stayed within 0.01 pixels of zero in both guides.
 
 This check used a 64×8 region of each full-resolution guide and its
 32×8 counterpart in each half-SBS image. All distances are in input
-pixels. The mod passes the game's motion vectors through to DLSS.
-Animated surfaces can therefore have less accurate reconstruction or
-interpolation in the right eye. Restoring the previous material time in
+pixels. The tested build passed the game's motion vectors through to
+DLSS. This could reduce reconstruction and interpolation quality on
+animated surfaces in the right eye. Restoring the previous material time in
 a separate Part I trial did not correct the shirt's motion. The Part II
 material correction likewise leaves skeletal animation history alone.
 The test does not establish how often this is visible or how many
@@ -222,6 +222,57 @@ renders does not keep the old matrix data alive. A correction would
 need to retain the actual previous pose for the same mesh and guarantee
 that its storage stays valid until the GPU finishes reading it. Neither
 mod overrides these bindings.
+
+### Right-eye motion correction
+
+On the held render, a moving object's previous transform can already
+equal its current one. Its motion vector then describes only camera
+movement. Both mods use a [compute shader](../shaders/motion_repair.hlsl)
+to recover the object's contribution from the matching left surface.
+DLSS Super Resolution and DLAA receive the corrected guide during the
+right-eye evaluation. Frame generation and neural rendering use the same
+calculation on their own guide copies. The shader writes to a private
+texture and leaves the game's motion vectors and both cameras intact.
+
+Motion points from the current image to the previous image in normalized
+texture coordinates. For projection entries `A = P[10]` and `B = P[14]`,
+inverse view depth is `1/z = (depth − A) / B`. The horizontal displacement
+from right to left is `D(z) = separation × (convergence / z − 1)`.
+At a right pixel `p`, the shader samples the nearest left texel `q` at
+`p.x + width × D(z)`. Its own depth must agree within 2% in inverse
+depth and project back within one pixel of `p`.
+
+The shader removes the current jitter and uses the right camera's
+clip-to-previous-clip matrix to predict motion for a stationary point.
+It repeats that calculation at the exact position and depth of `q`
+projected back into the right view. This second calculation matters on
+slopes where rounding the sample position changes the depth. For that
+point, divide the current inverse depth by the previous homogeneous
+`w` to estimate previous inverse depth. The resulting camera predictions
+and right-eye guide are
+
+```text
+cameraLeft(q) = cameraRight(projected q) − (D(now) − D(previous), 0)
+objectMotion  = nativeLeft(q) − cameraLeft(q)
+corrected(p)  = cameraRight(p) + objectMotion
+```
+
+The [guards](../src/motion_repair.h) require consecutive eyes of one
+pair, matching projection and jitter, compatible input sizes and
+unjittered motion including camera movement. A reset, missing guide,
+invalid projection or failed correspondence keeps the native vectors.
+The right vector must agree with camera motion within half a render
+pixel and the recovered object motion must exceed one render pixel.
+Motion along the viewing axis can still change an object's previous
+depth independently of the camera. Fine silhouettes, disoccluded
+regions and transparent surfaces can also lack a reliable match.
+
+For a comparison run, set `QUIVER_MOTION_REPAIR=0` before launch to
+disable this shader for all consumers. Set only `QUIVER_SR_MOTION_REPAIR=0` to
+disable it for Super Resolution and DLAA while retaining correction
+for frame generation and neural rendering. Relaunch without either
+variable to restore the defaults. See the [projection tests](../tests/motion_repair.cpp)
+and [motion checks](motion-checks.md) for verification.
 
 ## Verifying a lab build
 

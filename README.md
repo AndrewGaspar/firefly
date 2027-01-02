@@ -9,7 +9,9 @@ Two experimental [Quiver](https://github.com/AndrewGaspar/quiver) mods for the S
 
 ## Trying the mods
 
-In **0.8.0 builds from source**, both mods have a live [Stereo 3D](docs/settings.md#stereo-3d) selector in Quiver **Options**. Leave **Auto** on to follow the display, choose **Enable** to request half side-by-side output, or choose **Disable** for mono. You can switch during play without changing eye separation. On **0.7.0** use the live **Half side-by-side 3D** toggle.
+**0.8.1** corrects missing right-eye motion on moving characters and objects. This reduces smearing between rendered frames, particularly with Multi Frame Generation. See the [replay comparisons and remaining issues](docs/motion-checks.md) and [upgrade instructions](docs/install.md).
+
+In Quiver **Options**, use the live [Stereo 3D](docs/settings.md#stereo-3d) selector. Leave **Auto** on to follow the display, choose **Enable** for half side-by-side output, or choose **Disable** for mono. You can switch during play without changing eye separation. On **0.7.0** use the live **Half side-by-side 3D** toggle.
 
 **Stereo uses two independently rendered cameras.** The game draws a left and a right view of the same simulation step. The mod packs those views into one half side-by-side frame. Select **Independent cameras** under [Stereo method](docs/settings.md#stereo-method). The older 0.3 and 0.4 releases use depth reprojection only.
 
@@ -19,7 +21,7 @@ For the [closest match to the original character shading](docs/dlss.md#choosing-
 
 **For 4K half-SBS with DLAA and Multi Frame Generation**, follow the [Stereo MFG profile instructions](docs/install.md#add-a-separate-stereo-mfg-profile) for [0.6.1](https://github.com/AndrewGaspar/firefly/tree/v0.6.1) or later. Use the updated NVIDIA libraries, select DLSS in the game and turn off the game's own frame generation. In Quiver, enable independent cameras and frame generation preparation, then relaunch. Check **Eye pair** for split DLSS history and **Presents per frame/pair** for the measured multiplier.
 
-Jackson 0.6.1 corrects the [previous animation time for materials](docs/native-stereo.md#part-ii-material-animation) such as flowing water. Firefly users on 0.6.0 can keep their existing build.
+Jackson also corrects the [previous animation time for materials](docs/native-stereo.md#part-ii-material-animation) such as flowing water.
 
 For a 165 Hz display, try these settings with DLAA preset K, separation 0.006 and convergence 3. These are sample averages from an RTX 5090 under Proton. Each generated frame is a complete stereo pair. The game samples new input at the lower, rendered rate.
 
@@ -61,7 +63,7 @@ Both games ran with 3840×2160 half side-by-side output on an RTX 5090 under Pro
 
 For **0.5.0**, use a mono profile for frame generation. Both mods suspend NVIDIA frame generation in stereo on that version. In Part I, turn off VSync and the game's own frame generation before using the mod's multiplier.
 
-With preparation, each mod runs DLSS-G separately for each eye and packs the matching generated views. The generated images include the interface, so check text and reticles during fast pans. Some animated objects can have incomplete right-eye motion vectors even when both views show the movement. This can cause local ghosting. See the [camera notes](docs/native-stereo.md) and [validation plan](docs/stereo-test-plan.md).
+With preparation, each mod runs DLSS-G separately for each eye and packs the matching generated views. The generated images include the interface, so check text and reticles during fast pans. [Motion correction](docs/native-stereo.md#right-eye-motion-correction) needs a reliable match between the eyes. Fine edges and surfaces visible to only one eye can still show ghosting. See the [validation plan](docs/stereo-test-plan.md).
 
 Quiver Tweaks can supply the DLSS model, quality mode and frame multiplier on supported builds. To change the quality mode, turn off **Force DLAA** first. The 5× and 6× multipliers are experimental. At a 165 Hz output cap, 6× leaves the game about 27.5 real frames per second for input and simulation.
 

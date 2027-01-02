@@ -1,5 +1,8 @@
 # Stereo gameplay beyond the opening chapters
 
+The results below are the **0.8.0 baseline**. For the right-eye motion
+changes and repeat tests, see [0.8.1 motion checks](motion-checks.md).
+
 These spot checks used the private 0.8.0 builds from `c6491ea` on an RTX 5090
 under Proton. The lab ran at 3840×2160 SDR, 165 Hz, half side by side, with
 independent cameras, separation 0.006, convergence 3, and VSync off. DLSS 5
@@ -56,7 +59,7 @@ on all twelve generated frames. The wall measured 0.98–1.01.
 These are ratios of mean absolute luminance Laplacians over the crops.
 The [one-eye image check](stereo-test-plan.md#finding-one-eye-artifacts)
 is less sensitive to blur on dark clothing than to the missing hand
-in [Part II](#fast-arm-motion-in-streets).
+in [Part II](#fast-arm-motion-in-houses).
 
 We repeated the vault with generation off, keeping independent cameras
 and Subtle B active. All 16 frames were real. The alternating smear
@@ -100,7 +103,7 @@ We counted one complete stereo pair per simulation update.
 | The Flooded City · steer the motorboat | 12 | 438 | 36.46 | 145.84 | 8.94 | 27.71 |
 | 2425 Constance · walk to a fence and pan | 30 | 1,088 | 36.25 | 145.01 | 9.05 | 10.31 |
 | 2425 Constance · move and turn through 436° | 30 | 1,079 | 35.96 | 143.85 | 9.29 | 22.15 |
-| Streets · crouch through grass | 9 | 233 | 25.92 | 103.75 | 15.64 | 27.34 |
+| Houses · crouch through grass | 9 | 233 | 25.92 | 103.75 | 15.64 | 27.34 |
 | The Tunnels · aim the flashlight | 9 | 277 | 30.77 | 123.11 | 15.05 | 21.13 |
 | The Tunnels · look down and move | 10 | 326 | 32.56 | 130.25 | 13.80 | 18.46 |
 
@@ -108,7 +111,7 @@ In 2425 Constance, the far clip plane returned from 180 in the cinematic
 to 5,000 in gameplay. The street, yard and houses stayed visible during
 the turn. In close crops, the braid looked grainier in the right eye.
 
-Streets was the most demanding of these areas. During the crouch, 82 of
+Houses was the most demanding of these areas. During the crouch, 82 of
 933 Vulkan intervals were shorter than half the mean. The mod submitted
 frames more evenly at the DXGI boundary. These measurements do not show
 how evenly the monitor displayed them.
@@ -163,10 +166,10 @@ the moving floor tracked closely between the two images. Nearby samples
 of the motion vectors differed by up to 14 input pixels vertically on
 the boat. The right vector was consistent with a stationary object as
 the camera moved. This suggests a problem with [previous object
-poses](native-stereo.md#animated-object-motion). We haven't isolated the
+poses](native-stereo.md#animated-object-motion-before-guide-correction). We haven't isolated the
 specific engine update.
 
-### Fast arm motion in Streets
+### Fast arm motion in Houses
 
 At 4× in tall grass, a rapid arm swing exposed a more conspicuous defect.
 In the left view the outstretched forearm remained visible. In the

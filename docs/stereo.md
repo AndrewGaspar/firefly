@@ -1,7 +1,7 @@
 # Stereo 3D
 
 Disable frame generation in the game. In Quiver **Options**, use the live
-[Stereo 3D selector](settings.md#stereo-3d) in 0.8.0 builds. **Auto** follows
+[Stereo 3D selector](settings.md#stereo-3d) in 0.8.1 builds. **Auto** follows
 the display, **Enable** requests half side-by-side and **Disable** returns to
 mono. On 0.7.0 use the live **Half side-by-side 3D** toggle.
 
