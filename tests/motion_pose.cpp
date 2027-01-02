@@ -49,6 +49,17 @@ int main() {
     r = camera(true, .00005f);
     l = camera(false, .00005f);
     assert(project() && m[12] < 0 && m[3] > 0);
+    // Streamline may report the visual right direction while the projection
+    // uses an engine X axis pointing left. The actual eye baseline resolves
+    // the sign independently for both views before projecting the ray.
+    const float expected = m[12];
+    for (auto c : {&l, &r, &b, &a})
+        for (float& x : c->basis[2])
+            x = -x;
+    assert(project() && m[12] == expected);
+    for (auto c : {&l, &r, &b, &a})
+        for (float& x : c->basis[2])
+            x = -x;
     // Invalidation when a camera cut, uninitialized frame or a corrupted
     // pose slips past caller checks. Reset leaves zero constants untouched.
     float rejected[16]{};
